@@ -14,5 +14,7 @@ dependencies:
   - svgwrite
   - pip
   - pip:
+      - setuptools>=65
+      - pydantic>=2
       - numba
       - sympy
