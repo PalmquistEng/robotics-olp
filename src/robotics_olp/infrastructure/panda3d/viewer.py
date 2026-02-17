@@ -85,7 +85,7 @@ class PandaViewer(ShowBase):
 
         if assembly is not None:
             container = self.render.attachNewNode("assembly")
-            renderer = PandaAssemblyRenderer(self._config)
+            renderer = PandaAssemblyRenderer(config=self._config)
             renderer.render_assembly(assembly, container)
         else:
             self.render_mesh(_mesh, self.render)

@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 import numpy as np
+from pydantic import Field, PrivateAttr
 from panda3d.core import (
     Geom,
     GeomNode,
@@ -29,6 +30,7 @@ from panda3d.core import (
 
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.scene_model import MeshData
 from robotics_olp.geometry import mesh_to_boundary_edges
@@ -139,15 +141,14 @@ def build_geom_node_from_edges(
     return np_result.node() if hasattr(np_result, "node") else np_result
 
 
-class PandaAssemblyRenderer:
+class PandaAssemblyRenderer(StrictBaseModel):
     """
     Renders an Assembly: one geometry cache per PartDefinition, one NodePath per
     ComponentInstance with transform. Geometry is built once per part and reused.
     """
 
-    def __init__(self, config: ViewerConfig) -> None:
-        self._config = config
-        self._part_geom_cache: dict[UUID, tuple[GeomNode, GeomNode | None]] = {}
+    config: ViewerConfig = Field(default_factory=ViewerConfig, description="Viewer appearance and mesh/edge settings")
+    _part_geom_cache: dict[UUID, tuple[GeomNode, GeomNode | None]] = PrivateAttr(default_factory=dict)
 
     def _get_or_build_part_geometry(self, part: PartDefinition) -> tuple[GeomNode, GeomNode | None]:
         """Return (mesh_geom_node, edges_geom_node) for this part. Build once, cache by part.id."""
@@ -156,7 +157,7 @@ class PandaAssemblyRenderer:
             mesh_node, edges_node = self._part_geom_cache[part_id]
             return mesh_node.makeCopy(), (edges_node.makeCopy() if edges_node else None)
 
-        mesh_cfg = self._config.mesh.diffuse_color
+        mesh_cfg = self.config.mesh.diffuse_color
         mesh_node = build_geom_node_from_mesh(
             part.mesh,
             name=f"part_{part_id.hex[:8]}",
@@ -168,7 +169,7 @@ class PandaAssemblyRenderer:
             triangles=list(part.mesh.triangles),
         )
         edge_data = mesh_to_boundary_edges(part_mesh_data)
-        E = self._config.edges
+        E = self.config.edges
         edges_node = build_geom_node_from_edges(
             edge_data.polylines,
             thickness=E.thickness,
@@ -195,8 +196,8 @@ class PandaAssemblyRenderer:
             edge_np = instance_np.attachNewNode(edges_geom)
             edge_np.setLightOff()
             edge_np.setDepthWrite(False)
-            edge_np.setDepthOffset(self._config.edges.depth_offset)
-            edge_np.setBin(self._config.edges.bin_name, self._config.edges.bin_sort)
+            edge_np.setDepthOffset(self.config.edges.depth_offset)
+            edge_np.setBin(self.config.edges.bin_name, self.config.edges.bin_sort)
             if not instance.visible:
                 edge_np.hide()
 
