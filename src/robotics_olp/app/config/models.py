@@ -127,7 +127,7 @@ class SceneGridConfig(BaseModel):
 
 
 class AppConfig(BaseModel):
-    step_path: str | None = None
+    step_path: str = ""
     use_grid: bool = False
     default_demo: bool = True
 
@@ -144,5 +144,5 @@ def load_config(env_prefix: str = "OLP_") -> AppConfig:
     if gl := os.environ.get(f"{env_prefix}GL_VERSION"):
         cfg.viewer.graphics.gl_version = gl
     if step := os.environ.get(f"{env_prefix}STEP_PATH"):
-        cfg.step_path = step
+        cfg.step_path = step.strip().strip('"').strip("'")
     return cfg

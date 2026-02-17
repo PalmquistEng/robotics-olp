@@ -1,15 +1,32 @@
 """Geometry layer: Open CASCADE (shapes, STEP, B-rep extraction)."""
 
-from robotics_olp.geometry.brep import mesh_to_boundary_edges, shape_to_edges, shape_to_mesh
+from robotics_olp.geometry.brep import (
+    extract_brep,
+    mesh_to_boundary_edges,
+    shape_to_brep_and_mesh,
+    shape_to_edges,
+    shape_to_mesh,
+    tessellate,
+)
+from robotics_olp.geometry.build_assembly import build_assembly_from_occ_shape, occ_location_to_4x4
+from robotics_olp.geometry.build_part import build_part_from_occ_shape
 from robotics_olp.geometry.shapes import create_box, create_pyramid, create_sphere
-from robotics_olp.geometry.step import load_step_file
+from robotics_olp.geometry.step import load_step_as_assembly, load_step_as_part, load_step_file
 
 __all__ = [
     "create_box",
     "create_sphere",
     "create_pyramid",
     "load_step_file",
+    "load_step_as_part",
+    "load_step_as_assembly",
+    "build_part_from_occ_shape",
+    "build_assembly_from_occ_shape",
+    "occ_location_to_4x4",
+    "extract_brep",
+    "tessellate",
     "shape_to_mesh",
     "shape_to_edges",
     "mesh_to_boundary_edges",
+    "shape_to_brep_and_mesh",
 ]

@@ -6,13 +6,15 @@ import math
 from typing import Any
 
 from OCC.Core.TopExp import TopExp_Explorer
-from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
 from OCC.Core.TopoDS import topods
 from OCC.Core.BRep import BRep_Tool
 from OCC.Core.BRepAdaptor import BRepAdaptor_Curve
 from OCC.Core.TopLoc import TopLoc_Location
 
 from robotics_olp.app.config.models import AdapterConfig
+from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
+from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.scene_model import EdgeData, MeshData
 
 Point3 = tuple[float, float, float]
@@ -87,14 +89,10 @@ def mesh_to_boundary_edges(mesh_data: MeshData) -> EdgeData:
     return EdgeData(polylines=polylines)
 
 
-def shape_to_edges(
-    shape: Any,
-    samples_per_edge: int | None = None,
-    config: AdapterConfig | None = None,
-) -> EdgeData:
+def shape_to_edges(shape: Any, config: AdapterConfig | None = None) -> EdgeData:
     """Extract B-rep edges as polylines."""
-    cfg = config or AdapterConfig()
-    n = samples_per_edge if samples_per_edge is not None else cfg.samples_per_edge
+    cfg = config if config is not None else AdapterConfig()
+    n = cfg.samples_per_edge
 
     polylines: list[list[Point3]] = []
     exp = TopExp_Explorer(shape, TopAbs_EDGE)
@@ -113,3 +111,51 @@ def shape_to_edges(
         exp.Next()
 
     return EdgeData(polylines=polylines)
+
+
+def extract_brep(shape: Any) -> BRepModel:
+    """
+    Extract B-Rep topology from OCC shape. No tessellation; no OCC types in result.
+
+    Explores faces, edges, vertices in OCC order; assigns occ_index to each entity.
+    Face/Edge/Vertex id come from default_factory (UUID). Order aligns with tessellate().
+    """
+    faces_brep: list[Face] = []
+    edges_brep: list[Edge] = []
+    vertices_brep: list[Vertex] = []
+
+    face_exp = TopExp_Explorer(shape, TopAbs_FACE)
+    face_idx = 0
+    while face_exp.More():
+        faces_brep.append(Face(occ_index=face_idx))
+        face_idx += 1
+        face_exp.Next()
+
+    edge_exp = TopExp_Explorer(shape, TopAbs_EDGE)
+    edge_idx = 0
+    while edge_exp.More():
+        edges_brep.append(Edge(occ_index=edge_idx))
+        edge_idx += 1
+        edge_exp.Next()
+
+    vert_exp = TopExp_Explorer(shape, TopAbs_VERTEX)
+    vert_idx = 0
+    while vert_exp.More():
+        vertices_brep.append(Vertex(occ_index=vert_idx))
+        vert_idx += 1
+        vert_exp.Next()
+
+    return BRepModel(faces=faces_brep, edges=edges_brep, vertices=vertices_brep)
+
+
+def shape_to_brep_and_mesh(shape: Any) -> tuple[BRepModel, MeshRepresentation]:
+    """
+    Build B-Rep model and mesh from OCC shape (extract_brep + tessellate).
+
+    Kept for backward compatibility. Prefer: extract_brep(shape), tessellate(shape, brep).
+    """
+    from robotics_olp.geometry.brep.tessellate import tessellate
+
+    brep = extract_brep(shape)
+    mesh = tessellate(shape, brep)
+    return brep, mesh

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from robotics_olp.app.config.models import AppConfig
+from robotics_olp.app.services.model_loader import load_model
+from robotics_olp.domain.model.assembly import Assembly
 from robotics_olp.domain.scene_model import (
-    EdgeData,
-    MeshData,
-    build_grid_placement,
     merge_edges_list,
     merge_meshes,
     offset_edges,
@@ -18,31 +18,34 @@ from robotics_olp.geometry import (
     create_box,
     create_pyramid,
     create_sphere,
-    load_step_file,
-    mesh_to_boundary_edges,
     shape_to_edges,
     shape_to_mesh,
 )
 from robotics_olp.infrastructure.panda3d import PandaViewer, init_graphics
 
 
+def _write_assembly_json_catalog(assembly: Assembly, out_dir: Path) -> Path:
+    """Write assembly as JSON to a tmp catalog directory; returns path to written file."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / "assembly.json"
+    json_str = assembly.model_dump_json(indent=2)
+    out_file.write_text(json_str, encoding="utf-8")
+    return out_file
+
+
 def run(config: AppConfig) -> None:
     """Load config, init graphics, then run STEP viewer or demo."""
     init_graphics(config.viewer)
 
-    step_path = (sys.argv[1] if len(sys.argv) >= 2 else None) or config.step_path
+    step_path = (sys.argv[1] if len(sys.argv) >= 2 else "") or config.step_path
 
     if step_path:
-        shape = load_step_file(step_path, config=config.cad)
-        mesh_data = shape_to_mesh(shape)
-        edge_data = mesh_to_boundary_edges(mesh_data)
-        if config.use_grid:
-            g = config.scene_grid
-            mesh_data, edge_data = build_grid_placement(
-                mesh_data, edge_data, g.rows, g.cols, g.spacing_mm
-            )
-        print(f"Loaded: {len(mesh_data.triangles):,} triangles, {len(edge_data.polylines):,} edges")
-        app = PandaViewer(mesh_data=mesh_data, edge_data=edge_data, config=config.viewer)
+        assembly = load_model(step_path, config=config.cad)
+        tmp_catalog = Path("/tmp/robotics-olp")
+        out_path = _write_assembly_json_catalog(assembly, tmp_catalog)
+        print(f"Assembly JSON catalog: {out_path}")
+        print("Loaded: STEP as assembly (true instancing: one geometry per part, one node per instance).")
+        app = PandaViewer(assembly=assembly, config=config.viewer)
         app.run()
     else:
         box_shape = create_box(config=config.cad)

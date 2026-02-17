@@ -1,0 +1,32 @@
+"""
+B-Rep shape model (domain abstraction over OCC).
+
+No OCC types in domain. Entity IDs are int, matching OCC exploration order
+(face index, edge index, vertex index) so triangle_to_face and lookups align.
+"""
+
+from __future__ import annotations
+
+from pydantic import Field
+
+from robotics_olp.domain.model.base import StrictBaseModel
+
+
+class Vertex(StrictBaseModel):
+    occ_index: int = Field(..., description="OCC exploration index")
+
+
+class Edge(StrictBaseModel):
+    occ_index: int = Field(..., description="OCC exploration index")
+
+
+class Face(StrictBaseModel):
+    occ_index: int = Field(..., description="OCC exploration index for extraction alignment")
+
+
+class BRepModel(StrictBaseModel):
+    """B-Rep topology: faces, edges, vertices.."""
+
+    faces: list[Face] = Field(default_factory=list)
+    edges: list[Edge] = Field(default_factory=list)
+    vertices: list[Vertex] = Field(default_factory=list)

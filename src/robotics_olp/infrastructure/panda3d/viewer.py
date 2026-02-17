@@ -34,7 +34,9 @@ from panda3d.core import (
 )
 
 from robotics_olp.app.config.models import ViewerConfig
+from robotics_olp.domain.model.assembly import Assembly
 from robotics_olp.domain.scene_model import EdgeData, MeshData
+from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.shaders import MESH_FRAG, MESH_VERT
 
 MeshDataLike = MeshData | dict[str, Any]
@@ -42,28 +44,32 @@ EdgeDataLike = EdgeData | list[list[tuple[float, float, float]]]
 
 
 class PandaViewer(ShowBase):
-    """Panda3D viewer: mesh + edges, orbit/pan/zoom."""
+    """Panda3D viewer: single mesh + edges, or assembly with true instancing (shared geometry per part)."""
 
     def __init__(
         self,
         mesh_data: MeshDataLike | Any | None = None,
         edge_data: EdgeDataLike | None = None,
+        assembly: Assembly | None = None,
         config: ViewerConfig | None = None,
         **kwargs: Any,
     ) -> None:
-        self._config = config or ViewerConfig()
+        self._config = config if config is not None else ViewerConfig()
 
-        if mesh_data is not None and edge_data is None and not isinstance(mesh_data, (dict, MeshData)):
-            from robotics_olp.geometry.brep import shape_to_edges, shape_to_mesh
-            mesh_data, edge_data = shape_to_mesh(mesh_data), shape_to_edges(mesh_data)
-
-        _mesh: dict[str, Any] = (
-            mesh_data.to_dict() if isinstance(mesh_data, MeshData)
-            else (mesh_data or {"vertices": [], "normals": [], "triangles": []})
-        )
-        _edges: list[list[tuple[float, float, float]]] = (
-            edge_data.to_list() if isinstance(edge_data, EdgeData) else (edge_data or [])
-        )
+        if assembly is not None:
+            _mesh = None
+            _edges = None
+        else:
+            if mesh_data is not None and edge_data is None and not isinstance(mesh_data, (dict, MeshData)):
+                from robotics_olp.geometry.brep import shape_to_edges, shape_to_mesh
+                mesh_data, edge_data = shape_to_mesh(mesh_data), shape_to_edges(mesh_data)
+            _mesh = (
+                mesh_data.to_dict() if isinstance(mesh_data, MeshData)
+                else (mesh_data or {"vertices": [], "normals": [], "triangles": []})
+            )
+            _edges = (
+                edge_data.to_list() if isinstance(edge_data, EdgeData) else (edge_data or [])
+            )
 
         ShowBase.__init__(self)
 
@@ -76,8 +82,14 @@ class PandaViewer(ShowBase):
         self.disableMouse()
         self.camera.setPos(*c.initial_pos)
         self.camera.lookAt(*c.look_at)
-        self.render_mesh(_mesh)
-        self.render_edges(_edges)
+
+        if assembly is not None:
+            container = self.render.attachNewNode("assembly")
+            renderer = PandaAssemblyRenderer(self._config)
+            renderer.render_assembly(assembly, container)
+        else:
+            self.render_mesh(_mesh, self.render)
+            self.render_edges(_edges, self.render)
 
         self.cam_target = self.render.attachNewNode("cam_target")
         self.cam_target.setPos(0, 0, c.cam_target_z)
@@ -147,12 +159,15 @@ class PandaViewer(ShowBase):
     def toggle_wireframe(self) -> None:
         self.toggleWireframe()
 
-    def render_mesh(self, mesh_data: dict[str, Any]) -> None:
+    def render_mesh(
+        self, mesh_data: dict[str, Any], parent: NodePath | None = None
+    ) -> NodePath | None:
+        parent = parent if parent is not None else self.render
         vertices = mesh_data.get("vertices", [])
         normals = mesh_data.get("normals", [])
         triangles = mesh_data.get("triangles", [])
         if not vertices or not triangles:
-            return
+            return None
         arr_fmt = GeomVertexArrayFormat()
         arr_fmt.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
         arr_fmt.addColumn(InternalName.getNormal(), 3, Geom.NTFloat32, Geom.CVector)
@@ -178,10 +193,11 @@ class PandaViewer(ShowBase):
         geom.addPrimitive(prim)
         node = GeomNode("mesh")
         node.addGeom(geom)
-        nodepath = self.render.attachNewNode(node)
+        nodepath = parent.attachNewNode(node)
         nodepath.setTransparency(TransparencyAttrib.MNone)
         nodepath.setTwoSided(False)
         nodepath.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
+        return nodepath
 
     def add_grid(self) -> None:
         G = self._config.grid
@@ -269,7 +285,12 @@ class PandaViewer(ShowBase):
         axes_np.setDepthWrite(False)
         axes_np.setBin("fixed", 30)
 
-    def render_edges(self, edge_data: list[list[tuple[float, float, float]]]) -> None:
+    def render_edges(
+        self,
+        edge_data: list[list[tuple[float, float, float]]],
+        parent: NodePath | None = None,
+    ) -> NodePath | None:
+        parent = parent if parent is not None else self.render
         E = self._config.edges
         lines = LineSegs()
         lines.setThickness(E.thickness)
@@ -280,11 +301,12 @@ class PandaViewer(ShowBase):
             lines.moveTo(poly[0][0], poly[0][1], poly[0][2])
             for p in poly[1:]:
                 lines.drawTo(p[0], p[1], p[2])
-        edge_np = self.render.attachNewNode(lines.create())
+        edge_np = parent.attachNewNode(lines.create())
         edge_np.setLightOff()
         edge_np.setDepthWrite(False)
         edge_np.setDepthOffset(E.depth_offset)
         edge_np.setBin(E.bin_name, E.bin_sort)
+        return edge_np
 
     def add_gradient_background(self) -> None:
         B = self._config.background

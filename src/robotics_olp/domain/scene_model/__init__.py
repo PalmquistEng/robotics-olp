@@ -7,6 +7,8 @@ from robotics_olp.domain.scene_model.utils import (
     merge_meshes,
     offset_edges,
     offset_mesh,
+    transform_edges,
+    transform_mesh,
 )
 
 __all__ = [
@@ -19,5 +21,7 @@ __all__ = [
     "offset_edges",
     "merge_meshes",
     "merge_edges_list",
+    "transform_mesh",
+    "transform_edges",
     "build_grid_placement",
 ]
