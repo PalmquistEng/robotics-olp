@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeWedge
 from OCC.Core.TopoDS import TopoDS_Shape
@@ -11,7 +9,7 @@ from OCC.Core.TopoDS import TopoDS_Shape
 from robotics_olp.app.config.models import CadConfig
 
 
-def create_box(config: CadConfig | None = None) -> Any:
+def create_box(config: CadConfig | None = None) -> TopoDS_Shape:
     """Create a meshed box shape using config dimensions."""
     cfg = config if config is not None else CadConfig()
     x, y, z = cfg.box_dims[0], cfg.box_dims[1], cfg.box_dims[2]
@@ -20,7 +18,7 @@ def create_box(config: CadConfig | None = None) -> Any:
     return shape
 
 
-def create_sphere(config: CadConfig | None = None) -> Any:
+def create_sphere(config: CadConfig | None = None) -> TopoDS_Shape:
     """Create a meshed sphere shape using config dimensions."""
     from OCC.Core.gp import gp_Pnt
 

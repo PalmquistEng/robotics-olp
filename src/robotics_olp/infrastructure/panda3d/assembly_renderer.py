@@ -5,7 +5,6 @@ one NodePath per ComponentInstance with transform. Never build geometry per inst
 
 from __future__ import annotations
 
-from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -31,6 +30,7 @@ from panda3d.core import (
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.scene_model import MeshData
 from robotics_olp.geometry import mesh_to_boundary_edges
@@ -73,7 +73,7 @@ def _apply_instance_transform(instance_np: NodePath, tr: np.ndarray) -> None:
 
 
 def build_geom_node_from_mesh(
-    mesh: Any,
+    mesh: MeshRepresentation,
     name: str = "part_geom",
     default_vertex_color: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
 ) -> GeomNode:

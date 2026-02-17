@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
@@ -11,6 +10,7 @@ from OCC.Core.TopoDS import topods
 from OCC.Core.BRep import BRep_Tool
 from OCC.Core.BRepAdaptor import BRepAdaptor_Curve
 from OCC.Core.TopLoc import TopLoc_Location
+from OCC.Core.TopoDS import TopoDS_Shape
 
 from robotics_olp.app.config.models import AdapterConfig
 from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
@@ -43,7 +43,7 @@ def _compute_normals_from_triangles(
     return normals
 
 
-def shape_to_mesh(shape: Any) -> MeshData:
+def shape_to_mesh(shape: TopoDS_Shape) -> MeshData:
     """Extract triangulated mesh from an OCC shape (with assembly placements)."""
     vertices: list[Point3] = []
     triangles: list[tuple[int, int, int]] = []
@@ -89,7 +89,7 @@ def mesh_to_boundary_edges(mesh_data: MeshData) -> EdgeData:
     return EdgeData(polylines=polylines)
 
 
-def shape_to_edges(shape: Any, config: AdapterConfig | None = None) -> EdgeData:
+def shape_to_edges(shape: TopoDS_Shape, config: AdapterConfig | None = None) -> EdgeData:
     """Extract B-rep edges as polylines."""
     cfg = config if config is not None else AdapterConfig()
     n = cfg.samples_per_edge
@@ -113,7 +113,7 @@ def shape_to_edges(shape: Any, config: AdapterConfig | None = None) -> EdgeData:
     return EdgeData(polylines=polylines)
 
 
-def extract_brep(shape: Any) -> BRepModel:
+def extract_brep(shape: TopoDS_Shape) -> BRepModel:
     """
     Extract B-Rep topology from OCC shape. No tessellation; no OCC types in result.
 
@@ -148,7 +148,7 @@ def extract_brep(shape: Any) -> BRepModel:
     return BRepModel(faces=faces_brep, edges=edges_brep, vertices=vertices_brep)
 
 
-def shape_to_brep_and_mesh(shape: Any) -> tuple[BRepModel, MeshRepresentation]:
+def shape_to_brep_and_mesh(shape: TopoDS_Shape) -> tuple[BRepModel, MeshRepresentation]:
     """
     Build B-Rep model and mesh from OCC shape (extract_brep + tessellate).
 

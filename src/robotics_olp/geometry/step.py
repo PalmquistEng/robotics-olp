@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPControl import STEPControl_Reader
+from OCC.Core.TopoDS import TopoDS_Shape
 
 from robotics_olp.app.config.models import CadConfig
 from robotics_olp.domain.model.part import PartDefinition
@@ -16,7 +16,7 @@ from robotics_olp.geometry.build_assembly import build_assembly_from_occ_shape
 from robotics_olp.geometry.build_part import build_part_from_occ_shape
 
 
-def load_step_file(file_path: str | Path, config: CadConfig | None = None) -> Any:
+def load_step_file(file_path: str | Path, config: CadConfig | None = None) -> TopoDS_Shape:
     """Load a STEP file and return a meshed TopoDS_Shape."""
     cfg = config if config is not None else CadConfig()
     ld = cfg.linear_deflection_step

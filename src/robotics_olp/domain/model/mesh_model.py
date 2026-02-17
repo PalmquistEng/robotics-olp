@@ -7,16 +7,10 @@ Transforms live on ComponentInstance; never bake into mesh.
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import Field, PrivateAttr
 
 from robotics_olp.domain.model.base import StrictBaseModel
-
-try:
-    import numpy as np
-except ImportError:
-    np = None  # type: ignore[assignment]
+import numpy as np
 
 
 # (start, end) = triangle indices for that face, half-open [start, end)
@@ -77,24 +71,24 @@ class MeshRepresentation(StrictBaseModel):
         """Call after mutating triangles or face_triangle_ranges so cache is rebuilt on next use."""
         self._triangle_to_face_cache = None
 
-    def vertex_array(self) -> Any:
+    def vertex_array(self) -> np.ndarray:
         """(N, 3) float array for rendering."""
         if np is None:
             raise RuntimeError("numpy required for vertex_array")
         return np.array(self.vertices, dtype=np.float64)
 
-    def triangle_array(self) -> Any:
+    def triangle_array(self) -> np.ndarray:
         """(M, 3) int array for rendering."""
         if np is None:
             raise RuntimeError("numpy required for triangle_array")
         return np.array(self.triangles, dtype=np.int32)
 
-    def normal_array(self) -> Any:
+    def normal_array(self) -> np.ndarray:
         """(N, 3) float array for rendering."""
         if np is None:
             raise RuntimeError("numpy required for normal_array")
         return np.array(self.normals, dtype=np.float64)
 
-    def triangle_to_face_array(self) -> Any:
+    def triangle_to_face_array(self) -> np.ndarray:
         """(M,) int array: face index per triangle. Uses cache (built once), then O(1) indexing."""
         return self._ensure_triangle_to_face_cache().copy()

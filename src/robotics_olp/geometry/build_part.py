@@ -7,14 +7,14 @@ Shape must already be meshed (e.g. after load_step_file).
 
 from __future__ import annotations
 
-from typing import Any
+from OCC.Core.TopoDS import TopoDS_Shape
 
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.geometry.brep.extract import extract_brep
 from robotics_olp.geometry.brep.tessellate import tessellate
 
 
-def build_part_from_occ_shape(shape: Any) -> PartDefinition:
+def build_part_from_occ_shape(shape: TopoDS_Shape) -> PartDefinition:
     """
     Build PartDefinition from a single OCC shape (single part, part-local mesh).
 

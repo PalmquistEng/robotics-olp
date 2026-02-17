@@ -8,11 +8,10 @@ Instance transforms are never baked; they belong on ComponentInstance.
 from __future__ import annotations
 
 import math
-from typing import Any
 
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
-from OCC.Core.TopoDS import topods
+from OCC.Core.TopoDS import TopoDS_Shape, topods
 from OCC.Core.BRep import BRep_Tool
 from OCC.Core.TopLoc import TopLoc_Location
 
@@ -47,7 +46,7 @@ def _compute_normals_from_triangles(
     return normals
 
 
-def tessellate(shape: Any, brep_model: BRepModel) -> MeshRepresentation:
+def tessellate(shape: TopoDS_Shape, brep_model: BRepModel) -> MeshRepresentation:
     """
     Tessellate shape in part-local coordinates; face order matches brep_model.faces.
 

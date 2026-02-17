@@ -7,14 +7,13 @@ Meshes stay part-local; never bake OCC Location into geometry.
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 from OCC.Core.TopAbs import TopAbs_COMPOUND
-from OCC.Core.TopoDS import TopoDS_Iterator
+from OCC.Core.TopoDS import TopoDS_Iterator, TopoDS_Shape
 from OCC.Core.TopLoc import TopLoc_Location
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.geometry.build_part import build_part_from_occ_shape
 
 
@@ -34,7 +33,7 @@ def _rigid_safe_4x4(tr: np.ndarray) -> np.ndarray:
     return tr
 
 
-def occ_location_to_4x4(location: Any) -> np.ndarray:
+def occ_location_to_4x4(location: TopLoc_Location) -> np.ndarray:
     """Convert OCC TopLoc_Location to 4x4 row-major float64 matrix (rigid only; identity if singular)."""
     trsf = location.Transformation()
     # VectorialPart: 3x3 (1-based), TranslationPart: gp_XYZ
@@ -52,21 +51,21 @@ def occ_location_to_4x4(location: Any) -> np.ndarray:
     return _rigid_safe_4x4(out)
 
 
-def build_assembly_from_occ_shape(shape: Any) -> Assembly:
+def build_assembly_from_occ_shape(shape: TopoDS_Shape) -> Assembly:
     """
     Recursively traverse OCC shape tree and build Assembly with shared PartDefinitions.
 
     Uses TShape() as key so identical geometry is not duplicated. Instance transform
     comes from OCC Location; mesh is always part-local.
     """
-    definition_cache: dict[int, Any] = {}
+    definition_cache: dict[int, PartDefinition] = {}
     root_result = _build_node(shape, definition_cache)
     if isinstance(root_result, ComponentInstance):
         return Assembly(nodes=[root_result])
     return root_result
 
 
-def _build_node(shape: Any, definition_cache: dict[int, Any]) -> Assembly | ComponentInstance:
+def _build_node(shape: TopoDS_Shape, definition_cache: dict[int, PartDefinition]) -> Assembly | ComponentInstance:
     # pythonocc TopoDS_Iterator(shape) uses default cumLoc=True, so child.Location() is world transform
     if shape.ShapeType() == TopAbs_COMPOUND:
         children: list[ComponentInstance | Assembly] = []
