@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 
 class ViewerGraphicsConfig(BaseModel):
-    gl_version: str = Field(default="4,2", description="OpenGL major,minor (env: OLP_GL_VERSION)")
+    gl_version: str = Field(default="4,1", description="OpenGL major,minor (env: OLP_GL_VERSION)")
     load_display: str = "pandagl"
     framebuffer_multisample: bool = True
     multisamples: int = 4
@@ -39,7 +39,7 @@ class ViewerLightingConfig(BaseModel):
 
 
 class ViewerShadowConfig(BaseModel):
-    enabled: bool = True
+    enabled: bool = False
     resolution: int = 2048
     film_size: float = 1400.0
     near_far: tuple[float, float] = (10.0, 3000.0)
@@ -48,7 +48,7 @@ class ViewerShadowConfig(BaseModel):
 
 class ViewerSSAOConfig(BaseModel):
     enabled: bool = True
-    numsamples: int = 12
+    numsamples: int = 16
     radius: float = 0.035
     amount: float = 1.4
     strength: float = 0.012
@@ -74,8 +74,8 @@ class ViewerOriginAxesConfig(BaseModel):
 
 
 class ViewerEdgesConfig(BaseModel):
-    thickness: float = 1.4
-    color: tuple[float, float, float, float] = (0.18, 0.20, 0.24, 1.0)
+    thickness: float = 1.6
+    color: tuple[float, float, float, float] = (0.12, 0.13, 0.16, 1.0)
     depth_offset: int = 1
     bin_name: str = "fixed"
     bin_sort: int = 20

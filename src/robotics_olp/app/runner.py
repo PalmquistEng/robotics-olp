@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 from robotics_olp.app.config.models import AppConfig
@@ -41,7 +42,7 @@ def run(config: AppConfig) -> None:
 
     if step_path:
         assembly = load_model(step_path, config=config.cad)
-        tmp_catalog = Path("/tmp/robotics-olp")
+        tmp_catalog = Path(tempfile.gettempdir()) / "robotics-olp"
         out_path = _write_assembly_json_catalog(assembly, tmp_catalog)
         print(f"Assembly JSON catalog: {out_path}")
         print("Loaded: STEP as assembly (true instancing: one geometry per part, one node per instance).")
