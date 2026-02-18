@@ -1,4 +1,4 @@
-"""Geometry layer: Open CASCADE (shapes, STEP, B-rep extraction)."""
+"""Geometry layer: Open CASCADE (shapes, STEP, B-rep extraction, color extraction)."""
 
 from robotics_olp.geometry.brep import (
     extract_brep,
@@ -8,8 +8,13 @@ from robotics_olp.geometry.brep import (
     shape_to_mesh,
     tessellate,
 )
-from robotics_olp.geometry.build_assembly import build_assembly_from_occ_shape, occ_location_to_4x4
-from robotics_olp.geometry.build_part import build_part_from_occ_shape
+from robotics_olp.geometry.build_assembly import (
+    build_assembly_from_occ_shape,
+    build_assembly_from_xcaf,
+    occ_location_to_4x4,
+)
+from robotics_olp.geometry.build_part import build_part_from_occ_shape, build_part_with_xcaf_colors
+from robotics_olp.geometry.color import get_face_colors, get_instance_color, get_shape_default_color
 from robotics_olp.geometry.shapes import create_box, create_pyramid, create_sphere
 from robotics_olp.geometry.step import load_step_as_assembly, load_step_as_part, load_step_file
 
@@ -21,7 +26,9 @@ __all__ = [
     "load_step_as_part",
     "load_step_as_assembly",
     "build_part_from_occ_shape",
+    "build_part_with_xcaf_colors",
     "build_assembly_from_occ_shape",
+    "build_assembly_from_xcaf",
     "occ_location_to_4x4",
     "extract_brep",
     "tessellate",
@@ -29,4 +36,7 @@ __all__ = [
     "shape_to_edges",
     "mesh_to_boundary_edges",
     "shape_to_brep_and_mesh",
+    "get_face_colors",
+    "get_shape_default_color",
+    "get_instance_color",
 ]

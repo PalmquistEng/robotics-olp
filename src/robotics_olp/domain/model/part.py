@@ -13,14 +13,17 @@ from pydantic import Field, UUID4
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.brep_model import BRepModel
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
-from robotics_olp.domain.model.visual import VisualProperties
+from robotics_olp.domain.model.visual import Color, VisualProperties
 
 
 class PartDefinition(StrictBaseModel):
     """
-    Unique part: shape (B-Rep) + tessellation (mesh) + default visual.
+    Unique part: shape (B-Rep) + tessellation (mesh) + default visual + optional per-face colors.
 
     Multiple ComponentInstances can reference the same PartDefinition.
+    face_colors[i] corresponds to BRepModel.faces[i]:
+      - None list  → no per-face colors exist for this part
+      - None entry → fallback to visual.color for that face
     """
 
     id: UUID4 = Field(default_factory=uuid4, description="App-level identity")
@@ -32,5 +35,9 @@ class PartDefinition(StrictBaseModel):
     visual: VisualProperties = Field(
         default_factory=VisualProperties,
         description="Default color, transparency, visibility",
+    )
+    face_colors: list[Color | None] | None = Field(
+        default=None,
+        description="Per-face RGBA colors aligned with BRepModel.faces; None = no per-face data",
     )
     metadata: dict[str, str] = Field(default_factory=dict, description="Name, material, etc.")

@@ -1,6 +1,13 @@
 """
 Render Assembly with true instancing: one geometry cache per PartDefinition,
 one NodePath per ComponentInstance with transform. Never build geometry per instance.
+
+Color pipeline (all via vertex data — setColor() does NOT affect p3d_Color
+in custom GLSL shaders):
+  1. Per-face vertex colors (from part.face_colors) baked into geometry
+  2. Faces without explicit color fall back to part.visual.color
+  3. Instance color_override (rare) → per-instance geometry with override baked in
+  4. Alpha < 1 → enable TransparencyAttrib.MAlpha
 """
 
 from __future__ import annotations
@@ -32,6 +39,7 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
+from robotics_olp.domain.model.visual import Color
 from robotics_olp.domain.scene_model import MeshData
 from robotics_olp.geometry import mesh_to_boundary_edges
 from robotics_olp.infrastructure.panda3d.shaders import MESH_FRAG, MESH_VERT
@@ -72,29 +80,80 @@ def _apply_instance_transform(instance_np: NodePath, tr: np.ndarray) -> None:
         instance_np.setQuat(quat)
 
 
+def _build_vertex_color_map(
+    mesh: MeshRepresentation,
+    face_colors: list[Color | None],
+    fallback_color: Color,
+) -> list[Color]:
+    """
+    Map each vertex to a color based on its owning face.
+
+    Since tessellate() emits vertices per-face (no sharing across faces),
+    every vertex uniquely belongs to one face.
+    """
+    n_verts = len(mesh.vertices)
+    vertex_colors: list[Color] = [fallback_color] * n_verts
+
+    for face_idx, (tri_start, tri_end) in enumerate(mesh.face_triangle_ranges):
+        fc = face_colors[face_idx] if face_idx < len(face_colors) else None
+        if fc is None:
+            fc = fallback_color
+        for tri_idx in range(tri_start, tri_end):
+            if tri_idx < len(mesh.triangles):
+                i0, i1, i2 = mesh.triangles[tri_idx]
+                vertex_colors[i0] = fc
+                vertex_colors[i1] = fc
+                vertex_colors[i2] = fc
+
+    return vertex_colors
+
+
+def _has_transparency(face_colors: list[Color | None] | None, default_color: Color) -> bool:
+    """Check if any color in the part has alpha < 1."""
+    if default_color[3] < 1.0:
+        return True
+    if face_colors is not None:
+        for fc in face_colors:
+            if fc is not None and fc[3] < 1.0:
+                return True
+    return False
+
+
 def build_geom_node_from_mesh(
     mesh: MeshRepresentation,
     name: str = "part_geom",
-    default_vertex_color: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
+    face_colors: list[Color | None] | None = None,
+    default_color: Color = (1.0, 1.0, 1.0, 1.0),
 ) -> GeomNode:
-    """Build a single Panda3D GeomNode from MeshRepresentation. Geometry in OCC coordinates (Z-up)."""
+    """
+    Build a Panda3D GeomNode from MeshRepresentation.
+
+    If face_colors is provided, vertex colors are set per-face.
+    Otherwise, vertex colors are all default_color (white for flat-color path).
+    Geometry in OCC coordinates (Z-up).
+    """
     vertices = list(mesh.vertices)
     normals = list(mesh.normals)
     triangles = list(mesh.triangles)
     if not vertices or not triangles:
-        node = GeomNode(name)
-        return node
+        return GeomNode(name)
 
     n_verts = len(vertices)
     resolved_normals = normals if len(normals) == n_verts else [(0.0, 0.0, 1.0)] * n_verts
-    normals_normalized = []
+    normals_normalized: list[tuple[float, float, float]] = []
     for n in resolved_normals:
         n2 = np.array(n, dtype=np.float64)
         length = float(np.linalg.norm(n2))
         if length > 1e-9:
-            normals_normalized.append(tuple(n2 / length))
+            normals_normalized.append((float(n2[0] / length), float(n2[1] / length), float(n2[2] / length)))
         else:
             normals_normalized.append((0.0, 0.0, 1.0))
+
+    # Build per-vertex color array
+    if face_colors is not None:
+        vertex_color_list = _build_vertex_color_map(mesh, face_colors, default_color)
+    else:
+        vertex_color_list = [default_color] * n_verts
 
     arr_fmt = GeomVertexArrayFormat()
     arr_fmt.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
@@ -104,17 +163,22 @@ def build_geom_node_from_mesh(
     fmt.addArray(arr_fmt)
     fmt = GeomVertexFormat.registerFormat(fmt)
     vdata = GeomVertexData("mesh", fmt, Geom.UHStatic)
+
     vertex_w = GeomVertexWriter(vdata, "vertex")
     normal_w = GeomVertexWriter(vdata, "normal")
     color_w = GeomVertexWriter(vdata, "color")
+
     for i, v in enumerate(vertices):
         vertex_w.addData3(v[0], v[1], v[2])
-        n = normals_normalized[i]
-        normal_w.addData3(n[0], n[1], n[2])
-        color_w.addData4(*default_vertex_color)
+        nn = normals_normalized[i]
+        normal_w.addData3(nn[0], nn[1], nn[2])
+        vc = vertex_color_list[i]
+        color_w.addData4(vc[0], vc[1], vc[2], vc[3])
+
     prim = GeomTriangles(Geom.UHStatic)
     for a, b, c in triangles:
         prim.addVertices(a, b, c)
+
     geom = Geom(vdata)
     geom.addPrimitive(prim)
     node = GeomNode(name)
@@ -145,24 +209,50 @@ class PandaAssemblyRenderer(StrictBaseModel):
     """
     Renders an Assembly: one geometry cache per PartDefinition, one NodePath per
     ComponentInstance with transform. Geometry is built once per part and reused.
+
+    Color strategy (all colors baked into vertex data — setColor() is NOT used
+    because it does not affect p3d_Color in custom GLSL shaders):
+      - Part geometry: per-face vertex colors from part.face_colors,
+        falling back to part.visual.color for faces without explicit color.
+        When no face_colors exist, all vertices get part.visual.color.
+      - Instance color_override (rare): per-instance geometry with override
+        color baked into all vertices.
+      - Transparency: enabled per-node when alpha < 1.
     """
 
     config: ViewerConfig = Field(default_factory=ViewerConfig, description="Viewer appearance and mesh/edge settings")
     _part_geom_cache: dict[UUID, tuple[GeomNode, GeomNode | None]] = PrivateAttr(default_factory=dict)
 
-    def _get_or_build_part_geometry(self, part: PartDefinition) -> tuple[GeomNode, GeomNode | None]:
-        """Return (mesh_geom_node, edges_geom_node) for this part. Build once, cache by part.id."""
+    def _get_or_build_part_geometry(
+        self, part: PartDefinition,
+    ) -> tuple[GeomNode, GeomNode | None]:
+        """
+        Return (color_geom, edges_geom) for this part.
+
+        color_geom has all colors baked into vertex data:
+          - If part.face_colors: per-face vertex colors, with part.visual.color
+            as fallback for faces without explicit color.
+          - If no face_colors: uniform part.visual.color on all vertices.
+
+        Builds once, caches by part.id. Returns copies for each instance.
+        """
         part_id = part.id
         if part_id in self._part_geom_cache:
-            mesh_node, edges_node = self._part_geom_cache[part_id]
-            return mesh_node.makeCopy(), (edges_node.makeCopy() if edges_node else None)
+            color_node, edges_node = self._part_geom_cache[part_id]
+            return (
+                color_node.makeCopy(),
+                edges_node.makeCopy() if edges_node else None,
+            )
 
-        mesh_cfg = self.config.mesh.diffuse_color
-        mesh_node = build_geom_node_from_mesh(
+        geom_name = f"part_{part_id.hex[:8]}"
+
+        color_node = build_geom_node_from_mesh(
             part.mesh,
-            name=f"part_{part_id.hex[:8]}",
-            default_vertex_color=mesh_cfg,
+            name=geom_name,
+            face_colors=part.face_colors,
+            default_color=part.visual.color,
         )
+
         part_mesh_data = MeshData(
             vertices=list(part.mesh.vertices),
             normals=list(part.mesh.normals),
@@ -175,23 +265,60 @@ class PandaAssemblyRenderer(StrictBaseModel):
             thickness=E.thickness,
             color=E.color,
         )
-        self._part_geom_cache[part_id] = (mesh_node, edges_node)
-        return mesh_node.makeCopy(), edges_node.makeCopy() if edges_node else None
+
+        self._part_geom_cache[part_id] = (color_node, edges_node)
+        return (
+            color_node.makeCopy(),
+            edges_node.makeCopy() if edges_node else None,
+        )
 
     def _render_instance(self, instance: ComponentInstance, parent_np: NodePath, index: int) -> None:
-        """One NodePath per instance: transform + shared geometry (copied from cache)."""
+        """
+        One NodePath per instance: transform + geometry from cache.
+
+        All colors are baked into vertex data (p3d_Color in custom shaders reads
+        vertex data only, not ColorAttrib from setColor).
+
+        Color logic:
+          - If instance.color_override: build per-instance geometry with override
+            color baked into all vertices (rare path, not cached).
+          - Else: use cached part geometry (face colors or uniform default).
+        """
         instance_np = parent_np.attachNewNode(f"instance_{index}")
         _apply_instance_transform(instance_np, np.asarray(instance.transform, dtype=np.float64))
 
-        mesh_geom, edges_geom = self._get_or_build_part_geometry(instance.part)
-        mesh_np = instance_np.attachNewNode(mesh_geom)
-        mesh_np.setTransparency(TransparencyAttrib.MNone)
+        has_override = instance.color_override is not None
+
+        if has_override:
+            override_geom = build_geom_node_from_mesh(
+                instance.part.mesh,
+                name=f"override_{index}",
+                face_colors=None,
+                default_color=instance.color_override,
+            )
+            color_geom = override_geom
+            _, edges_geom = self._get_or_build_part_geometry(instance.part)
+            r, g, b, a = instance.color_override
+            needs_transparency = a < 1.0
+        else:
+            color_geom, edges_geom = self._get_or_build_part_geometry(instance.part)
+            needs_transparency = _has_transparency(
+                instance.part.face_colors, instance.part.visual.color,
+            )
+
+        mesh_np = instance_np.attachNewNode(color_geom)
+
+        if needs_transparency:
+            mesh_np.setTransparency(TransparencyAttrib.MAlpha)
+        else:
+            mesh_np.setTransparency(TransparencyAttrib.MNone)
+
         mesh_np.setTwoSided(False)
         mesh_np.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
-        visual = instance.effective_visual()
-        mesh_np.setColor(*visual.color)
+
         if not instance.visible:
             mesh_np.hide()
+
         if edges_geom is not None:
             edge_np = instance_np.attachNewNode(edges_geom)
             edge_np.setLightOff()
