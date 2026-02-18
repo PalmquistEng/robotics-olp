@@ -67,6 +67,21 @@ def occ_location_to_4x4(location: TopLoc_Location) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
+# Name extraction
+# ---------------------------------------------------------------------------
+
+def _get_label_name(label: TDF_Label) -> str | None:
+    """Safely extract label name from XCAF label."""
+    try:
+        name = label.GetLabelName()
+        if name and name.strip():
+            return name
+    except Exception:
+        pass
+    return None
+
+
+# ---------------------------------------------------------------------------
 # XCAF-based assembly builder (color-aware)
 # ---------------------------------------------------------------------------
 
@@ -95,7 +110,8 @@ def build_assembly_from_xcaf(
         if node is not None:
             nodes.append(node)
 
-    return Assembly(nodes=nodes)
+    root_name = _get_label_name(labels.Value(1)) if labels.Length() == 1 else None
+    return Assembly(name=root_name, nodes=nodes)
 
 
 def _process_xcaf_label(
@@ -141,7 +157,7 @@ def _process_assembly_label(
         if node is not None:
             nodes.append(node)
 
-    return Assembly(nodes=nodes)
+    return Assembly(name=_get_label_name(label), nodes=nodes)
 
 
 def _process_component(
@@ -175,17 +191,23 @@ def _process_component(
     # Instance color override: only if the component label has its own explicit color
     instance_color = get_instance_color(comp_label)
 
+    # Names: instance label carries the occurrence name, ref label the definition name
+    instance_name = _get_label_name(comp_label)
+
     # Check if referred shape is itself an assembly
     if shape_tool.IsAssembly(ref_label):
         sub_assembly = _process_assembly_label(
             ref_label, shape_tool, color_tool, cache, config, world_transform,
         )
+        if instance_name:
+            sub_assembly.name = instance_name
         return sub_assembly
 
     # Leaf: build or reuse PartDefinition
     return _process_simple_shape_label(
         ref_label, shape_tool, color_tool, cache, config, world_transform,
         instance_color_override=instance_color,
+        instance_name=instance_name,
     )
 
 
@@ -204,6 +226,7 @@ def _process_simple_shape_label(
     config: CadConfig,
     world_transform: np.ndarray,
     instance_color_override: tuple[float, float, float, float] | None,
+    instance_name: str | None = None,
 ) -> ComponentInstance | None:
     """Build a ComponentInstance for a simple (non-assembly) shape label."""
     shape = shape_tool.GetShape(label)
@@ -220,12 +243,17 @@ def _process_simple_shape_label(
     cache_key = _label_entry(label)
     if cache_key not in cache:
         BRepMesh_IncrementalMesh(local_shape, config.linear_deflection_step)
-        cache[cache_key] = build_part_with_xcaf_colors(
+        part_def = build_part_with_xcaf_colors(
             local_shape, label, shape_tool, color_tool,
         )
+        definition_name = _get_label_name(label)
+        if definition_name:
+            part_def.metadata["name"] = definition_name
+        cache[cache_key] = part_def
 
     part = cache[cache_key]
     return ComponentInstance(
+        name=instance_name,
         part=part,
         transform=world_transform,
         color_override=instance_color_override,

@@ -33,6 +33,7 @@ class ComponentInstance(StrictBaseModel):
     """
 
     id: UUID4 = Field(default_factory=uuid4, description="App-level identity")
+    name: str | None = Field(default=None, description="Instance name from STEP occurrence label")
     part: PartDefinition = Field(description="Reference to part definition (shared across instances)")
     transform: np.ndarray = Field(
         default_factory=identity_4x4,
@@ -77,6 +78,7 @@ class Assembly(StrictBaseModel):
     """
 
     id: UUID4 = Field(default_factory=uuid4, description="App-level identity")
+    name: str | None = Field(default=None, description="Assembly name from STEP product definition label")
     nodes: list[ComponentInstance | Assembly] = Field(
         default_factory=list,
         description="Instances and sub-assemblies",

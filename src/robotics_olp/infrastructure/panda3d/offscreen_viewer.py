@@ -1,0 +1,400 @@
+"""Offscreen Panda3D viewer: renders to a RAM-backed texture, no on-screen window.
+
+Qt displays each frame as a QImage.  No Cocoa NSView, no embedding, no
+window-system interaction — Panda only touches the GPU and copies pixels
+back to RAM.
+"""
+
+from __future__ import annotations
+
+import array
+import math
+from math import cos, pi, sin
+from typing import Any
+from uuid import UUID
+
+from direct.showbase.ShowBase import ShowBase
+from panda3d.core import (
+    AmbientLight,
+    AntialiasAttrib,
+    BillboardEffect,
+    CompassEffect,
+    DirectionalLight,
+    FrameBufferProperties,
+    Geom,
+    GeomEnums,
+    GeomNode,
+    GeomTriangles,
+    GeomVertexArrayFormat,
+    GeomVertexData,
+    GeomVertexFormat,
+    GraphicsOutput,
+    GraphicsPipe,
+    InternalName,
+    LineSegs,
+    NodePath,
+    OmniBoundingVolume,
+    Point3,
+    Texture,
+    TransparencyAttrib,
+    Vec3,
+    Vec4,
+    WindowProperties,
+)
+from PySide6.QtGui import QImage
+
+from robotics_olp.app.config.models import ViewerConfig
+from robotics_olp.domain.model.assembly import Assembly
+from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
+
+
+class OffscreenPandaViewer(ShowBase):
+    """Panda3D viewer that renders to an offscreen buffer.
+
+    Produces QImage frames on demand via :meth:`get_qimage`.  No on-screen
+    window, so all Cocoa/X11/Win32 embedding issues are eliminated.
+
+    Camera is controlled via :meth:`orbit`, :meth:`pan`, :meth:`zoom`
+    (called by the Qt viewport widget in response to mouse events).
+    """
+
+    def __init__(
+        self,
+        width: int = 800,
+        height: int = 600,
+        config: ViewerConfig | None = None,
+    ) -> None:
+        self._config = config or ViewerConfig()
+        self._width = width
+        self._height = height
+
+        ShowBase.__init__(self, windowType="offscreen")
+
+        self._create_render_buffer(width, height)
+
+        c = self._config.camera
+        self.camLens.setFov(c.fov)
+        self.camLens.setNearFar(c.near, c.far)
+        self.render.setAntialias(AntialiasAttrib.MAuto)
+
+        self.disableMouse()
+
+        self.cam_target = self.render.attachNewNode("cam_target")
+        self.cam_target.setPos(0, 0, c.cam_target_z)
+        self.cam_distance = c.cam_distance
+        self.cam_pitch = c.cam_pitch
+        self.cam_yaw = c.cam_yaw
+
+        self.add_gradient_background()
+        self._setup_lighting()
+        self.add_grid()
+        self.add_origin_axes()
+        self._setup_graphics_enhancements()
+        self.update_camera()
+
+        self._assembly_container: NodePath = self.render.attachNewNode("assembly")
+        self._renderer = PandaAssemblyRenderer(config=self._config)
+
+    # -- Offscreen buffer --------------------------------------------------
+
+    def _create_render_buffer(self, width: int, height: int) -> None:
+        self._fb_props = FrameBufferProperties()
+        self._fb_props.setRgbColor(True)
+        self._fb_props.setDepthBits(24)
+        self._fb_props.setAlphaBits(8)
+
+        self._buffer: GraphicsOutput = self.graphicsEngine.makeOutput(
+            self.pipe,
+            "render_buffer",
+            -2,
+            self._fb_props,
+            WindowProperties.size(width, height),
+            GraphicsPipe.BFRefuseWindow,
+            self.win.getGsg(),
+            self.win,
+        )
+
+        self._render_texture = Texture()
+        self._buffer.addRenderTexture(
+            self._render_texture,
+            GraphicsOutput.RTMCopyRam,
+            GraphicsOutput.RTPColor,
+        )
+
+        dr = self._buffer.makeDisplayRegion()
+        dr.setCamera(self.cam)
+        for i in range(self.win.getNumDisplayRegions()):
+            self.win.getDisplayRegion(i).setActive(False)
+
+    def resize_offscreen(self, width: int, height: int) -> None:
+        """Recreate the offscreen buffer at a new size.
+
+        GraphicsBuffer has no requestProperties — we must tear down and
+        rebuild.
+        """
+        if width == self._width and height == self._height:
+            return
+        self._width = width
+        self._height = height
+
+        self.graphicsEngine.removeWindow(self._buffer)
+
+        self._buffer = self.graphicsEngine.makeOutput(
+            self.pipe,
+            "render_buffer",
+            -2,
+            self._fb_props,
+            WindowProperties.size(width, height),
+            GraphicsPipe.BFRefuseWindow,
+            self.win.getGsg(),
+            self.win,
+        )
+
+        self._render_texture = Texture()
+        self._buffer.addRenderTexture(
+            self._render_texture,
+            GraphicsOutput.RTMCopyRam,
+            GraphicsOutput.RTPColor,
+        )
+
+        dr = self._buffer.makeDisplayRegion()
+        dr.setCamera(self.cam)
+
+        self.camLens.setAspectRatio(width / max(height, 1))
+
+    def get_qimage(self) -> QImage | None:
+        """Render one frame and return it as a QImage (BGRA, top-to-bottom)."""
+        self.taskMgr.step()
+        self.graphicsEngine.renderFrame()
+
+        ram = self._render_texture.getRamImage()
+        if not ram:
+            return None
+
+        return QImage(
+            bytes(ram),
+            self._render_texture.getXSize(),
+            self._render_texture.getYSize(),
+            QImage.Format.Format_ARGB32
+        ).mirrored()
+
+    # -- Camera controls (driven by Qt mouse events) -----------------------
+
+    def update_camera(self) -> None:
+        rad_pitch = math.radians(self.cam_pitch)
+        rad_yaw = math.radians(self.cam_yaw)
+        x = self.cam_distance * cos(rad_pitch) * sin(rad_yaw)
+        y = -self.cam_distance * cos(rad_pitch) * cos(rad_yaw)
+        z = self.cam_distance * sin(rad_pitch)
+        self.camera.setPos(
+            self.cam_target.getX() + x,
+            self.cam_target.getY() + y,
+            self.cam_target.getZ() + z,
+        )
+        self.camera.lookAt(self.cam_target)
+
+    def orbit(self, dx: float, dy: float) -> None:
+        """Rotate camera around target.  *dx*/*dy* are normalised deltas."""
+        self.cam_yaw -= dx * 200
+        self.cam_pitch = max(-89, min(89, self.cam_pitch - dy * 200))
+        self.update_camera()
+
+    def pan(self, dx: float, dy: float) -> None:
+        """Translate camera target.  *dx*/*dy* are normalised deltas."""
+        mat = self.camera.getMat(self.render)
+        right, up = mat.getRow3(0), mat.getRow3(2)
+        scale = self.cam_distance * 0.2
+        self.cam_target.setPos(
+            self.cam_target.getPos() - right * dx * scale - up * dy * scale,
+        )
+        self.update_camera()
+
+    def zoom(self, factor: float) -> None:
+        """Multiply camera distance by *factor* (< 1 zooms in)."""
+        self.cam_distance *= factor
+        self.update_camera()
+
+    def toggle_wireframe(self) -> None:
+        self.toggleWireframe()
+
+    # -- Lighting ----------------------------------------------------------
+
+    def _setup_lighting(self) -> None:
+        L = self._config.lighting
+        ambient = AmbientLight("ambient")
+        ambient.setColor(L.ambient_color)
+        self.render.setLight(self.render.attachNewNode(ambient))
+
+        headlight = DirectionalLight("headlight")
+        headlight.setColor(Vec4(*L.headlight_color))
+        self.render.setLight(self.camera.attachNewNode(headlight))
+
+        dlight = DirectionalLight("dlight")
+        dlight.setColor(Vec4(*L.key_color))
+        dlight_np = self.render.attachNewNode(dlight)
+        dlight_np.setHpr(*L.key_hpr)
+        self.render.setLight(dlight_np)
+        self._dlight_np = dlight_np
+
+        fill_light = DirectionalLight("fill")
+        fill_light.setColor(Vec4(*L.fill_color))
+        fill_np = self.render.attachNewNode(fill_light)
+        fill_np.setHpr(*L.fill_hpr)
+        self.render.setLight(fill_np)
+
+        rim_light = DirectionalLight("rim")
+        rim_light.setColor(Vec4(*L.rim_color))
+        rim_np = self.render.attachNewNode(rim_light)
+        rim_np.setHpr(*L.rim_hpr)
+        self.render.setLight(rim_np)
+
+    def _setup_graphics_enhancements(self) -> None:
+        S = self._config.shadow
+        if S.enabled:
+            dlight = self._dlight_np.node()
+            dlight.setShadowCaster(True, S.resolution, S.resolution)
+            lens = dlight.getLens()
+            lens.setFilmSize(S.film_size, S.film_size)
+            lens.setNearFar(*S.near_far)
+            self._dlight_np.setPos(*S.light_pos)
+            self._dlight_np.lookAt(self.cam_target)
+        self.render.setShaderAuto()
+        if self._config.ssao.enabled:
+            from direct.filter.CommonFilters import CommonFilters
+
+            self._filters = CommonFilters(self._buffer, self.cam)
+            ao = self._config.ssao
+            self._filters.setAmbientOcclusion(
+                numsamples=ao.numsamples,
+                radius=ao.radius,
+                amount=ao.amount,
+                strength=ao.strength,
+                falloff=ao.falloff,
+            )
+            self._filters.setGammaAdjust(ao.gamma)
+
+    # -- Grid & axes -------------------------------------------------------
+
+    def add_grid(self) -> None:
+        G = self._config.grid
+        lines = LineSegs()
+        lines.setThickness(G.line_thickness)
+        half = G.size // 2
+        minor, major = Vec4(*G.minor_color), Vec4(*G.major_color)
+        for x in range(-half, half + G.step, G.step):
+            lines.setColor(major if x % G.major_step == 0 else minor)
+            lines.moveTo(x, -half, 0)
+            lines.drawTo(x, half, 0)
+        for y in range(-half, half + G.step, G.step):
+            lines.setColor(major if y % G.major_step == 0 else minor)
+            lines.moveTo(-half, y, 0)
+            lines.drawTo(half, y, 0)
+        grid = self.render.attachNewNode(lines.create())
+        grid.setLightOff()
+        grid.setDepthWrite(False)
+        grid.setBin("fixed", 0)
+
+    def add_origin_axes(self) -> None:
+        A = self._config.origin_axes
+        lines = LineSegs()
+        lines.setThickness(A.thickness)
+        lines.setColor(Vec4(*A.x_color))
+        lines.moveTo(0, 0, 0)
+        lines.drawTo(A.length, 0, 0)
+        lines.setColor(Vec4(*A.y_color))
+        lines.moveTo(0, 0, 0)
+        lines.drawTo(0, A.length, 0)
+        lines.setColor(Vec4(*A.z_color))
+        lines.moveTo(0, 0, 0)
+        lines.drawTo(0, 0, A.length)
+        axes_np = self.render.attachNewNode(lines.create())
+        axes_np.setLightOff()
+        axes_np.setDepthWrite(False)
+        axes_np.setBin("fixed", 30)
+
+    def add_gradient_background(self) -> None:
+        B = self._config.background
+        subdiv, offset = B.subdiv, B.offset
+        sky_color, ground_color = B.sky_color, B.ground_color
+        vertex_format = GeomVertexFormat()
+        arr_fmt = GeomVertexArrayFormat()
+        arr_fmt.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
+        vertex_format.addArray(arr_fmt)
+        arr_fmt_c = GeomVertexArrayFormat()
+        arr_fmt_c.addColumn(InternalName.make("color"), 4, Geom.NTUint8, Geom.CColor)
+        vertex_format.addArray(arr_fmt_c)
+        vertex_format = GeomVertexFormat.registerFormat(vertex_format)
+        vertex_data = GeomVertexData("bg_prism", vertex_format, GeomEnums.UHStatic)
+        vertex_data.uncleanSetNumRows(4 + subdiv * 2)
+        values = array.array("f", [-1000.0, -50.0, 86.6, 1000.0, -50.0, 86.6])
+        offset_angle = pi / 1.5 * offset
+        delta_angle = (pi / 0.75 - offset_angle * 2.0) / (subdiv + 1)
+        for i in range(subdiv):
+            angle = pi / 3.0 + offset_angle + delta_angle * (i + 1)
+            y, z = -cos(angle) * 100.0, sin(angle) * 100.0
+            values.extend([-1000.0, y, z, 1000.0, y, z])
+        values.extend([-1000.0, -50.0, -86.6, 1000.0, -50.0, -86.6])
+        memoryview(vertex_data.modifyArray(0)).cast("B").cast("f")[:] = values
+        c1 = tuple(int(round(c * 255)) for c in sky_color)
+        c2 = tuple(int(round(c * 255)) for c in ground_color)
+        color_values = array.array("B", c1 * 2)
+        x_interp = 0 if subdiv == 1 else 1
+        s = subdiv - x_interp
+        for i in range(subdiv):
+            f1 = (subdiv - x_interp - i) / max(s, 1)
+            f2 = 1.0 - f1
+            interp = tuple(int(round(a * f1 + b * f2)) for a, b in zip(c1, c2))
+            color_values.extend(interp * 2)
+        color_values.extend(c2 * 2)
+        memoryview(vertex_data.modifyArray(1)).cast("B")[:] = color_values
+        tris = GeomTriangles(GeomEnums.UHStatic)
+        indices = array.array("H", [0, 3, 1, 0, 2, 3])
+        for i in range(subdiv + 1):
+            j = i * 2
+            indices.extend([j, 3 + j, 1 + j, j, 2 + j, 3 + j])
+        j = (subdiv + 1) * 2
+        indices.extend([j, 1, 1 + j, j, 0, 1])
+        tris_array = tris.modifyVertices()
+        tris_array.uncleanSetNumRows((subdiv + 3) * 6)
+        memoryview(tris_array).cast("B").cast("H")[:] = indices
+        geom = Geom(vertex_data)
+        geom.addPrimitive(tris)
+        node = GeomNode("bg_prism")
+        node.addGeom(geom)
+        node.setBounds(OmniBoundingVolume())
+        prism = NodePath(node)
+        prism.setLightOff(1)
+        prism.setBin("background", 0)
+        prism.setDepthWrite(False)
+        prism.setDepthTest(False)
+        pivot = self.render.attachNewNode("bg_pivot")
+        pivot.setEffect(CompassEffect.make(self.camera, CompassEffect.PPos))
+        prism.reparentTo(pivot)
+        prism.setEffect(
+            BillboardEffect.make(
+                Vec3.up(), False, True, 0.0, NodePath(), Point3(0.0, -10.0, 0.0), False,
+            ),
+        )
+
+    # -- Assembly ----------------------------------------------------------
+
+    def load_assembly(self, assembly: Assembly) -> None:
+        """Clear existing geometry and render a new assembly."""
+        self._assembly_container.removeNode()
+        self._assembly_container = self.render.attachNewNode("assembly")
+        self._renderer = PandaAssemblyRenderer(config=self._config)
+        self._renderer.render_assembly(assembly, self._assembly_container)
+
+    def update_visibility(self, instance_id: UUID, visible: bool) -> None:
+        """Show/hide a single component instance by id."""
+        self._renderer.update_visibility(instance_id, visible)
+
+    # -- Lifecycle ---------------------------------------------------------
+
+    def shutdown(self) -> None:
+        """Clean up Panda3D resources."""
+        self.taskMgr.stop()
+        # if hasattr(self, "_buffer") and self._buffer is not None:
+        #     self.graphicsEngine.removeWindow(self._buffer)
+        # if self.win is not None:
+        #     self.graphicsEngine.removeWindow(self.win)

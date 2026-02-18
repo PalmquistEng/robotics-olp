@@ -215,6 +215,7 @@ class PandaAssemblyRenderer(StrictBaseModel):
 
     config: ViewerConfig = Field(default_factory=ViewerConfig, description="Viewer appearance and mesh/edge settings")
     _part_geom_cache: dict[UUID, tuple[GeomNode, GeomNode | None]] = PrivateAttr(default_factory=dict)
+    _instance_nodes: dict[UUID, NodePath] = PrivateAttr(default_factory=dict)
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -279,6 +280,7 @@ class PandaAssemblyRenderer(StrictBaseModel):
         """
         instance_np = parent_np.attachNewNode(f"instance_{index}")
         _apply_instance_transform(instance_np, np.asarray(instance.transform, dtype=np.float64))
+        self._instance_nodes[instance.id] = instance_np
 
         has_override = instance.color_override is not None
 
@@ -320,6 +322,16 @@ class PandaAssemblyRenderer(StrictBaseModel):
             edge_np.setBin(self.config.edges.bin_name, self.config.edges.bin_sort)
             if not instance.visible:
                 edge_np.hide()
+
+    def update_visibility(self, instance_id: UUID, visible: bool) -> None:
+        """Show or hide a single instance by id — no scene rebuild."""
+        node = self._instance_nodes.get(instance_id)
+        if node is None:
+            return
+        if visible:
+            node.show()
+        else:
+            node.hide()
 
     def render_assembly(self, assembly: Assembly, parent_np: NodePath, depth: int = 0) -> None:
         """Recursively render assembly tree: instances get transform + shared geom; sub-assemblies get a container node."""
