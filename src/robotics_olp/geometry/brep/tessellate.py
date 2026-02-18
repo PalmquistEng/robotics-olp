@@ -7,8 +7,7 @@ Instance transforms are never baked; they belong on ComponentInstance.
 
 from __future__ import annotations
 
-import math
-
+import numpy as np
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
 from OCC.Core.TopoDS import TopoDS_Shape, topods
@@ -25,25 +24,26 @@ def _compute_normals_from_triangles(
     vertices: list[Point3],
     triangles: list[tuple[int, int, int]],
 ) -> list[Point3]:
-    nx = [0.0] * len(vertices)
-    ny = [0.0] * len(vertices)
-    nz = [0.0] * len(vertices)
-    for i0, i1, i2 in triangles:
-        v0, v1, v2 = vertices[i0], vertices[i1], vertices[i2]
-        e1x, e1y, e1z = v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]
-        e2x, e2y, e2z = v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]
-        cx = e1y * e2z - e1z * e2y
-        cy = e1z * e2x - e1x * e2z
-        cz = e1x * e2y - e1y * e2x
-        for idx in (i0, i1, i2):
-            nx[idx] += cx
-            ny[idx] += cy
-            nz[idx] += cz
-    normals: list[Point3] = []
-    for i in range(len(vertices)):
-        L = math.sqrt(nx[i] * nx[i] + ny[i] * ny[i] + nz[i] * nz[i])
-        normals.append((nx[i] / L, ny[i] / L, nz[i] / L) if L > 1e-12 else (0.0, 0.0, 1.0))
-    return normals
+    """Area-weighted vertex normals via vectorized numpy cross products."""
+    if not triangles:
+        return [(0.0, 0.0, 1.0)] * len(vertices)
+
+    verts = np.array(vertices, dtype=np.float64)
+    tris = np.array(triangles, dtype=np.intp)
+
+    v0 = verts[tris[:, 0]]
+    face_normals = np.cross(verts[tris[:, 1]] - v0, verts[tris[:, 2]] - v0)
+
+    normals = np.zeros_like(verts)
+    np.add.at(normals, tris[:, 0], face_normals)
+    np.add.at(normals, tris[:, 1], face_normals)
+    np.add.at(normals, tris[:, 2], face_normals)
+
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    np.maximum(lengths, 1e-12, out=lengths)
+    normals /= lengths
+
+    return [(float(row[0]), float(row[1]), float(row[2])) for row in normals]
 
 
 def tessellate(shape: TopoDS_Shape, brep_model: BRepModel) -> MeshRepresentation:

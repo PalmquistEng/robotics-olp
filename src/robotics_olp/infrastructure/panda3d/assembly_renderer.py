@@ -23,7 +23,6 @@ from panda3d.core import (
     GeomVertexArrayFormat,
     GeomVertexData,
     GeomVertexFormat,
-    GeomVertexWriter,
     InternalName,
     LineSegs,
     LMatrix3f,
@@ -65,32 +64,26 @@ def _apply_instance_transform(instance_np: NodePath, tr: np.ndarray) -> None:
         instance_np.setQuat(quat)
 
 
-def _build_vertex_color_map(
+def _build_vertex_color_array(
     mesh: MeshRepresentation,
     face_colors: list[Color | None],
     fallback_color: Color,
-) -> list[Color]:
-    """
-    Map each vertex to a color based on its owning face.
-
-    Since tessellate() emits vertices per-face (no sharing across faces),
-    every vertex uniquely belongs to one face.
-    """
+) -> np.ndarray:
+    """Build (n_verts, 4) float32 RGBA array from per-face colors using numpy fancy indexing."""
     n_verts = len(mesh.vertices)
-    vertex_colors: list[Color] = [fallback_color] * n_verts
+    colors = np.empty((n_verts, 4), dtype=np.float32)
+    colors[:] = fallback_color
+
+    tris = np.array(mesh.triangles, dtype=np.intp)
 
     for face_idx, (tri_start, tri_end) in enumerate(mesh.face_triangle_ranges):
         fc = face_colors[face_idx] if face_idx < len(face_colors) else None
         if fc is None:
-            fc = fallback_color
-        for tri_idx in range(tri_start, tri_end):
-            if tri_idx < len(mesh.triangles):
-                i0, i1, i2 = mesh.triangles[tri_idx]
-                vertex_colors[i0] = fc
-                vertex_colors[i1] = fc
-                vertex_colors[i2] = fc
+            continue
+        vert_indices = tris[tri_start:tri_end].ravel()
+        colors[vert_indices] = np.array(fc, dtype=np.float32)
 
-    return vertex_colors
+    return colors
 
 
 def _has_transparency(face_colors: list[Color | None] | None, default_color: Color) -> bool:
@@ -104,6 +97,23 @@ def _has_transparency(face_colors: list[Color | None] | None, default_color: Col
     return False
 
 
+_GEOM_VERTEX_FORMAT: GeomVertexFormat | None = None
+
+
+def _get_vertex_format() -> GeomVertexFormat:
+    """Return a cached interleaved vertex format: position(3f) + normal(3f) + color(4f)."""
+    global _GEOM_VERTEX_FORMAT  # noqa: PLW0603
+    if _GEOM_VERTEX_FORMAT is None:
+        arr_fmt = GeomVertexArrayFormat()
+        arr_fmt.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
+        arr_fmt.addColumn(InternalName.getNormal(), 3, Geom.NTFloat32, Geom.CVector)
+        arr_fmt.addColumn(InternalName.getColor(), 4, Geom.NTFloat32, Geom.CColor)
+        fmt = GeomVertexFormat()
+        fmt.addArray(arr_fmt)
+        _GEOM_VERTEX_FORMAT = GeomVertexFormat.registerFormat(fmt)
+    return _GEOM_VERTEX_FORMAT
+
+
 def build_geom_node_from_mesh(
     mesh: MeshRepresentation,
     name: str = "part_geom",
@@ -113,53 +123,51 @@ def build_geom_node_from_mesh(
     """
     Build a Panda3D GeomNode from MeshRepresentation.
 
-    If face_colors is provided, vertex colors are set per-face.
-    Otherwise, vertex colors are all default_color (white for flat-color path).
-    Geometry in OCC coordinates (Z-up).
+    Uses numpy bulk writes to GeomVertexData for speed:
+    all vertex positions, normals, and colors are packed into a single
+    interleaved float32 array and written via memoryview in one operation.
     """
-    vertices = list(mesh.vertices)
-    normals = list(mesh.normals)
-    triangles = list(mesh.triangles)
+    vertices = mesh.vertices
+    normals = mesh.normals
+    triangles = mesh.triangles
     if not vertices or not triangles:
         return GeomNode(name)
 
     n_verts = len(vertices)
-    resolved_normals = normals if len(normals) == n_verts else [(0.0, 0.0, 1.0)] * n_verts
-    normals_normalized: list[tuple[float, float, float]] = []
-    for n in resolved_normals:
-        n2 = np.array(n, dtype=np.float64)
-        length = float(np.linalg.norm(n2))
-        if length > 1e-9:
-            normals_normalized.append((float(n2[0] / length), float(n2[1] / length), float(n2[2] / length)))
-        else:
-            normals_normalized.append((0.0, 0.0, 1.0))
 
-    # Build per-vertex color array
-    if face_colors is not None:
-        vertex_color_list = _build_vertex_color_map(mesh, face_colors, default_color)
+    # --- Vertex positions (n, 3) float32 ---
+    verts_np = np.array(vertices, dtype=np.float32)
+
+    # --- Normals: vectorized normalization (n, 3) float32 ---
+    if len(normals) == n_verts:
+        norms_np = np.array(normals, dtype=np.float32)
     else:
-        vertex_color_list = [default_color] * n_verts
+        norms_np = np.zeros((n_verts, 3), dtype=np.float32)
+        norms_np[:, 2] = 1.0
+    lengths = np.linalg.norm(norms_np, axis=1, keepdims=True)
+    np.maximum(lengths, 1e-9, out=lengths)
+    norms_np /= lengths
 
-    arr_fmt = GeomVertexArrayFormat()
-    arr_fmt.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
-    arr_fmt.addColumn(InternalName.getNormal(), 3, Geom.NTFloat32, Geom.CVector)
-    arr_fmt.addColumn(InternalName.getColor(), 4, Geom.NTFloat32, Geom.CColor)
-    fmt = GeomVertexFormat()
-    fmt.addArray(arr_fmt)
-    fmt = GeomVertexFormat.registerFormat(fmt)
+    # --- Per-vertex colors (n, 4) float32 ---
+    if face_colors is not None:
+        colors_np = _build_vertex_color_array(mesh, face_colors, default_color)
+    else:
+        colors_np = np.empty((n_verts, 4), dtype=np.float32)
+        colors_np[:] = default_color
+
+    # --- Pack interleaved: [vx,vy,vz, nx,ny,nz, r,g,b,a] per vertex ---
+    packed = np.empty((n_verts, 10), dtype=np.float32)
+    packed[:, 0:3] = verts_np
+    packed[:, 3:6] = norms_np
+    packed[:, 6:10] = colors_np
+
+    # --- Write to Panda3D GeomVertexData in one bulk operation ---
+    fmt = _get_vertex_format()
     vdata = GeomVertexData("mesh", fmt, Geom.UHStatic)
+    vdata.uncleanSetNumRows(n_verts)
+    memoryview(vdata.modifyArray(0)).cast("B")[:] = packed.tobytes()
 
-    vertex_w = GeomVertexWriter(vdata, "vertex")
-    normal_w = GeomVertexWriter(vdata, "normal")
-    color_w = GeomVertexWriter(vdata, "color")
-
-    for i, v in enumerate(vertices):
-        vertex_w.addData3(v[0], v[1], v[2])
-        nn = normals_normalized[i]
-        normal_w.addData3(nn[0], nn[1], nn[2])
-        vc = vertex_color_list[i]
-        color_w.addData4(vc[0], vc[1], vc[2], vc[3])
-
+    # --- Triangle indices ---
     prim = GeomTriangles(Geom.UHStatic)
     for a, b, c in triangles:
         prim.addVertices(a, b, c)
