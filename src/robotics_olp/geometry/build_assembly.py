@@ -1,9 +1,7 @@
 """
-Build Assembly from XCAF document or OCC shape compound.
+Build Assembly from XCAF document.
 
-XCAF path (preferred): traverses XCAF label tree for colors + transforms.
-OCC path (backward-compat): traverses OCC shape compound (no colors).
-
+Traverses XCAF label tree for colors + transforms.
 One PartDefinition per unique prototype; ComponentInstance per occurrence.
 Meshes stay part-local; instance transforms from OCC Location; never baked.
 """
@@ -17,14 +15,12 @@ import numpy as np
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.TCollection import TCollection_AsciiString
 from OCC.Core.TDF import TDF_Label, TDF_LabelSequence, TDF_Tool
-from OCC.Core.TopAbs import TopAbs_COMPOUND
 from OCC.Core.TopLoc import TopLoc_Location
-from OCC.Core.TopoDS import TopoDS_Iterator, TopoDS_Shape
 
 from robotics_olp.app.config.models import CadConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.geometry.build_part import build_part_from_occ_shape, build_part_with_xcaf_colors
+from robotics_olp.geometry.build_part import build_part_with_xcaf_colors
 from robotics_olp.geometry.color import get_instance_color
 
 if TYPE_CHECKING:
@@ -234,44 +230,3 @@ def _process_simple_shape_label(
         transform=world_transform,
         color_override=instance_color_override,
     )
-
-
-# ---------------------------------------------------------------------------
-# Legacy OCC compound builder (no colors)
-# ---------------------------------------------------------------------------
-
-def build_assembly_from_occ_shape(shape: TopoDS_Shape) -> Assembly:
-    """
-    Recursively traverse OCC shape tree and build Assembly (no colors).
-
-    Backward-compatible: uses TShape() as key so identical geometry is not duplicated.
-    Prefer build_assembly_from_xcaf for color-aware loading.
-    """
-    definition_cache: dict[int, PartDefinition] = {}
-    root_result = _build_node_legacy(shape, definition_cache)
-    if isinstance(root_result, ComponentInstance):
-        return Assembly(nodes=[root_result])
-    return root_result
-
-
-def _build_node_legacy(
-    shape: TopoDS_Shape,
-    definition_cache: dict[int, PartDefinition],
-) -> Assembly | ComponentInstance:
-    if shape.ShapeType() == TopAbs_COMPOUND:
-        children: list[ComponentInstance | Assembly] = []
-        it = TopoDS_Iterator(shape)
-        while it.More():
-            child = it.Value()
-            children.append(_build_node_legacy(child, definition_cache))
-            it.Next()
-        return Assembly(nodes=children)
-
-    # Leaf: solid or other non-compound shape
-    tshape_id = id(shape.TShape())
-    if tshape_id not in definition_cache:
-        shape_local = shape.Located(TopLoc_Location())
-        definition_cache[tshape_id] = build_part_from_occ_shape(shape_local)
-    part = definition_cache[tshape_id]
-    transform = occ_location_to_4x4(shape.Location())
-    return ComponentInstance(part=part, transform=transform)

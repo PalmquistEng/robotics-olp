@@ -4,7 +4,6 @@ STEP file loading via Open CASCADE XCAF (color-aware).
 Primary entry points:
   - load_step_as_assembly: full assembly with per-face colors and instance overrides
   - load_step_as_part: single-part shortcut (still extracts colors)
-  - load_step_file: backward-compat raw shape loader (no colors)
 """
 
 from __future__ import annotations
@@ -16,10 +15,8 @@ from typing import TYPE_CHECKING
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
-from OCC.Core.STEPControl import STEPControl_Reader
 from OCC.Core.TDF import TDF_LabelSequence
 from OCC.Core.TDocStd import TDocStd_Document
-from OCC.Core.TopoDS import TopoDS_Shape
 from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
 
 from robotics_olp.app.config.models import CadConfig
@@ -115,27 +112,3 @@ def load_step_as_part(
 
     BRepMesh_IncrementalMesh(shape, cfg.linear_deflection_step)
     return build_part_with_xcaf_colors(shape, label, shape_tool, color_tool)
-
-
-def load_step_file(file_path: str | Path, config: CadConfig | None = None) -> TopoDS_Shape:
-    """
-    Load a STEP file and return a meshed TopoDS_Shape (no colors).
-
-    Backward-compatible entry point using STEPControl_Reader.
-    Prefer load_step_as_assembly for color-aware loading.
-    """
-    cfg = config if config is not None else CadConfig()
-    path = _resolve_path(file_path)
-
-    reader = STEPControl_Reader()
-    status = reader.ReadFile(str(path))
-    if status != IFSelect_RetDone:
-        raise ValueError(f"Failed to read STEP file: {path} (status={status})")
-
-    reader.TransferRoots()
-    shape = reader.OneShape()
-    if shape.IsNull():
-        raise ValueError(f"STEP file produced no shape: {path}")
-
-    BRepMesh_IncrementalMesh(shape, cfg.linear_deflection_step)
-    return shape

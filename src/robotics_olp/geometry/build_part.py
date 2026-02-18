@@ -1,12 +1,8 @@
 """
-Build PartDefinition from an OCC shape (geometry only; no assembly).
+Build PartDefinition from an OCC shape with XCAF color extraction.
 
-Pipeline: extract_brep -> tessellate -> (optionally) extract colors -> PartDefinition.
+Pipeline: extract_brep -> tessellate -> extract colors -> PartDefinition.
 Shape must already be meshed (e.g. after BRepMesh_IncrementalMesh).
-
-Two entry points:
-  - build_part_from_occ_shape: no colors (backward-compat)
-  - build_part_with_xcaf_colors: with XCAF color extraction
 """
 
 from __future__ import annotations
@@ -26,18 +22,6 @@ if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
 
 _FALLBACK_GREY: Color = (0.65, 0.65, 0.65, 1.0)
-
-
-def build_part_from_occ_shape(shape: TopoDS_Shape) -> PartDefinition:
-    """
-    Build PartDefinition from a single OCC shape (no colors).
-
-    Backward-compatible: mesh is in part-local coordinates; instance transforms
-    belong on ComponentInstance in the app layer.
-    """
-    brep = extract_brep(shape)
-    mesh = tessellate(shape, brep)
-    return PartDefinition(brep=brep, mesh=mesh)
 
 
 def build_part_with_xcaf_colors(

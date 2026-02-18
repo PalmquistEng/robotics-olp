@@ -9,25 +9,21 @@ from robotics_olp.geometry.brep import (
     tessellate,
 )
 from robotics_olp.geometry.build_assembly import (
-    build_assembly_from_occ_shape,
     build_assembly_from_xcaf,
     occ_location_to_4x4,
 )
-from robotics_olp.geometry.build_part import build_part_from_occ_shape, build_part_with_xcaf_colors
+from robotics_olp.geometry.build_part import build_part_with_xcaf_colors
 from robotics_olp.geometry.color import get_face_colors, get_instance_color, get_shape_default_color
 from robotics_olp.geometry.shapes import create_box, create_pyramid, create_sphere
-from robotics_olp.geometry.step import load_step_as_assembly, load_step_as_part, load_step_file
+from robotics_olp.geometry.step import load_step_as_assembly, load_step_as_part
 
 __all__ = [
     "create_box",
     "create_sphere",
     "create_pyramid",
-    "load_step_file",
     "load_step_as_part",
     "load_step_as_assembly",
-    "build_part_from_occ_shape",
     "build_part_with_xcaf_colors",
-    "build_assembly_from_occ_shape",
     "build_assembly_from_xcaf",
     "occ_location_to_4x4",
     "extract_brep",

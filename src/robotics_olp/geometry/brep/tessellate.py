@@ -50,7 +50,7 @@ def tessellate(shape: TopoDS_Shape, brep_model: BRepModel) -> MeshRepresentation
     """
     Tessellate shape in part-local coordinates; face order matches brep_model.faces.
 
-    Shape must already be meshed (e.g. after load_step_file). Reads existing
+    Shape must already be meshed (e.g. after BRepMesh_IncrementalMesh). Reads existing
     triangulation per face. Never applies instance transform; mesh stays local.
     """
     vertices: list[Point3] = []

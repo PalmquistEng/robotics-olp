@@ -42,23 +42,8 @@ from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.visual import Color
 from robotics_olp.domain.scene_model import MeshData
 from robotics_olp.geometry import mesh_to_boundary_edges
+from robotics_olp.geometry.build_assembly import _rigid_safe_4x4
 from robotics_olp.infrastructure.panda3d.shaders import MESH_FRAG, MESH_VERT
-
-
-def _rigid_safe_4x4(tr: np.ndarray) -> np.ndarray:
-    """Return tr if valid rigid (|det| ~ 1), else identity."""
-    if tr.size != 16:
-        return np.eye(4, dtype=np.float64)
-    tr = np.asarray(tr, dtype=np.float64).reshape(4, 4)
-    if not np.all(np.isfinite(tr)):
-        return np.eye(4, dtype=np.float64)
-    try:
-        det = np.linalg.det(tr)
-        if not np.isfinite(det) or abs(det) < 0.5 or abs(det) > 1.5:
-            return np.eye(4, dtype=np.float64)
-    except Exception:
-        return np.eye(4, dtype=np.float64)
-    return tr
 
 
 def _apply_instance_transform(instance_np: NodePath, tr: np.ndarray) -> None:
