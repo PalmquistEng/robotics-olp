@@ -4,17 +4,21 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
 if TYPE_CHECKING:
     from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
 
+_CLICK_THRESHOLD_PX = 3
+
 
 class PandaViewport(QWidget):
     """Displays QImage frames from an :class:`OffscreenPandaViewer` and
     translates mouse input into camera orbit / pan / zoom calls."""
+
+    pick_requested = Signal(int, int)
 
     _ZOOM_IN_FACTOR = 0.9
     _ZOOM_OUT_FACTOR = 1.1
@@ -25,6 +29,7 @@ class PandaViewport(QWidget):
         self._viewer: OffscreenPandaViewer | None = None
         self._drag_action: str | None = None
         self._last_pos: tuple[float, float] | None = None
+        self._press_pos: tuple[float, float] | None = None
         self._size_dirty = False
 
         self.setMinimumSize(400, 300)
@@ -66,13 +71,15 @@ class PandaViewport(QWidget):
         self._size_dirty = True
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        pos = (event.position().x(), event.position().y())
+        self._press_pos = pos
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_action = "orbit"
         elif event.button() == Qt.MouseButton.RightButton:
             self._drag_action = "pan"
         else:
             self._drag_action = None
-        self._last_pos = (event.position().x(), event.position().y())
+        self._last_pos = pos
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if self._drag_action is None or self._last_pos is None or self._viewer is None:
@@ -92,8 +99,22 @@ class PandaViewport(QWidget):
         self._last_pos = (x, y)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._press_pos is not None
+        ):
+            rx, ry = event.position().x(), event.position().y()
+            dx = abs(rx - self._press_pos[0])
+            dy = abs(ry - self._press_pos[1])
+            if dx <= _CLICK_THRESHOLD_PX and dy <= _CLICK_THRESHOLD_PX:
+                dpr = self.devicePixelRatioF()
+                px = int(rx * dpr)
+                py = int(ry * dpr)
+                self.pick_requested.emit(px, py)
+
         self._drag_action = None
         self._last_pos = None
+        self._press_pos = None
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
         if self._viewer is None:

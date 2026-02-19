@@ -14,6 +14,7 @@ from robotics_olp.domain.model.base import StrictBaseModel
 
 class Vertex(StrictBaseModel):
     occ_index: int = Field(..., description="OCC exploration index")
+    position: tuple[float, float, float] = Field(..., description="3D coordinates of the B-Rep vertex")
 
 
 class Edge(StrictBaseModel):

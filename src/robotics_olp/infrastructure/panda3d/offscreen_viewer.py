@@ -10,7 +10,6 @@ from __future__ import annotations
 import array
 import math
 from math import cos, pi, sin
-from typing import Any
 from uuid import UUID
 
 from direct.showbase.ShowBase import ShowBase
@@ -46,6 +45,16 @@ from PySide6.QtGui import QImage
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
+from robotics_olp.infrastructure.panda3d.pick_buffer import (
+    MAIN_CAMERA_MASK,
+    PICK_CAMERA_MASK,
+    PickBuffer,
+)
+from robotics_olp.infrastructure.panda3d.pick_registry import (
+    PickMode,
+    PickRegistry,
+    PickResult,
+)
 
 
 class OffscreenPandaViewer(ShowBase):
@@ -77,6 +86,8 @@ class OffscreenPandaViewer(ShowBase):
         self.camLens.setNearFar(c.near, c.far)
         self.render.setAntialias(AntialiasAttrib.MAuto)
 
+        self.cam.node().setCameraMask(MAIN_CAMERA_MASK)
+
         self.disableMouse()
 
         self.cam_target = self.render.attachNewNode("cam_target")
@@ -93,7 +104,22 @@ class OffscreenPandaViewer(ShowBase):
         self.update_camera()
 
         self._assembly_container: NodePath = self.render.attachNewNode("assembly")
+        self._assembly_container.setShaderInput("u_pick_mode", 0)
+        self._assembly_container.setShaderInput("u_point_size", 1.0)
+
+        self._pick_registry = PickRegistry()
         self._renderer = PandaAssemblyRenderer(config=self._config)
+        self._renderer.set_pick_registry(self._pick_registry)
+
+        self._pick_buffer = PickBuffer(
+            engine=self.graphicsEngine,
+            pipe=self.pipe,
+            host=self._buffer,
+            render=self.render,
+            main_lens=self.camLens,
+            width=width,
+            height=height,
+        )
 
     # -- Offscreen buffer --------------------------------------------------
 
@@ -162,6 +188,8 @@ class OffscreenPandaViewer(ShowBase):
 
         self.camLens.setAspectRatio(width / max(height, 1))
 
+        self._pick_buffer.resize(self._buffer, width, height)
+
     def get_qimage(self) -> QImage | None:
         """Render one frame and return it as a QImage (BGRA, top-to-bottom)."""
         self.taskMgr.step()
@@ -213,9 +241,6 @@ class OffscreenPandaViewer(ShowBase):
         """Multiply camera distance by *factor* (< 1 zooms in)."""
         self.cam_distance *= factor
         self.update_camera()
-
-    def toggle_wireframe(self) -> None:
-        self.toggleWireframe()
 
     # -- Lighting ----------------------------------------------------------
 
@@ -293,6 +318,8 @@ class OffscreenPandaViewer(ShowBase):
         grid.setLightOff()
         grid.setDepthWrite(False)
         grid.setBin("fixed", 0)
+        grid.show(MAIN_CAMERA_MASK)
+        grid.hide(PICK_CAMERA_MASK)
 
     def add_origin_axes(self) -> None:
         A = self._config.origin_axes
@@ -311,6 +338,8 @@ class OffscreenPandaViewer(ShowBase):
         axes_np.setLightOff()
         axes_np.setDepthWrite(False)
         axes_np.setBin("fixed", 30)
+        axes_np.show(MAIN_CAMERA_MASK)
+        axes_np.hide(PICK_CAMERA_MASK)
 
     def add_gradient_background(self) -> None:
         B = self._config.background
@@ -375,26 +404,66 @@ class OffscreenPandaViewer(ShowBase):
                 Vec3.up(), False, True, 0.0, NodePath(), Point3(0.0, -10.0, 0.0), False,
             ),
         )
+        pivot.show(MAIN_CAMERA_MASK)
+        pivot.hide(PICK_CAMERA_MASK)
 
     # -- Assembly ----------------------------------------------------------
 
     def load_assembly(self, assembly: Assembly) -> None:
         """Clear existing geometry and render a new assembly."""
+        self._pick_registry.clear()
         self._assembly_container.removeNode()
         self._assembly_container = self.render.attachNewNode("assembly")
+        self._assembly_container.setShaderInput("u_pick_mode", 0)
+        self._assembly_container.setShaderInput("u_point_size", 1.0)
         self._renderer = PandaAssemblyRenderer(config=self._config)
+        self._renderer.set_pick_registry(self._pick_registry)
         self._renderer.render_assembly(assembly, self._assembly_container)
 
     def update_visibility(self, instance_id: UUID, visible: bool) -> None:
         """Show/hide a single component instance by id."""
         self._renderer.update_visibility(instance_id, visible)
 
+    # -- Picking -----------------------------------------------------------
+
+    def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
+        """Perform a GPU pick at pixel coordinates *(x, y)*.
+
+        Sets the pick mode uniform on all assembly geometry, renders the
+        pick buffer, reads the pixel, and returns a :class:`PickResult`
+        (or ``None`` if background was hit).
+        """
+        mode_int = {
+            PickMode.INSTANCE: 0,
+            PickMode.FACE: 1,
+            PickMode.EDGE: 2,
+            PickMode.VERTEX: 3,
+        }[mode]
+
+        self._assembly_container.setShaderInput("u_pick_mode", mode_int)
+
+        self._pick_buffer.sync_camera_transform(self.camera)
+
+        if mode == PickMode.EDGE:
+            r, g, b = self._pick_buffer.render_and_read_most_frequent(x, y, radius=10)
+        elif mode == PickMode.VERTEX:
+            r, g, b = self._pick_buffer.render_and_read_closest(x, y, radius=14)
+        else:
+            r, g, b = self._pick_buffer.render_and_read(x, y)
+
+        pick_id = PickRegistry.color_to_id(r, g, b)
+        if pick_id == 0:
+            return None
+        return self._pick_registry.lookup(pick_id)
+
     # -- Lifecycle ---------------------------------------------------------
 
     def shutdown(self) -> None:
-        """Clean up Panda3D resources."""
+        """Clean up Panda3D resources.
+
+        Guard needed: ShowBase.__init__ calls shutdown() before our
+        __init__ finishes assigning _pick_buffer.
+        """
         self.taskMgr.stop()
-        # if hasattr(self, "_buffer") and self._buffer is not None:
-        #     self.graphicsEngine.removeWindow(self._buffer)
-        # if self.win is not None:
-        #     self.graphicsEngine.removeWindow(self.win)
+        if hasattr(self, "_pick_buffer"):
+            self._pick_buffer.destroy()

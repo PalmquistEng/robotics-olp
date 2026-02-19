@@ -1,9 +1,13 @@
 """
-GLSL mesh shaders for CAD rendering (core profile, GLSL 410).
+GLSL shaders for CAD rendering and GPU ID-buffer picking (core profile, GLSL 410).
 
-Three-point Blinn-Phong with energy-conserving specular on all lights,
-and Fresnel rim for silhouette definition. Ambient/diffuse unchanged
-from original tuning.
+Rendering shaders: Three-point Blinn-Phong with energy-conserving specular,
+Fresnel rim for silhouette definition.
+
+Pick shaders (two pairs):
+  "on"      — PICK_VERT/PICK_FRAG for mesh geometry (uses face_id attribute).
+  "overlay" — PICK_OVERLAY_VERT/PICK_OVERLAY_FRAG for edge/vertex pick geometry
+              that lacks face_id.
 """
 
 MESH_VERT = """#version 410
@@ -65,5 +69,92 @@ void main() {
     color += vec3(0.08, 0.10, 0.13) * fresnel;
 
     p3d_FragColor = vec4(color, vColor.a);
+}
+"""
+
+# ---------------------------------------------------------------------------
+# Pick shaders — flat-color output, no lighting, no AA
+# ---------------------------------------------------------------------------
+
+PICK_VERT = """#version 410
+
+uniform mat4 p3d_ModelViewProjectionMatrix;
+
+in vec4 p3d_Vertex;
+in float face_id;
+
+out float vFaceId;
+
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    vFaceId = face_id;
+}
+"""
+
+PICK_FRAG = """#version 410
+
+uniform int u_pick_mode;       // 0 = instance, 1 = face, 2+ = edge/vertex
+uniform vec4 u_instance_color; // pre-encoded instance pick color
+uniform int u_face_id_offset;  // global offset added to per-vertex face_id
+
+in float vFaceId;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    if (u_pick_mode >= 2) {
+        // Edge/vertex modes: mesh renders black as depth backdrop;
+        // actual pick colors come from overlay geometry.
+        p3d_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    if (u_pick_mode == 0) {
+        p3d_FragColor = u_instance_color;
+    } else {
+        int fid = int(vFaceId + 0.5) + u_face_id_offset;
+        float r = float(fid & 0xFF) / 255.0;
+        float g = float((fid >> 8) & 0xFF) / 255.0;
+        float b = float((fid >> 16) & 0xFF) / 255.0;
+        p3d_FragColor = vec4(r, g, b, 1.0);
+    }
+}
+"""
+
+# ---------------------------------------------------------------------------
+# Overlay pick shaders — for edge/vertex geometry that lacks face_id
+# ---------------------------------------------------------------------------
+
+PICK_OVERLAY_VERT = """#version 410
+
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform float u_point_size;
+
+in vec4 p3d_Vertex;
+in vec4 p3d_Color;
+
+out vec4 vColor;
+
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    gl_PointSize = u_point_size;
+    vColor = p3d_Color;
+}
+"""
+
+PICK_OVERLAY_FRAG = """#version 410
+
+uniform int u_pick_mode;
+uniform int u_is_pick_overlay;  // 2 = edge, 3 = vertex
+
+in vec4 vColor;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    if (u_is_pick_overlay != u_pick_mode) {
+        discard;
+    }
+    p3d_FragColor = vColor;
 }
 """

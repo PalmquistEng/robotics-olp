@@ -8,6 +8,12 @@ in custom GLSL shaders):
   2. Faces without explicit color fall back to part.visual.color
   3. Instance color_override (rare) → per-instance geometry with override baked in
   4. Alpha < 1 → enable TransparencyAttrib.MAlpha
+
+GPU picking: each instance node is tagged ``"pick" = "on"`` and receives
+shader inputs (``u_instance_color``, ``u_face_id_offset``) so the pick
+camera's tag-state shader can output the correct flat color.  Edge/vertex
+overlay nodes use ``"pick" = "overlay"`` with a simpler shader that does
+not require the ``face_id`` vertex attribute.
 """
 
 from __future__ import annotations
@@ -19,13 +25,14 @@ from pydantic import Field, PrivateAttr
 from panda3d.core import (
     Geom,
     GeomNode,
+    GeomPoints,
     GeomTriangles,
     GeomVertexArrayFormat,
     GeomVertexData,
     GeomVertexFormat,
     InternalName,
-    LineSegs,
     LMatrix3f,
+    LineSegs,
     NodePath,
     Quat,
     Shader,
@@ -42,6 +49,12 @@ from robotics_olp.domain.model.visual import Color
 from robotics_olp.domain.scene_model import MeshData
 from robotics_olp.geometry import mesh_to_boundary_edges
 from robotics_olp.geometry.build_assembly import _rigid_safe_4x4
+from robotics_olp.infrastructure.panda3d.pick_buffer import (
+    BOTH_CAMERA_MASK,
+    MAIN_CAMERA_MASK,
+    PICK_CAMERA_MASK,
+)
+from robotics_olp.infrastructure.panda3d.pick_registry import PickRegistry
 from robotics_olp.infrastructure.panda3d.shaders import MESH_FRAG, MESH_VERT
 
 
@@ -101,17 +114,34 @@ _GEOM_VERTEX_FORMAT: GeomVertexFormat | None = None
 
 
 def _get_vertex_format() -> GeomVertexFormat:
-    """Return a cached interleaved vertex format: position(3f) + normal(3f) + color(4f)."""
+    """Cached interleaved vertex format: position(3f) + normal(3f) + color(4f) + face_id(1f)."""
     global _GEOM_VERTEX_FORMAT  # noqa: PLW0603
     if _GEOM_VERTEX_FORMAT is None:
         arr_fmt = GeomVertexArrayFormat()
         arr_fmt.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
         arr_fmt.addColumn(InternalName.getNormal(), 3, Geom.NTFloat32, Geom.CVector)
         arr_fmt.addColumn(InternalName.getColor(), 4, Geom.NTFloat32, Geom.CColor)
+        arr_fmt.addColumn(InternalName.make("face_id"), 1, Geom.NTFloat32, Geom.COther)
         fmt = GeomVertexFormat()
         fmt.addArray(arr_fmt)
         _GEOM_VERTEX_FORMAT = GeomVertexFormat.registerFormat(fmt)
     return _GEOM_VERTEX_FORMAT
+
+
+def _build_face_id_array(mesh: MeshRepresentation) -> np.ndarray:
+    """Build (n_verts,) float32 array mapping each vertex to its face index.
+
+    Uses ``face_triangle_ranges`` + triangle indices to assign face IDs.
+    """
+    n_verts = len(mesh.vertices)
+    face_ids = np.full(n_verts, -1.0, dtype=np.float32)
+
+    tris = np.array(mesh.triangles, dtype=np.intp)
+    for face_idx, (tri_start, tri_end) in enumerate(mesh.face_triangle_ranges):
+        vert_indices = tris[tri_start:tri_end].ravel()
+        face_ids[vert_indices] = float(face_idx)
+
+    return face_ids
 
 
 def build_geom_node_from_mesh(
@@ -124,8 +154,8 @@ def build_geom_node_from_mesh(
     Build a Panda3D GeomNode from MeshRepresentation.
 
     Uses numpy bulk writes to GeomVertexData for speed:
-    all vertex positions, normals, and colors are packed into a single
-    interleaved float32 array and written via memoryview in one operation.
+    all vertex positions, normals, colors, and face_id are packed into a
+    single interleaved float32 array and written via memoryview.
     """
     vertices = mesh.vertices
     normals = mesh.normals
@@ -135,10 +165,8 @@ def build_geom_node_from_mesh(
 
     n_verts = len(vertices)
 
-    # --- Vertex positions (n, 3) float32 ---
     verts_np = np.array(vertices, dtype=np.float32)
 
-    # --- Normals: vectorized normalization (n, 3) float32 ---
     if len(normals) == n_verts:
         norms_np = np.array(normals, dtype=np.float32)
     else:
@@ -148,26 +176,26 @@ def build_geom_node_from_mesh(
     np.maximum(lengths, 1e-9, out=lengths)
     norms_np /= lengths
 
-    # --- Per-vertex colors (n, 4) float32 ---
     if face_colors is not None:
         colors_np = _build_vertex_color_array(mesh, face_colors, default_color)
     else:
         colors_np = np.empty((n_verts, 4), dtype=np.float32)
         colors_np[:] = default_color
 
-    # --- Pack interleaved: [vx,vy,vz, nx,ny,nz, r,g,b,a] per vertex ---
-    packed = np.empty((n_verts, 10), dtype=np.float32)
+    face_ids = _build_face_id_array(mesh)
+
+    # 11 floats per vertex: pos(3) + normal(3) + color(4) + face_id(1)
+    packed = np.empty((n_verts, 11), dtype=np.float32)
     packed[:, 0:3] = verts_np
     packed[:, 3:6] = norms_np
     packed[:, 6:10] = colors_np
+    packed[:, 10] = face_ids
 
-    # --- Write to Panda3D GeomVertexData in one bulk operation ---
     fmt = _get_vertex_format()
     vdata = GeomVertexData("mesh", fmt, Geom.UHStatic)
     vdata.uncleanSetNumRows(n_verts)
     memoryview(vdata.modifyArray(0)).cast("B")[:] = packed.tobytes()
 
-    # --- Triangle indices ---
     prim = GeomTriangles(Geom.UHStatic)
     for a, b, c in triangles:
         prim.addVertices(a, b, c)
@@ -198,6 +226,69 @@ def build_geom_node_from_edges(
     return np_result.node() if hasattr(np_result, "node") else np_result
 
 
+def build_edge_pick_geom(
+    polylines: list[list[tuple[float, float, float]]],
+    edge_colors: list[tuple[float, float, float, float]],
+    thickness: float = 3.0,
+) -> GeomNode:
+    """Build edge geometry for the pick buffer with one unique color per edge."""
+    lines = LineSegs()
+    lines.setThickness(thickness)
+    for poly, color in zip(polylines, edge_colors, strict=False):
+        if len(poly) < 2:
+            continue
+        lines.setColor(Vec4(*color))
+        lines.moveTo(poly[0][0], poly[0][1], poly[0][2])
+        for p in poly[1:]:
+            lines.drawTo(p[0], p[1], p[2])
+    np_result = lines.create()
+    return np_result.node() if hasattr(np_result, "node") else np_result
+
+
+_VERTEX_PICK_FORMAT: GeomVertexFormat | None = None
+
+
+def _get_vertex_pick_format() -> GeomVertexFormat:
+    """Simple position(3f) + color(4f) format for point-sprite pick geometry."""
+    global _VERTEX_PICK_FORMAT  # noqa: PLW0603
+    if _VERTEX_PICK_FORMAT is None:
+        arr = GeomVertexArrayFormat()
+        arr.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
+        arr.addColumn(InternalName.getColor(), 4, Geom.NTFloat32, Geom.CColor)
+        fmt = GeomVertexFormat()
+        fmt.addArray(arr)
+        _VERTEX_PICK_FORMAT = GeomVertexFormat.registerFormat(fmt)
+    return _VERTEX_PICK_FORMAT
+
+
+def _build_vertex_point_geom(
+    positions: list[tuple[float, float, float]],
+    colors: list[tuple[float, float, float, float]],
+) -> GeomNode:
+    """Build a GeomNode with one point per BRep vertex, each with a unique pick color."""
+    n = len(positions)
+    fmt = _get_vertex_pick_format()
+    vdata = GeomVertexData("vert_pick", fmt, Geom.UHStatic)
+    vdata.uncleanSetNumRows(n)
+
+    packed = np.empty((n, 7), dtype=np.float32)
+    for i, (pos, col) in enumerate(zip(positions, colors, strict=False)):
+        packed[i, 0:3] = pos
+        packed[i, 3:7] = col
+
+    memoryview(vdata.modifyArray(0)).cast("B")[:] = packed.tobytes()
+
+    prim = GeomPoints(Geom.UHStatic)
+    for i in range(n):
+        prim.addVertex(i)
+
+    geom = Geom(vdata)
+    geom.addPrimitive(prim)
+    node = GeomNode("vertex_pick")
+    node.addGeom(geom)
+    return node
+
+
 class PandaAssemblyRenderer(StrictBaseModel):
     """
     Renders an Assembly: one geometry cache per PartDefinition, one NodePath per
@@ -216,6 +307,7 @@ class PandaAssemblyRenderer(StrictBaseModel):
     config: ViewerConfig = Field(default_factory=ViewerConfig, description="Viewer appearance and mesh/edge settings")
     _part_geom_cache: dict[UUID, tuple[GeomNode, GeomNode | None]] = PrivateAttr(default_factory=dict)
     _instance_nodes: dict[UUID, NodePath] = PrivateAttr(default_factory=dict)
+    _pick_registry: PickRegistry | None = PrivateAttr(default=None)
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -311,6 +403,23 @@ class PandaAssemblyRenderer(StrictBaseModel):
         mesh_np.setTwoSided(False)
         mesh_np.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
 
+        # -- GPU picking tags & shader inputs ------------------------------
+        instance_np.show(BOTH_CAMERA_MASK)
+        instance_np.setTag("pick", "on")
+
+        reg = self._pick_registry
+        if reg is not None:
+            inst_pick_id = reg.assign_instance(instance.id)
+            inst_color = Vec4(*PickRegistry.id_to_color(inst_pick_id))
+            instance_np.setShaderInput("u_instance_color", inst_color)
+
+            n_faces = len(instance.part.mesh.face_triangle_ranges)
+            if n_faces > 0:
+                face_ids = reg.assign_faces(instance.id, n_faces)
+                instance_np.setShaderInput("u_face_id_offset", face_ids[0])
+            else:
+                instance_np.setShaderInput("u_face_id_offset", 0)
+
         if not instance.visible:
             mesh_np.hide()
 
@@ -320,8 +429,72 @@ class PandaAssemblyRenderer(StrictBaseModel):
             edge_np.setDepthWrite(False)
             edge_np.setDepthOffset(self.config.edges.depth_offset)
             edge_np.setBin(self.config.edges.bin_name, self.config.edges.bin_sort)
+            edge_np.show(MAIN_CAMERA_MASK)
+            edge_np.hide(PICK_CAMERA_MASK)
             if not instance.visible:
                 edge_np.hide()
+
+        if reg is not None:
+            self._build_edge_pick_geom(instance, instance_np)
+            self._build_vertex_pick_geom(instance, instance_np)
+
+    def _build_edge_pick_geom(
+        self, instance: ComponentInstance, instance_np: NodePath,
+    ) -> None:
+        """Create pick-only edge geometry with one unique color per edge."""
+        reg = self._pick_registry
+        if reg is None:
+            return
+
+        part_mesh_data = MeshData(
+            vertices=list(instance.part.mesh.vertices),
+            normals=list(instance.part.mesh.normals),
+            triangles=list(instance.part.mesh.triangles),
+        )
+        edge_data = mesh_to_boundary_edges(part_mesh_data)
+        polylines = edge_data.polylines
+        if not polylines:
+            return
+
+        n_edges = len(polylines)
+        edge_ids = reg.assign_edges(instance.id, n_edges)
+        edge_colors = [PickRegistry.id_to_color(eid) for eid in edge_ids]
+
+        pick_geom = build_edge_pick_geom(polylines, edge_colors, thickness=3.0)
+        pick_np = instance_np.attachNewNode(pick_geom)
+        pick_np.setLightOff()
+        pick_np.setDepthOffset(1)
+        pick_np.setTag("pick", "overlay")
+        pick_np.setShaderInput("u_is_pick_overlay", 2)
+        pick_np.show(PICK_CAMERA_MASK)
+        pick_np.hide(BOTH_CAMERA_MASK & ~PICK_CAMERA_MASK)
+
+    def _build_vertex_pick_geom(
+        self, instance: ComponentInstance, instance_np: NodePath,
+    ) -> None:
+        """Create pick-only point-sprite geometry at BRep vertex positions."""
+        reg = self._pick_registry
+        if reg is None:
+            return
+
+        if not instance.part.brep.vertices:
+            return
+
+        brep_vert_positions = [bv.position for bv in instance.part.brep.vertices]
+        n_verts = len(brep_vert_positions)
+        vert_ids = reg.assign_vertices(instance.id, n_verts)
+        vert_colors = [PickRegistry.id_to_color(vid) for vid in vert_ids]
+
+        pick_geom = _build_vertex_point_geom(brep_vert_positions, vert_colors)
+        pick_np = instance_np.attachNewNode(pick_geom)
+        pick_np.setLightOff()
+        pick_np.setRenderModeThickness(16.0)
+        pick_np.setDepthOffset(2)
+        pick_np.setTag("pick", "overlay")
+        pick_np.setShaderInput("u_is_pick_overlay", 3)
+        pick_np.setShaderInput("u_point_size", 16.0)
+        pick_np.show(PICK_CAMERA_MASK)
+        pick_np.hide(BOTH_CAMERA_MASK & ~PICK_CAMERA_MASK)
 
     def update_visibility(self, instance_id: UUID, visible: bool) -> None:
         """Show or hide a single instance by id — no scene rebuild."""
@@ -332,6 +505,10 @@ class PandaAssemblyRenderer(StrictBaseModel):
             node.show()
         else:
             node.hide()
+
+    def set_pick_registry(self, registry: PickRegistry | None) -> None:
+        """Attach a pick registry for GPU ID-buffer picking."""
+        self._pick_registry = registry
 
     def render_assembly(self, assembly: Assembly, parent_np: NodePath, depth: int = 0) -> None:
         """Recursively render assembly tree: instances get transform + shared geom; sub-assemblies get a container node."""

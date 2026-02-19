@@ -117,7 +117,12 @@ def extract_brep(shape: TopoDS_Shape) -> BRepModel:
     vert_exp = TopExp_Explorer(shape, TopAbs_VERTEX)
     vert_idx = 0
     while vert_exp.More():
-        vertices_brep.append(Vertex(occ_index=vert_idx))
+        v = topods.Vertex(vert_exp.Current())
+        pnt = BRep_Tool.Pnt(v)
+        vertices_brep.append(Vertex(
+            occ_index=vert_idx,
+            position=(pnt.X(), pnt.Y(), pnt.Z()),
+        ))
         vert_idx += 1
         vert_exp.Next()
 

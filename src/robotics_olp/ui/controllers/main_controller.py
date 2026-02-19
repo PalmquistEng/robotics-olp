@@ -7,10 +7,11 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QAction, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QTableWidgetItem
 
 from robotics_olp.app.config.models import AppConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.infrastructure.panda3d.pick_registry import PickMode, PickResult
 
 if TYPE_CHECKING:
     from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
@@ -22,6 +23,14 @@ class SelectionMode(Enum):
     FACE = auto()
     EDGE = auto()
     VERTEX = auto()
+
+
+_SELECTION_TO_PICK: dict[SelectionMode, PickMode] = {
+    SelectionMode.INSTANCE: PickMode.INSTANCE,
+    SelectionMode.FACE: PickMode.FACE,
+    SelectionMode.EDGE: PickMode.EDGE,
+    SelectionMode.VERTEX: PickMode.VERTEX,
+}
 
 
 class MainController(QObject):
@@ -40,6 +49,7 @@ class MainController(QObject):
         self._config = config
         self._assembly: Assembly | None = None
         self._tree_model: QStandardItemModel | None = None
+        self._instance_items: dict[object, QStandardItem] = {}
         self._updating_tree = False
         self._selection_mode = SelectionMode.INSTANCE
 
@@ -51,6 +61,7 @@ class MainController(QObject):
         window.action_open.triggered.connect(self._on_open)
         window.action_exit.triggered.connect(self._on_exit)
         window.select_mode_group.triggered.connect(self._on_select_mode_changed)
+        window.viewport.pick_requested.connect(self._on_pick)
 
     # -- Menu actions ------------------------------------------------------
 
@@ -88,12 +99,90 @@ class MainController(QObject):
         label = action.text()
         self._window.widget.statusBar().showMessage(f"Selection: {label}", 3000)
 
+    # -- Picking -----------------------------------------------------------
+
+    def _on_pick(self, px: int, py: int) -> None:
+        pick_mode = _SELECTION_TO_PICK[self._selection_mode]
+        result = self._viewer.pick(px, py, pick_mode)
+        self._show_pick_result(result)
+
+    def _select_tree_instance(self, instance_id: object) -> None:
+        """Highlight the matching instance in the assembly tree."""
+        item = self._instance_items.get(instance_id)
+        if item is None or self._tree_model is None:
+            return
+        index = self._tree_model.indexFromItem(item)
+        self._window.assembly_tree.setCurrentIndex(index)
+        self._window.assembly_tree.scrollTo(
+            index, QAbstractItemView.ScrollHint.EnsureVisible,
+        )
+
+    def _show_pick_result(self, result: PickResult | None) -> None:
+        table = self._window.properties_table
+        table.setRowCount(0)
+
+        if result is None:
+            self._window.assembly_tree.clearSelection()
+            self._window.widget.statusBar().showMessage("No selection", 3000)
+            return
+
+        self._select_tree_instance(result.instance_id)
+
+        props: list[tuple[str, str]] = [
+            ("Mode", result.mode.name),
+            ("Instance ID", str(result.instance_id)),
+        ]
+
+        if self._assembly is not None:
+            name = self._find_instance_name(result.instance_id)
+            if name:
+                props.append(("Instance Name", name))
+
+        if result.face_index is not None:
+            props.append(("Face Index", str(result.face_index)))
+        if result.edge_index is not None:
+            props.append(("Edge Index", str(result.edge_index)))
+        if result.vertex_index is not None:
+            props.append(("Vertex Index", str(result.vertex_index)))
+
+        table.setRowCount(len(props))
+        table.setColumnCount(2)
+        table.setHorizontalHeaderLabels(["Property", "Value"])
+
+        for row, (key, value) in enumerate(props):
+            table.setItem(row, 0, QTableWidgetItem(key))
+            table.setItem(row, 1, QTableWidgetItem(value))
+
+        status = f"Picked: {result.mode.name}"
+        if result.face_index is not None:
+            status += f" face {result.face_index}"
+        self._window.widget.statusBar().showMessage(status, 5000)
+
+    def _find_instance_name(self, instance_id: object) -> str | None:
+        """Walk the assembly tree to find the name of an instance by ID."""
+        if self._assembly is None:
+            return None
+
+        def _search(node: Assembly | ComponentInstance) -> str | None:
+            if isinstance(node, ComponentInstance):
+                if node.id == instance_id:
+                    return node.name or node.part.metadata.get("name", None)
+                return None
+            for child in node.nodes:
+                found = _search(child)
+                if found is not None:
+                    return found
+            return None
+
+        return _search(self._assembly)
+
     # -- Assembly tree -----------------------------------------------------
 
     def _build_tree(self) -> None:
         if self._assembly is None:
             return
 
+        self._instance_items.clear()
         model = QStandardItemModel()
         model.setHorizontalHeaderLabels(["Assembly"])
         self._populate_node(self._assembly, model.invisibleRootItem())
@@ -126,6 +215,7 @@ class MainController(QObject):
             )
             item.setData(node, Qt.ItemDataRole.UserRole)
             parent_item.appendRow(item)
+            self._instance_items[node.id] = item
 
     def _on_item_changed(self, item: QStandardItem) -> None:
         if self._updating_tree:

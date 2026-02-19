@@ -8,7 +8,6 @@ from robotics_olp.app.config.models import ViewerConfig
 def init_graphics(
     config: ViewerConfig,
     *,
-    embedded: bool = False,
     offscreen: bool = False,
 ) -> None:
     from panda3d.core import loadPrcFileData
@@ -25,9 +24,4 @@ def init_graphics(
 
     if offscreen:
         loadPrcFileData("", "window-type none")
-        loadPrcFileData("", "audio-library-name null")
-    elif embedded:
-        loadPrcFileData("", "window-type none")
-        loadPrcFileData("", "undecorated true")
-        loadPrcFileData("", "win-origin 0 0")
         loadPrcFileData("", "audio-library-name null")

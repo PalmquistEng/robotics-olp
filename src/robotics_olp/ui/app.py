@@ -43,14 +43,13 @@ def launch(config: AppConfig) -> None:
     timer.timeout.connect(_update_frame)
     timer.start(_FRAME_INTERVAL_MS)
 
-    # 🔴 CRITICAL: clean shutdown hook
     def _on_about_to_quit():
-        timer.stop()                # 1️⃣ stop frame updates
-        viewer.taskMgr.stop()       # 2️⃣ stop Panda tasks
-        # DO NOT remove windows manually
+        timer.stop()
+        viewer.taskMgr.stop()
 
     app.aboutToQuit.connect(_on_about_to_quit)
 
+    # prevent GC of objects that must survive until app exit
     app._panda_refs = (viewer, controller, timer)
 
     app.exec()
