@@ -86,8 +86,8 @@ class ViewerMeshConfig(BaseModel):
 
 
 class ViewerBackgroundConfig(BaseModel):
-    sky_color: tuple[float, float, float, float] = (0.92, 0.93, 0.96, 1.0)
-    ground_color: tuple[float, float, float, float] = (0.55, 0.58, 0.62, 1.0)
+    sky_color: tuple[float, float, float, float] = (0.55, 0.58, 0.62, 1.0)
+    ground_color: tuple[float, float, float, float] = (0.92, 0.93, 0.96, 1.0)
     subdiv: int = 2
     offset: float = 0.75
 
