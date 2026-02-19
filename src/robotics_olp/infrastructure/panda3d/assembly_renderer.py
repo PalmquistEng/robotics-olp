@@ -496,6 +496,10 @@ class PandaAssemblyRenderer(StrictBaseModel):
         pick_np.show(PICK_CAMERA_MASK)
         pick_np.hide(BOTH_CAMERA_MASK & ~PICK_CAMERA_MASK)
 
+    def get_instance_np(self, instance_id: UUID) -> NodePath | None:
+        """Look up the rendered NodePath for a component instance."""
+        return self._instance_nodes.get(instance_id)
+
     def update_visibility(self, instance_id: UUID, visible: bool) -> None:
         """Show or hide a single instance by id — no scene rebuild."""
         node = self._instance_nodes.get(instance_id)

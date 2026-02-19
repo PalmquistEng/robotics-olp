@@ -19,6 +19,8 @@ class PandaViewport(QWidget):
     translates mouse input into camera orbit / pan / zoom calls."""
 
     pick_requested = Signal(int, int)
+    hover_requested = Signal(int, int)
+    hover_cleared = Signal()
 
     _ZOOM_IN_FACTOR = 0.9
     _ZOOM_OUT_FACTOR = 1.1
@@ -34,6 +36,7 @@ class PandaViewport(QWidget):
 
         self.setMinimumSize(400, 300)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMouseTracking(True)
 
     def set_viewer(self, viewer: OffscreenPandaViewer) -> None:
         self._viewer = viewer
@@ -82,21 +85,26 @@ class PandaViewport(QWidget):
         self._last_pos = pos
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if self._drag_action is None or self._last_pos is None or self._viewer is None:
+        if self._viewer is None:
             return
 
         x, y = event.position().x(), event.position().y()
-        half_w = max(self.width() * 0.5, 1.0)
-        half_h = max(self.height() * 0.5, 1.0)
-        dx = (x - self._last_pos[0]) / half_w
-        dy = -(y - self._last_pos[1]) / half_h
 
-        if self._drag_action == "orbit":
-            self._viewer.orbit(dx, dy)
-        elif self._drag_action == "pan":
-            self._viewer.pan(dx, dy)
+        if self._drag_action is not None and self._last_pos is not None:
+            half_w = max(self.width() * 0.5, 1.0)
+            half_h = max(self.height() * 0.5, 1.0)
+            dx = (x - self._last_pos[0]) / half_w
+            dy = -(y - self._last_pos[1]) / half_h
 
-        self._last_pos = (x, y)
+            if self._drag_action == "orbit":
+                self._viewer.orbit(dx, dy)
+            elif self._drag_action == "pan":
+                self._viewer.pan(dx, dy)
+
+            self._last_pos = (x, y)
+        else:
+            dpr = self.devicePixelRatioF()
+            self.hover_requested.emit(int(x * dpr), int(y * dpr))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if (
@@ -115,6 +123,10 @@ class PandaViewport(QWidget):
         self._drag_action = None
         self._last_pos = None
         self._press_pos = None
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802
+        super().leaveEvent(event)  # type: ignore[arg-type]
+        self.hover_cleared.emit()
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
         if self._viewer is None:

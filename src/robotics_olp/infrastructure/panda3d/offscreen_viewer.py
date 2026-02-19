@@ -44,7 +44,9 @@ from panda3d.core import (
 from PySide6.QtGui import QImage
 
 from robotics_olp.app.config.models import ViewerConfig
-from robotics_olp.domain.model.assembly import Assembly
+from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.scene_model import MeshData
+from robotics_olp.geometry import mesh_to_boundary_edges
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
     MAIN_CAMERA_MASK,
@@ -107,6 +109,17 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_container: NodePath = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
         self._assembly_container.setShaderInput("u_point_size", 1.0)
+
+        self._hover_highlight_np: NodePath = self.render.attachNewNode("hover_highlight")
+        self._hover_highlight_np.show(MAIN_CAMERA_MASK)
+        self._hover_highlight_np.hide(PICK_CAMERA_MASK)
+
+        self._selection_highlight_np: NodePath = self.render.attachNewNode("selection_highlight")
+        self._selection_highlight_np.show(MAIN_CAMERA_MASK)
+        self._selection_highlight_np.hide(PICK_CAMERA_MASK)
+
+        self._assembly: Assembly | None = None
+        self._instance_cache: dict[UUID, ComponentInstance] = {}
 
         self._pick_registry = PickRegistry()
         self._renderer = PandaAssemblyRenderer(config=self._config)
@@ -411,6 +424,8 @@ class OffscreenPandaViewer(ShowBase):
     def load_assembly(self, assembly: Assembly) -> None:
         """Clear existing geometry and render a new assembly."""
         self._pick_registry.clear()
+        self._clear_highlight(self._hover_highlight_np)
+        self._clear_highlight(self._selection_highlight_np)
         self._assembly_container.removeNode()
         self._assembly_container = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
@@ -418,6 +433,9 @@ class OffscreenPandaViewer(ShowBase):
         self._renderer = PandaAssemblyRenderer(config=self._config)
         self._renderer.set_pick_registry(self._pick_registry)
         self._renderer.render_assembly(assembly, self._assembly_container)
+        self._assembly = assembly
+        self._instance_cache.clear()
+        self._cache_instances(assembly)
 
     def update_visibility(self, instance_id: UUID, visible: bool) -> None:
         """Show/hide a single component instance by id."""
@@ -454,6 +472,206 @@ class OffscreenPandaViewer(ShowBase):
         if pick_id == 0:
             return None
         return self._pick_registry.lookup(pick_id)
+
+    # -- Highlighting ------------------------------------------------------
+
+    _HOVER_SOLID = Vec4(1.0, 1.0, 0.0, 0.3)
+    _HOVER_FACE = Vec4(1.0, 1.0, 0.0, 0.5)
+    _HOVER_LINE = Vec4(1.0, 1.0, 0.0, 1.0)
+    _SEL_SOLID = Vec4(1.0, 0.5, 0.0, 0.3)
+    _SEL_FACE = Vec4(1.0, 0.5, 0.0, 0.5)
+    _SEL_LINE = Vec4(1.0, 0.5, 0.0, 1.0)
+
+    def set_hover_highlight(self, result: PickResult | None) -> None:
+        self._clear_highlight(self._hover_highlight_np)
+        if result is not None:
+            self._build_highlight(result, self._hover_highlight_np, is_hover=True)
+
+    def set_selection_highlight(self, result: PickResult | None) -> None:
+        self._clear_highlight(self._selection_highlight_np)
+        if result is not None:
+            self._build_highlight(result, self._selection_highlight_np, is_hover=False)
+
+    @staticmethod
+    def _clear_highlight(parent: NodePath) -> None:
+        while parent.getNumChildren() > 0:
+            parent.getChild(0).removeNode()
+
+    def _cache_instances(self, node: Assembly | ComponentInstance) -> None:
+        if isinstance(node, ComponentInstance):
+            self._instance_cache[node.id] = node
+        else:
+            for child in node.nodes:
+                self._cache_instances(child)
+
+    def _build_highlight(
+        self, result: PickResult, parent: NodePath, *, is_hover: bool,
+    ) -> None:
+        instance = self._instance_cache.get(result.instance_id)
+        if instance is None:
+            return
+
+        if result.mode == PickMode.INSTANCE:
+            self._highlight_instance(instance, parent, is_hover=is_hover)
+        elif result.mode == PickMode.FACE and result.face_index is not None:
+            self._highlight_face(instance, result.face_index, parent, is_hover=is_hover)
+        elif result.mode == PickMode.EDGE and result.edge_index is not None:
+            self._highlight_edge(instance, result.edge_index, parent, is_hover=is_hover)
+        elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
+            self._highlight_vertex(instance, result.vertex_index, parent, is_hover=is_hover)
+
+    def _highlight_instance(
+        self, instance: ComponentInstance, parent: NodePath, *, is_hover: bool,
+    ) -> None:
+        src_np = self._renderer.get_instance_np(instance.id)
+        if src_np is None:
+            return
+        color = self._HOVER_SOLID if is_hover else self._SEL_SOLID
+
+        clone = src_np.copyTo(parent)
+        to_remove = [
+            clone.getChild(i)
+            for i in range(clone.getNumChildren())
+            if clone.getChild(i).getTag("pick") == "overlay"
+        ]
+        for c in to_remove:
+            c.removeNode()
+
+        clone.clearTag("pick")
+        clone.clearShaderInput("u_instance_color")
+        clone.clearShaderInput("u_face_id_offset")
+        clone.setShaderOff(2)
+        clone.setLightOff(2)
+        clone.setColor(color, 2)
+        clone.setTransparency(TransparencyAttrib.MAlpha)
+        clone.setBin("fixed", 100)
+        clone.setDepthTest(True)
+        clone.setDepthWrite(False)
+        clone.setDepthOffset(2)
+        clone.show(MAIN_CAMERA_MASK)
+        clone.hide(PICK_CAMERA_MASK)
+
+    def _highlight_face(
+        self,
+        instance: ComponentInstance,
+        face_index: int,
+        parent: NodePath,
+        *,
+        is_hover: bool,
+    ) -> None:
+        mesh = instance.part.mesh
+        if face_index >= len(mesh.face_triangle_ranges):
+            return
+        tri_start, tri_end = mesh.face_triangle_ranges[face_index]
+        face_tris = mesh.triangles[tri_start:tri_end]
+
+        used = sorted({v for tri in face_tris for v in tri})
+        remap = {old: new for new, old in enumerate(used)}
+
+        n = len(used)
+        vdata = GeomVertexData("face_hl", GeomVertexFormat.getV3(), Geom.UHStatic)
+        vdata.uncleanSetNumRows(n)
+
+        buf = array.array("f")
+        for vi in used:
+            buf.extend(mesh.vertices[vi])
+        memoryview(vdata.modifyArray(0)).cast("B")[:] = bytes(buf)
+
+        prim = GeomTriangles(Geom.UHStatic)
+        for a, b, c in face_tris:
+            prim.addVertices(remap[a], remap[b], remap[c])
+
+        geom = Geom(vdata)
+        geom.addPrimitive(prim)
+        node = GeomNode("face_hl")
+        node.addGeom(geom)
+
+        color = self._HOVER_FACE if is_hover else self._SEL_FACE
+        face_np = parent.attachNewNode(node)
+        src_np = self._renderer.get_instance_np(instance.id)
+        if src_np is not None:
+            face_np.setMat(src_np.getMat())
+        face_np.setShaderOff(2)
+        face_np.setLightOff(2)
+        face_np.setColor(color, 2)
+        face_np.setTransparency(TransparencyAttrib.MAlpha)
+        face_np.setBin("fixed", 100)
+        face_np.setDepthTest(True)
+        face_np.setDepthWrite(False)
+        face_np.setDepthOffset(2)
+        face_np.setTwoSided(True)
+
+    def _highlight_edge(
+        self,
+        instance: ComponentInstance,
+        edge_index: int,
+        parent: NodePath,
+        *,
+        is_hover: bool,
+    ) -> None:
+        mesh_data = MeshData(
+            vertices=list(instance.part.mesh.vertices),
+            normals=list(instance.part.mesh.normals),
+            triangles=list(instance.part.mesh.triangles),
+        )
+        edge_data = mesh_to_boundary_edges(mesh_data)
+        if edge_index >= len(edge_data.polylines):
+            return
+        polyline = edge_data.polylines[edge_index]
+        if len(polyline) < 2:
+            return
+
+        color = self._HOVER_LINE if is_hover else self._SEL_LINE
+        lines = LineSegs()
+        lines.setThickness(3.0)
+        lines.setColor(Vec4(*color))
+        lines.moveTo(polyline[0][0], polyline[0][1], polyline[0][2])
+        for p in polyline[1:]:
+            lines.drawTo(p[0], p[1], p[2])
+
+        edge_np = parent.attachNewNode(lines.create())
+        src_np = self._renderer.get_instance_np(instance.id)
+        if src_np is not None:
+            edge_np.setMat(src_np.getMat())
+        edge_np.setShaderOff(2)
+        edge_np.setLightOff(2)
+        edge_np.setBin("fixed", 100)
+        edge_np.setDepthTest(True)
+        edge_np.setDepthWrite(False)
+        edge_np.setDepthOffset(2)
+
+    def _highlight_vertex(
+        self,
+        instance: ComponentInstance,
+        vertex_index: int,
+        parent: NodePath,
+        *,
+        is_hover: bool,
+    ) -> None:
+        brep = instance.part.brep
+        if vertex_index >= len(brep.vertices):
+            return
+        pos = brep.vertices[vertex_index].position
+
+        color = self._HOVER_LINE if is_hover else self._SEL_LINE
+        arm = 1.5
+        lines = LineSegs()
+        lines.setThickness(3.0)
+        lines.setColor(Vec4(*color))
+        for dx, dy, dz in [(arm, 0, 0), (0, arm, 0), (0, 0, arm)]:
+            lines.moveTo(pos[0] - dx, pos[1] - dy, pos[2] - dz)
+            lines.drawTo(pos[0] + dx, pos[1] + dy, pos[2] + dz)
+
+        vert_np = parent.attachNewNode(lines.create())
+        src_np = self._renderer.get_instance_np(instance.id)
+        if src_np is not None:
+            vert_np.setMat(src_np.getMat())
+        vert_np.setShaderOff(2)
+        vert_np.setLightOff(2)
+        vert_np.setBin("fixed", 100)
+        vert_np.setDepthTest(True)
+        vert_np.setDepthWrite(False)
+        vert_np.setDepthOffset(3)
 
     # -- Lifecycle ---------------------------------------------------------
 

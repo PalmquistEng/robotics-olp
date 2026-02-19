@@ -23,7 +23,7 @@ class ViewerCameraConfig(BaseModel):
     look_at: tuple[float, float, float] = (0.0, 0.0, 0.0)
     cam_target_z: float = 50.0
     cam_distance: float = 600.0
-    cam_pitch: float = -30.0
+    cam_pitch: float = 30.0
     cam_yaw: float = 45.0
 
 

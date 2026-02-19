@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -53,6 +54,9 @@ class MainController(QObject):
         self._instance_items: dict[object, QStandardItem] = {}
         self._updating_tree = False
         self._selection_mode = SelectionMode.INSTANCE
+        self._last_hover_key: tuple[object, ...] | None = None
+        self._last_hover_pos: tuple[int, int] | None = None
+        self._last_hover_time: float = 0.0
 
         actions = window.select_mode_group.actions()
         self._select_action_map: dict[QAction, SelectionMode] = dict(
@@ -63,6 +67,8 @@ class MainController(QObject):
         window.action_exit.triggered.connect(self._on_exit)
         window.select_mode_group.triggered.connect(self._on_select_mode_changed)
         window.viewport.pick_requested.connect(self._on_pick)
+        window.viewport.hover_requested.connect(self._on_hover)
+        window.viewport.hover_cleared.connect(self._on_hover_clear)
 
     # -- Menu actions ------------------------------------------------------
 
@@ -98,11 +104,45 @@ class MainController(QObject):
         label = action.text()
         self._window.widget.statusBar().showMessage(f"Selection: {label}", 3000)
 
-    # -- Picking -----------------------------------------------------------
+    # -- Hover & Picking ---------------------------------------------------
+
+    _HOVER_INTERVAL_S = 0.033  # ~30 Hz
+
+    @staticmethod
+    def _pick_key(result: PickResult | None) -> tuple[object, ...] | None:
+        if result is None:
+            return None
+        return (result.mode, result.instance_id, result.face_index,
+                result.edge_index, result.vertex_index)
+
+    def _on_hover(self, px: int, py: int) -> None:
+        pos = (px, py)
+        if pos == self._last_hover_pos:
+            return
+        self._last_hover_pos = pos
+
+        now = time.monotonic()
+        if now - self._last_hover_time < self._HOVER_INTERVAL_S:
+            return
+        self._last_hover_time = now
+
+        pick_mode = _SELECTION_TO_PICK[self._selection_mode]
+        result = self._viewer.pick(px, py, pick_mode)
+        key = self._pick_key(result)
+        if key == self._last_hover_key:
+            return
+        self._last_hover_key = key
+        self._viewer.set_hover_highlight(result)
+
+    def _on_hover_clear(self) -> None:
+        self._last_hover_key = None
+        self._last_hover_pos = None
+        self._viewer.set_hover_highlight(None)
 
     def _on_pick(self, px: int, py: int) -> None:
         pick_mode = _SELECTION_TO_PICK[self._selection_mode]
         result = self._viewer.pick(px, py, pick_mode)
+        self._viewer.set_selection_highlight(result)
         self._show_pick_result(result)
 
     def _select_tree_instance(self, instance_id: object) -> None:
