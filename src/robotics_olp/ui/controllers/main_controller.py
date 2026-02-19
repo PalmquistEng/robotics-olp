@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QStandardItem, QStandardItemModel
+from PySide6.QtCore import QObject, Qt
+from PySide6.QtGui import QAction, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QFileDialog
 
 from robotics_olp.app.config.models import AppConfig
@@ -14,6 +15,13 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 if TYPE_CHECKING:
     from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
     from robotics_olp.ui.main_window import MainWindow
+
+
+class SelectionMode(Enum):
+    INSTANCE = auto()
+    FACE = auto()
+    EDGE = auto()
+    VERTEX = auto()
 
 
 class MainController(QObject):
@@ -33,9 +41,16 @@ class MainController(QObject):
         self._assembly: Assembly | None = None
         self._tree_model: QStandardItemModel | None = None
         self._updating_tree = False
+        self._selection_mode = SelectionMode.INSTANCE
+
+        actions = window.select_mode_group.actions()
+        self._select_action_map: dict[QAction, SelectionMode] = dict(
+            zip(actions, SelectionMode, strict=False),
+        )
 
         window.action_open.triggered.connect(self._on_open)
         window.action_exit.triggered.connect(self._on_exit)
+        window.select_mode_group.triggered.connect(self._on_select_mode_changed)
 
     # -- Menu actions ------------------------------------------------------
 
@@ -57,8 +72,21 @@ class MainController(QObject):
         self._window.widget.statusBar().showMessage(f"Loaded {path}", 5000)
 
     def _on_exit(self) -> None:
-        self._viewer.shutdown()
         self._window.close()
+
+    # -- Selection mode ----------------------------------------------------
+
+    @property
+    def selection_mode(self) -> SelectionMode:
+        return self._selection_mode
+
+    def _on_select_mode_changed(self, action: QAction) -> None:
+        mode = self._select_action_map.get(action)
+        if mode is None:
+            return
+        self._selection_mode = mode
+        label = action.text()
+        self._window.widget.statusBar().showMessage(f"Selection: {label}", 3000)
 
     # -- Assembly tree -----------------------------------------------------
 

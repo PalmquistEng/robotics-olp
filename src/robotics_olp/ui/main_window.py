@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QIODevice
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QFile, QIODevice, Qt
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QMainWindow, QSplitter, QTreeView, QWidget
+from PySide6.QtWidgets import QMainWindow, QMenu, QSplitter, QToolBar, QToolButton, QTreeView, QWidget
 
 from robotics_olp.ui.widgets.panda_viewport import PandaViewport
 
@@ -31,7 +31,45 @@ class MainWindow:
         self.action_open: QAction = self._window.findChild(QAction, "actionOpen")  # type: ignore[assignment]
         self.action_exit: QAction = self._window.findChild(QAction, "actionExit")  # type: ignore[assignment]
 
+        self.select_mode_group, self.select_mode_button = self._build_select_mode_tool()
+
         self.viewport = self._replace_viewport_placeholder()
+
+    _SELECT_MODES = [
+        ("Instance", "1"),
+        ("Face", "2"),
+        ("Edge", "3"),
+        ("Vertex", "4"),
+    ]
+
+    def _build_select_mode_tool(self) -> tuple[QActionGroup, QToolButton]:
+        """Build a single toolbar dropdown for selection-mode switching."""
+        group = QActionGroup(self._window)
+        group.setExclusive(True)
+
+        menu = QMenu(self._window)
+        for i, (label, shortcut) in enumerate(self._SELECT_MODES):
+            action = QAction(label, self._window)
+            action.setCheckable(True)
+            action.setShortcut(shortcut)
+            if i == 0:
+                action.setChecked(True)
+            group.addAction(action)
+            menu.addAction(action)
+
+        button = QToolButton()
+        button.setText(group.checkedAction().text())
+        button.setMenu(menu)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        button.setMinimumWidth(90)
+
+        group.triggered.connect(lambda a: button.setText(a.text()))
+
+        toolbar: QToolBar = self._window.findChild(QToolBar, "mainToolBar")  # type: ignore[assignment]
+        toolbar.addWidget(button)
+
+        return group, button
 
     def _replace_viewport_placeholder(self) -> PandaViewport:
         """Swap the plain QWidget placeholder from the .ui file with a

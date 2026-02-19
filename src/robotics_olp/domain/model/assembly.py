@@ -6,7 +6,7 @@ Assemblies contain instances; instances reference PartDefinition; transform live
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
 from uuid import uuid4
 
 import numpy as np
@@ -47,7 +47,7 @@ class ComponentInstance(StrictBaseModel):
 
     @field_validator("transform", mode="before")
     @classmethod
-    def _coerce_transform(cls, v: np.ndarray | list[list[float]] | Any) -> np.ndarray:
+    def _coerce_transform(cls, v: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
         if isinstance(v, np.ndarray):
             return v if v.shape == (4, 4) else np.array(v, dtype=np.float64).reshape(4, 4)
         return np.array(v, dtype=np.float64).reshape(4, 4)
