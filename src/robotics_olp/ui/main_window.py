@@ -8,7 +8,17 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QIODevice, Qt
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QMainWindow, QMenu, QSplitter, QToolBar, QToolButton, QTreeView, QWidget
+from PySide6.QtWidgets import (
+    QMainWindow,
+    QMenu,
+    QSplitter,
+    QTableWidget,
+    QTabWidget,
+    QToolBar,
+    QToolButton,
+    QTreeView,
+    QWidget,
+)
 
 from robotics_olp.ui.widgets.panda_viewport import PandaViewport
 
@@ -28,6 +38,8 @@ class MainWindow:
         ui_file.close()
 
         self.assembly_tree: QTreeView = self._window.findChild(QTreeView, "assemblyTree")  # type: ignore[assignment]
+        self.properties_panel: QTabWidget = self._window.findChild(QTabWidget, "propertiesPanel")  # type: ignore[assignment]
+        self.properties_table: QTableWidget = self._window.findChild(QTableWidget, "propertiesTable")  # type: ignore[assignment]
         self.action_open: QAction = self._window.findChild(QAction, "actionOpen")  # type: ignore[assignment]
         self.action_exit: QAction = self._window.findChild(QAction, "actionExit")  # type: ignore[assignment]
 
@@ -75,21 +87,29 @@ class MainWindow:
         """Swap the plain QWidget placeholder from the .ui file with a
         PandaViewport, keeping its position in the splitter."""
         placeholder: QWidget = self._window.findChild(QWidget, "viewportContainer")  # type: ignore[assignment]
-        splitter: QSplitter = self._window.findChild(QSplitter, "mainSplitter")  # type: ignore[assignment]
+        main_splitter: QSplitter = self._window.findChild(QSplitter, "mainSplitter")  # type: ignore[assignment]
+        left_splitter: QSplitter = self._window.findChild(QSplitter, "leftSplitter")  # type: ignore[assignment]
 
-        idx = splitter.indexOf(placeholder)
+        idx = main_splitter.indexOf(placeholder)
 
         viewport = PandaViewport()
         viewport.setObjectName("viewportContainer")
         viewport.setMinimumSize(placeholder.minimumSize())
 
-        splitter.insertWidget(idx, viewport)
+        main_splitter.insertWidget(idx, viewport)
         placeholder.setParent(None)  # type: ignore[call-overload]
         placeholder.deleteLater()
 
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([250, 1030])
+        main_splitter.setStretchFactor(0, 0)
+        main_splitter.setStretchFactor(1, 1)
+        main_splitter.setSizes([250, 1030])
+
+        left_splitter.setStretchFactor(0, 1)
+        left_splitter.setStretchFactor(1, 0)
+        left_splitter.setSizes([500, 300])
+
+        self.properties_table.horizontalHeader().setStretchLastSection(True)
+
         return viewport
 
     @property
