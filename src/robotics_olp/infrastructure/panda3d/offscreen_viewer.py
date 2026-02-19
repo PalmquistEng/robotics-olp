@@ -12,6 +12,7 @@ import math
 from math import cos, pi, sin
 from uuid import UUID
 
+from direct.filter.CommonFilters import CommonFilters
 from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (
     AmbientLight,
@@ -285,8 +286,6 @@ class OffscreenPandaViewer(ShowBase):
             self._dlight_np.lookAt(self.cam_target)
         self.render.setShaderAuto()
         if self._config.ssao.enabled:
-            from direct.filter.CommonFilters import CommonFilters
-
             self._filters = CommonFilters(self._buffer, self.cam)
             ao = self._config.ssao
             self._filters.setAmbientOcclusion(

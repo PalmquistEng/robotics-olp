@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QTableWidgetItem
 
 from robotics_olp.app.config.models import AppConfig
+from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.infrastructure.panda3d.pick_registry import PickMode, PickResult
 
@@ -74,8 +75,6 @@ class MainController(QObject):
         )
         if not path:
             return
-
-        from robotics_olp.app.services.model_loader import load_model
 
         self._assembly = load_model(path, config=self._config.cad)
         self._build_tree()

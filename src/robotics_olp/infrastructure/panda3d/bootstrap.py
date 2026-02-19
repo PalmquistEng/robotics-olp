@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from panda3d.core import loadPrcFileData
+
 from robotics_olp.app.config.models import ViewerConfig
 
 
@@ -10,7 +12,6 @@ def init_graphics(
     *,
     offscreen: bool = False,
 ) -> None:
-    from panda3d.core import loadPrcFileData
 
     loadPrcFileData("", "notify-level error")
 

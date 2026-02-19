@@ -14,7 +14,7 @@ from robotics_olp.app.config.models import AdapterConfig
 from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.scene_model import EdgeData, MeshData
-from robotics_olp.geometry.brep.tessellate import _compute_normals_from_triangles
+from robotics_olp.geometry.brep.tessellate import _compute_normals_from_triangles, tessellate
 
 Point3 = tuple[float, float, float]
 
@@ -135,8 +135,6 @@ def shape_to_brep_and_mesh(shape: TopoDS_Shape) -> tuple[BRepModel, MeshRepresen
 
     Kept for backward compatibility. Prefer: extract_brep(shape), tessellate(shape, brep).
     """
-    from robotics_olp.geometry.brep.tessellate import tessellate
-
     brep = extract_brep(shape)
     mesh = tessellate(shape, brep)
     return brep, mesh

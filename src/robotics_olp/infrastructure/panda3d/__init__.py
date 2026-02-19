@@ -3,7 +3,7 @@
 from robotics_olp.infrastructure.panda3d.bootstrap import init_graphics
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> type:
     # Lazy import: standalone viewer used by `runner.py --standalone`
     if name == "PandaViewer":
         from robotics_olp.infrastructure.panda3d.viewer import PandaViewer

@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+import numpy as np
 
 from robotics_olp.domain.scene_model.mesh import EdgeData, MeshData
 
 
-def _as_4x4(tr: Any) -> list[list[float]]:
+def _as_4x4(tr: np.ndarray) -> list[list[float]]:
     """Normalize to 4x4 list of lists for indexing [i][j] (row i, col j)."""
     try:
-        import numpy as np
         a = np.asarray(tr, dtype=float).reshape(4, 4)
         return a.tolist()
     except Exception:
@@ -22,7 +21,7 @@ def _as_4x4(tr: Any) -> list[list[float]]:
         ]
 
 
-def transform_mesh(mesh: MeshData, tr: Any) -> MeshData:
+def transform_mesh(mesh: MeshData, tr: np.ndarray) -> MeshData:
     """Apply 4x4 transform to mesh: vertices by full matrix, normals by 3x3 rotation only."""
     m = _as_4x4(tr)
     vertices = []
@@ -45,7 +44,7 @@ def transform_mesh(mesh: MeshData, tr: Any) -> MeshData:
     return MeshData(vertices=vertices, normals=normals, triangles=mesh.triangles)
 
 
-def transform_edges(edges: EdgeData, tr: Any) -> EdgeData:
+def transform_edges(edges: EdgeData, tr: np.ndarray) -> EdgeData:
     """Apply 4x4 transform to each point in edge polylines."""
     m = _as_4x4(tr)
     polylines = []

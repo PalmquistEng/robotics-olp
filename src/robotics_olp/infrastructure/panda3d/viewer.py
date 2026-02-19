@@ -7,6 +7,7 @@ import math
 from math import cos, pi, sin
 from typing import Any
 
+from direct.filter.CommonFilters import CommonFilters
 from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (
     AmbientLight,
@@ -36,6 +37,7 @@ from panda3d.core import (
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly
 from robotics_olp.domain.scene_model import EdgeData, MeshData
+from robotics_olp.geometry.brep import shape_to_edges, shape_to_mesh
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.shaders import MESH_FRAG, MESH_VERT
 
@@ -61,7 +63,6 @@ class PandaViewer(ShowBase):
             _edges = None
         else:
             if mesh_data is not None and edge_data is None and not isinstance(mesh_data, (dict, MeshData)):
-                from robotics_olp.geometry.brep import shape_to_edges, shape_to_mesh
                 mesh_data, edge_data = shape_to_mesh(mesh_data), shape_to_edges(mesh_data)
             _mesh = (
                 mesh_data.to_dict() if isinstance(mesh_data, MeshData)
@@ -147,7 +148,6 @@ class PandaViewer(ShowBase):
             self._dlight_np.lookAt(self.cam_target)
         self.render.setShaderAuto()
         if self._config.ssao.enabled:
-            from direct.filter.CommonFilters import CommonFilters
             self._filters = CommonFilters(self.win, self.cam)
             ao = self._config.ssao
             self._filters.setAmbientOcclusion(

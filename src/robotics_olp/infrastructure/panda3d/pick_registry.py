@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict
+
 
 class PickMode(Enum):
     INSTANCE = auto()
@@ -15,9 +17,10 @@ class PickMode(Enum):
     VERTEX = auto()
 
 
-@dataclass(frozen=True)
-class PickResult:
+class PickResult(BaseModel):
     """Result of a GPU pick operation."""
+
+    model_config = ConfigDict(frozen=True)
 
     mode: PickMode
     instance_id: UUID

@@ -2,34 +2,34 @@
 
 from __future__ import annotations
 
-from typing import Any
+from pydantic import ConfigDict, Field
 
-from pydantic import BaseModel, Field
+from robotics_olp.domain.model.base import StrictBaseModel
 
 Point3D = tuple[float, float, float]
 Triangle = tuple[int, int, int]
 Polyline = list[Point3D]
 
 
-class MeshData(BaseModel):
+class MeshData(StrictBaseModel):
     """Triangulated mesh: vertices, normals, triangle indices."""
+
+    model_config = ConfigDict(frozen=False)
 
     vertices: list[Point3D] = Field(default_factory=list, description="Vertex positions (x, y, z)")
     normals: list[Point3D] = Field(default_factory=list, description="Vertex normals (x, y, z)")
     triangles: list[Triangle] = Field(default_factory=list, description="Triangle indices (i, j, k)")
 
-    model_config = {"frozen": False}
-
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, list[Point3D] | list[Triangle]]:
         return {"vertices": self.vertices, "normals": self.normals, "triangles": self.triangles}
 
 
-class EdgeData(BaseModel):
+class EdgeData(StrictBaseModel):
     """B-rep edges as list of polylines (each polyline = list of 3D points)."""
 
-    polylines: list[Polyline] = Field(default_factory=list, description="One polyline per edge")
+    model_config = ConfigDict(frozen=False)
 
-    model_config = {"frozen": False}
+    polylines: list[Polyline] = Field(default_factory=list, description="One polyline per edge")
 
     def to_list(self) -> list[Polyline]:
         return self.polylines

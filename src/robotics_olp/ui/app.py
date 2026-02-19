@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QApplication
 
 from robotics_olp.app.config.models import AppConfig
 from robotics_olp.infrastructure.panda3d import init_graphics
+from robotics_olp.ui.controllers.main_controller import MainController
+from robotics_olp.ui.main_window import MainWindow
 
 _FRAME_INTERVAL_MS = 16
 
@@ -16,7 +18,6 @@ _FRAME_INTERVAL_MS = 16
 def launch(config: AppConfig) -> None:
     app = QApplication.instance() or QApplication(sys.argv)
 
-    from robotics_olp.ui.main_window import MainWindow
     window = MainWindow()
     window.show()
 
@@ -28,12 +29,11 @@ def launch(config: AppConfig) -> None:
     viewer = OffscreenPandaViewer(width=pw, height=ph, config=config.viewer)
     window.viewport.set_viewer(viewer)
 
-    from robotics_olp.ui.controllers.main_controller import MainController
     controller = MainController(window, viewer, config)
 
     timer = QTimer()
 
-    def _update_frame():
+    def _update_frame() -> None:
         window.viewport.apply_pending_resize()
         image = viewer.get_qimage()
         if image:
@@ -43,7 +43,7 @@ def launch(config: AppConfig) -> None:
     timer.timeout.connect(_update_frame)
     timer.start(_FRAME_INTERVAL_MS)
 
-    def _on_about_to_quit():
+    def _on_about_to_quit() -> None:
         timer.stop()
         viewer.taskMgr.stop()
 
