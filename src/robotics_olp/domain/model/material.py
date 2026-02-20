@@ -1,0 +1,34 @@
+"""
+Material definition: physical properties for mass, rendering, and BOM.
+
+Material is domain data — not tied to rendering.  It drives:
+  - Mass computation (density * volume)
+  - Optional color override (material.color takes precedence over STEP color)
+  - Future: mechanical properties, cost, thermal data
+"""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+from pydantic import Field, UUID4
+
+from robotics_olp.core_types import ColorRGBA
+from robotics_olp.domain.model.base import StrictBaseModel
+
+
+class Material(StrictBaseModel):
+    """A physical material with density and optional visual color.
+
+    ``density`` is in kg/m³ (SI).  ``color`` is an optional RGBA override;
+    when set it takes precedence over STEP face colors in the renderer.
+    """
+
+    id: UUID4 = Field(default_factory=uuid4)
+    name: str = Field(..., description="Human-readable name, e.g. 'Stainless Steel 304'")
+    category: str = Field(default="Uncategorized", description="Material category, e.g. 'Metals', 'Plastics'")
+    density: float = Field(..., gt=0, description="Mass density in kg/m³")
+    color: ColorRGBA | None = Field(
+        default=None,
+        description="Optional RGBA visual override; None = keep STEP colors",
+    )

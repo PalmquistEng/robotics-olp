@@ -12,6 +12,7 @@ from pydantic import Field, UUID4
 
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.brep_model import BRepModel
+from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.visual import Color, VisualProperties
 
@@ -39,5 +40,13 @@ class PartDefinition(StrictBaseModel):
     face_colors: list[Color | None] | None = Field(
         default=None,
         description="Per-face RGBA colors aligned with BRepModel.faces; None = no per-face data",
+    )
+    material: Material | None = Field(
+        default=None,
+        description="Default material for this part (overridable at instance/assembly level)",
+    )
+    volume_m3: float | None = Field(
+        default=None,
+        description="Part volume in m³, computed once from OCC at build time",
     )
     metadata: dict[str, str] = Field(default_factory=dict, description="Name, material, etc.")

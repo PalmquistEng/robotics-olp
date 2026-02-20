@@ -48,6 +48,7 @@ from panda3d.core import (
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.domain.model.brep_model import BRepModel
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.visual import Color
@@ -312,6 +313,56 @@ def boundary_polylines(
     ]
 
 
+def build_boundary_to_brep_map(
+    polys: list[list[Point3]],
+    brep: BRepModel,
+) -> list[int | None]:
+    """Map each boundary polyline index to a B-Rep edge index by endpoint matching.
+
+    Both boundary polylines and B-Rep edge polylines share B-Rep vertex
+    positions at their endpoints, so rounding to a common precision and
+    comparing as a frozenset (order-independent) gives a reliable match.
+    """
+    precision = 4
+
+    def _rnd(p: Point3) -> Point3:
+        return (round(p[0], precision), round(p[1], precision), round(p[2], precision))
+
+    # Build lookup: frozenset(start, end) → brep edge index
+    ep_lookup: dict[frozenset[Point3], list[int]] = {}
+    for i, edge in enumerate(brep.edges):
+        if len(edge.polyline) < 2:
+            continue
+        key = frozenset((_rnd(edge.polyline[0]), _rnd(edge.polyline[-1])))
+        ep_lookup.setdefault(key, []).append(i)
+
+    mapping: list[int | None] = []
+    for poly in polys:
+        if len(poly) < 2:
+            mapping.append(None)
+            continue
+        key = frozenset((_rnd(poly[0]), _rnd(poly[-1])))
+        candidates = ep_lookup.get(key)
+        if candidates and len(candidates) == 1:
+            mapping.append(candidates[0])
+        elif candidates:
+            # Multiple B-Rep edges share the same endpoints (e.g. two arcs);
+            # disambiguate by midpoint proximity.
+            mid_poly = poly[len(poly) // 2]
+            best_idx = None
+            best_dist = float("inf")
+            for ci in candidates:
+                mid_brep = brep.edges[ci].polyline[len(brep.edges[ci].polyline) // 2]
+                d = sum((a - b) ** 2 for a, b in zip(mid_poly, mid_brep))
+                if d < best_dist:
+                    best_dist = d
+                    best_idx = ci
+            mapping.append(best_idx)
+        else:
+            mapping.append(None)
+    return mapping
+
+
 _EDGE_FORMAT: GeomVertexFormat | None = None
 
 
@@ -470,7 +521,7 @@ class PandaAssemblyRenderer(StrictBaseModel):
     config: ViewerConfig = Field(default_factory=ViewerConfig, description="Viewer appearance and mesh/edge settings")
     _part_geom_cache: dict[
         UUID,
-        tuple[GeomNode, GeomNode | None, list[list[Point3]]],
+        tuple[GeomNode, GeomNode | None, list[list[Point3]], list[int | None]],
     ] = PrivateAttr(default_factory=dict)
     _instance_nodes: dict[UUID, NodePath] = PrivateAttr(default_factory=dict)
     _pick_registry: PickRegistry | None = PrivateAttr(default=None)
@@ -489,7 +540,7 @@ class PandaAssemblyRenderer(StrictBaseModel):
         """
         part_id = part.id
         if part_id in self._part_geom_cache:
-            color_node, edges_node, _ = self._part_geom_cache[part_id]
+            color_node, edges_node, _, _ = self._part_geom_cache[part_id]
             return (
                 color_node.makeCopy(),
                 edges_node.makeCopy() if edges_node else None,
@@ -507,8 +558,9 @@ class PandaAssemblyRenderer(StrictBaseModel):
         brep_verts = [v.position for v in part.brep.vertices]
         polys = boundary_polylines(part.mesh, brep_verts)
         edges_node = build_edge_geom(polys)
+        brep_map = build_boundary_to_brep_map(polys, part.brep)
 
-        self._part_geom_cache[part_id] = (color_node, edges_node, polys)
+        self._part_geom_cache[part_id] = (color_node, edges_node, polys, brep_map)
         return (
             color_node.makeCopy(),
             edges_node.makeCopy() if edges_node else None,
@@ -681,10 +733,18 @@ class PandaAssemblyRenderer(StrictBaseModel):
     ) -> list[list[Point3]]:
         """Return cached boundary polylines for a part, computing if needed."""
         part_id = part.id
-        if part_id in self._part_geom_cache:
-            return self._part_geom_cache[part_id][2]
-        self._get_or_build_part_geometry(part)
+        if part_id not in self._part_geom_cache:
+            self._get_or_build_part_geometry(part)
         return self._part_geom_cache[part_id][2]
+
+    def get_boundary_to_brep_map(
+        self, part: PartDefinition,
+    ) -> list[int | None]:
+        """Return cached boundary-polyline-index → B-Rep-edge-index mapping."""
+        part_id = part.id
+        if part_id not in self._part_geom_cache:
+            self._get_or_build_part_geometry(part)
+        return self._part_geom_cache[part_id][3]
 
     def set_viewport_size(self, width: float, height: float) -> None:
         """Store viewport dimensions for the edge shader ``u_viewport_size`` uniform."""

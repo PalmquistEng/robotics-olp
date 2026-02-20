@@ -7,8 +7,11 @@ Shape must already be meshed (e.g. after BRepMesh_IncrementalMesh).
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
+from OCC.Core.BRepGProp import brepgprop
+from OCC.Core.GProp import GProp_GProps
 from OCC.Core.TDF import TDF_Label
 from OCC.Core.TopoDS import TopoDS_Shape
 
@@ -21,7 +24,24 @@ from robotics_olp.geometry.color import get_face_colors, get_shape_default_color
 if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
 
+_log = logging.getLogger(__name__)
 _FALLBACK_GREY: Color = (0.65, 0.65, 0.65, 1.0)
+
+# OCC works in mm; volume_m3 needs conversion: 1 mm³ = 1e-9 m³
+_MM3_TO_M3 = 1e-9
+
+
+def _compute_volume_m3(shape: TopoDS_Shape) -> float | None:
+    """Compute solid volume in m³ from an OCC shape using exact B-Rep integration."""
+    try:
+        gp = GProp_GProps()
+        brepgprop.VolumeProperties(shape, gp)
+        vol_mm3 = gp.Mass()
+        if vol_mm3 > 0:
+            return vol_mm3 * _MM3_TO_M3
+    except Exception:
+        _log.debug("Volume computation failed", exc_info=True)
+    return None
 
 
 def build_part_with_xcaf_colors(
@@ -37,7 +57,8 @@ def build_part_with_xcaf_colors(
     2. tessellate(shape, brep)
     3. get_face_colors(shape, shape_label, shape_tool, color_tool)
     4. get_shape_default_color(shape, color_tool)
-    5. Determine visual.color (used as fallback for faces without explicit color):
+    5. Compute volume from OCC B-Rep (exact, stored in m³)
+    6. Determine visual.color (used as fallback for faces without explicit color):
        - Shape-level default color (most appropriate fallback)
        - Else first non-None face color
        - Else fallback grey
@@ -48,18 +69,19 @@ def build_part_with_xcaf_colors(
     face_colors = get_face_colors(shape, shape_label, shape_tool, color_tool)
     default_color = get_shape_default_color(shape, color_tool)
 
-    # Determine the representative part color
     part_color = _resolve_part_color(face_colors, default_color)
 
-    # Only store face_colors if at least one face has an explicit color
     has_any_face_color = any(c is not None for c in face_colors)
     stored_face_colors = face_colors if has_any_face_color else None
+
+    volume_m3 = _compute_volume_m3(shape)
 
     return PartDefinition(
         brep=brep,
         mesh=mesh,
         visual=VisualProperties(color=part_color),
         face_colors=stored_face_colors,
+        volume_m3=volume_m3,
     )
 
 

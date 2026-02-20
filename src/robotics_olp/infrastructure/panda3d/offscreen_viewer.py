@@ -47,6 +47,7 @@ from PySide6.QtGui import QImage
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
+from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.infrastructure.panda3d.assembly_renderer import (
     PandaAssemblyRenderer,
     build_edge_geom,
@@ -505,6 +506,15 @@ class OffscreenPandaViewer(ShowBase):
         if pick_id == 0:
             return None
         return self._pick_registry.lookup(pick_id)
+
+    def resolve_brep_edge_index(
+        self, part: PartDefinition, boundary_edge_index: int,
+    ) -> int | None:
+        """Map a boundary-polyline edge index (from picking) to its B-Rep edge index."""
+        brep_map = self._renderer.get_boundary_to_brep_map(part)
+        if 0 <= boundary_edge_index < len(brep_map):
+            return brep_map[boundary_edge_index]
+        return None
 
     # -- Highlighting ------------------------------------------------------
 

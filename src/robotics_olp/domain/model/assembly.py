@@ -13,6 +13,7 @@ import numpy as np
 from pydantic import Field, field_serializer, field_validator, UUID4
 
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.visual import Color, VisualProperties
 
@@ -42,6 +43,10 @@ class ComponentInstance(StrictBaseModel):
     color_override: Color | None = Field(
         default=None,
         description="Override part default color; None = use part.visual.color",
+    )
+    material_override: Material | None = Field(
+        default=None,
+        description="Override material at instance level; None = inherit from parent assembly or part",
     )
     visible: bool = Field(default=True)
 
@@ -82,4 +87,8 @@ class Assembly(StrictBaseModel):
     nodes: list[ComponentInstance | Assembly] = Field(
         default_factory=list,
         description="Instances and sub-assemblies",
+    )
+    material_override: Material | None = Field(
+        default=None,
+        description="Override material for all children; None = no override at this level",
     )

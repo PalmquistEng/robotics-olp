@@ -93,3 +93,41 @@ class MeshRepresentation(StrictBaseModel):
     def triangle_to_face_array(self) -> np.ndarray:
         """(M,) int array: face index per triangle. Uses cache (built once), then O(1) indexing."""
         return self._ensure_triangle_to_face_cache().copy()
+
+    # -- Geometric property helpers ------------------------------------------
+
+    def bounding_box(self) -> tuple[Point3, Point3] | None:
+        """Axis-aligned bounding box as (min_corner, max_corner), or None if empty."""
+        if not self.vertices:
+            return None
+        arr = np.array(self.vertices, dtype=np.float64)
+        lo = arr.min(axis=0)
+        hi = arr.max(axis=0)
+        return (float(lo[0]), float(lo[1]), float(lo[2])), (float(hi[0]), float(hi[1]), float(hi[2]))
+
+    def surface_area(self) -> float:
+        """Total surface area computed from triangles."""
+        if not self.vertices or not self.triangles:
+            return 0.0
+        verts = np.array(self.vertices, dtype=np.float64)
+        tris = np.array(self.triangles, dtype=np.int32)
+        v0 = verts[tris[:, 0]]
+        v1 = verts[tris[:, 1]]
+        v2 = verts[tris[:, 2]]
+        crosses = np.cross(v1 - v0, v2 - v0)
+        return float(0.5 * np.sum(np.linalg.norm(crosses, axis=1)))
+
+    def volume(self) -> float:
+        """Signed volume via divergence theorem (accurate for watertight meshes)."""
+        if not self.vertices or not self.triangles:
+            return 0.0
+        verts = np.array(self.vertices, dtype=np.float64)
+        tris = np.array(self.triangles, dtype=np.int32)
+        v0 = verts[tris[:, 0]]
+        v1 = verts[tris[:, 1]]
+        v2 = verts[tris[:, 2]]
+        return float(abs(np.sum(
+            v0[:, 0] * (v1[:, 1] * v2[:, 2] - v1[:, 2] * v2[:, 1])
+            + v1[:, 0] * (v2[:, 1] * v0[:, 2] - v2[:, 2] * v0[:, 1])
+            + v2[:, 0] * (v0[:, 1] * v1[:, 2] - v0[:, 2] * v1[:, 1])
+        ) / 6.0))

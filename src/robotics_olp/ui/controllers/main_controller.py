@@ -8,12 +8,25 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QAction, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QTableWidgetItem
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QFileDialog,
+    QMenu,
+    QTableWidgetItem,
+)
 
 from robotics_olp.app.config.models import AppConfig
 from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.material import Material
+from robotics_olp.domain.services.material_library import MaterialLibrary
+from robotics_olp.domain.services.material_service import (
+    build_parent_chain,
+    compute_instance_mass,
+    resolve_material,
+)
 from robotics_olp.infrastructure.panda3d.pick_registry import PickMode, PickResult
+from robotics_olp.ui.material_dialog import MaterialDialog
 
 if TYPE_CHECKING:
     from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
@@ -57,6 +70,7 @@ class MainController(QObject):
         self._last_hover_key: tuple[object, ...] | None = None
         self._last_hover_pos: tuple[int, int] | None = None
         self._last_hover_time: float = 0.0
+        self._material_library = MaterialLibrary()
 
         actions = window.select_mode_group.actions()
         self._select_action_map: dict[QAction, SelectionMode] = dict(
@@ -71,6 +85,9 @@ class MainController(QObject):
         window.viewport.pick_requested.connect(self._on_pick)
         window.viewport.hover_requested.connect(self._on_hover)
         window.viewport.hover_cleared.connect(self._on_hover_clear)
+
+        window.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        window.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
 
     # -- Menu actions ------------------------------------------------------
 
@@ -172,12 +189,14 @@ class MainController(QObject):
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
         if not isinstance(domain_obj, ComponentInstance):
             self._viewer.set_selection_highlight(None)
+            self._window.properties_table.setRowCount(0)
             return
         result = PickResult(
             mode=PickMode.INSTANCE,
             instance_id=domain_obj.id,
         )
         self._viewer.set_selection_highlight(result)
+        self._show_pick_result(result)
 
     def _show_pick_result(self, result: PickResult | None) -> None:
         table = self._window.properties_table
@@ -189,47 +208,155 @@ class MainController(QObject):
             return
 
         self._select_tree_instance(result.instance_id)
+        instance = self._find_instance(result.instance_id)
 
-        props: list[tuple[str, str]] = [
-            ("Mode", result.mode.name),
-            ("Instance ID", str(result.instance_id)),
-        ]
+        props: list[tuple[str, str]] = []
 
-        if self._assembly is not None:
-            name = self._find_instance_name(result.instance_id)
-            if name:
-                props.append(("Instance Name", name))
+        if result.mode == PickMode.INSTANCE:
+            self._props_for_instance(props, instance)
+        elif result.mode == PickMode.FACE and result.face_index is not None:
+            self._props_for_face(props, instance, result.face_index)
+        elif result.mode == PickMode.EDGE and result.edge_index is not None:
+            self._props_for_edge(props, instance, result.edge_index)
+        elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
+            self._props_for_vertex(props, instance, result.vertex_index)
 
-        if result.face_index is not None:
-            props.append(("Face Index", str(result.face_index)))
-        if result.edge_index is not None:
-            props.append(("Edge Index", str(result.edge_index)))
-        if result.vertex_index is not None:
-            props.append(("Vertex Index", str(result.vertex_index)))
-
-        table.setRowCount(len(props))
-        table.setColumnCount(2)
-        table.setHorizontalHeaderLabels(["Property", "Value"])
-
-        for row, (key, value) in enumerate(props):
-            table.setItem(row, 0, QTableWidgetItem(key))
-            table.setItem(row, 1, QTableWidgetItem(value))
+        self._fill_table(props)
 
         status = f"Picked: {result.mode.name}"
         if result.face_index is not None:
             status += f" face {result.face_index}"
         self._window.widget.statusBar().showMessage(status, 5000)
 
-    def _find_instance_name(self, instance_id: object) -> str | None:
-        """Walk the assembly tree to find the name of an instance by ID."""
+    # -- Property builders per entity type -----------------------------------
+
+    @staticmethod
+    def _fmt(value: float | None, decimals: int = 3, unit: str = "") -> str:
+        if value is None:
+            return "—"
+        s = f"{value:.{decimals}f}"
+        return f"{s} {unit}".strip()
+
+    def _props_for_instance(
+        self,
+        props: list[tuple[str, str]],
+        instance: ComponentInstance | None,
+    ) -> None:
+        if instance is None:
+            props.append(("Instance", "(not found)"))
+            return
+        name = instance.name or instance.part.metadata.get("name", "—")
+        props.append(("Name", name))
+
+        mesh = instance.part.mesh
+        bbox = mesh.bounding_box()
+        if bbox is not None:
+            lo, hi = bbox
+            dx, dy, dz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
+            props.append(("Dimensions", f"{self._fmt(dx)} x {self._fmt(dy)} x {self._fmt(dz)} mm"))
+
+        if instance.part.volume_m3 is not None:
+            vol_cm3 = instance.part.volume_m3 * 1e6
+            props.append(("Volume", self._fmt(vol_cm3, 2, "cm³")))
+        else:
+            props.append(("Volume", self._fmt(mesh.volume(), 2, "mm³")))
+
+        props.append(("Surface Area", self._fmt(mesh.surface_area(), 2, "mm²")))
+
+        parent_chain = self._get_parent_chain(instance)
+        material = resolve_material(instance, parent_chain)
+        if material is not None:
+            props.append(("Material", material.name))
+            props.append(("Density", self._fmt(material.density, 1, "kg/m³")))
+            mass = compute_instance_mass(instance, parent_chain)
+            if mass is not None:
+                if mass < 1.0:
+                    props.append(("Mass", self._fmt(mass * 1000, 2, "g")))
+                else:
+                    props.append(("Mass", self._fmt(mass, 3, "kg")))
+        else:
+            props.append(("Material", "—"))
+
+    def _props_for_face(
+        self,
+        props: list[tuple[str, str]],
+        instance: ComponentInstance | None,
+        face_index: int,
+    ) -> None:
+        if instance is None:
+            props.append(("Face", f"#{face_index}"))
+            return
+        brep = instance.part.brep
+        if face_index < len(brep.faces):
+            face = brep.faces[face_index]
+            props.append(("Type", face.surface_type))
+            props.append(("Area", self._fmt(face.area, 3, "mm²")))
+            if face.radius is not None:
+                props.append(("Radius", self._fmt(face.radius, 3, "mm")))
+        else:
+            props.append(("Face", f"#{face_index}"))
+
+    def _props_for_edge(
+        self,
+        props: list[tuple[str, str]],
+        instance: ComponentInstance | None,
+        edge_index: int,
+    ) -> None:
+        if instance is None:
+            props.append(("Edge", f"#{edge_index}"))
+            return
+        brep_idx = self._viewer.resolve_brep_edge_index(instance.part, edge_index)
+        if brep_idx is not None and brep_idx < len(instance.part.brep.edges):
+            edge = instance.part.brep.edges[brep_idx]
+            props.append(("Type", edge.curve_type))
+            props.append(("Length", self._fmt(edge.length, 3, "mm")))
+            if edge.radius is not None:
+                props.append(("Radius", self._fmt(edge.radius, 3, "mm")))
+        else:
+            props.append(("Edge", f"#{edge_index} (no B-Rep match)"))
+
+    def _props_for_vertex(
+        self,
+        props: list[tuple[str, str]],
+        instance: ComponentInstance | None,
+        vertex_index: int,
+    ) -> None:
+        if instance is None:
+            props.append(("Vertex", f"#{vertex_index}"))
+            return
+        brep = instance.part.brep
+        if vertex_index < len(brep.vertices):
+            v = brep.vertices[vertex_index]
+            x, y, z = v.position
+            props.append(("Position", f"({x:.3f}, {y:.3f}, {z:.3f})"))
+        else:
+            props.append(("Vertex", f"#{vertex_index}"))
+
+    def _fill_table(self, props: list[tuple[str, str]]) -> None:
+        table = self._window.properties_table
+        table.setRowCount(len(props))
+        table.setColumnCount(2)
+        table.setHorizontalHeaderLabels(["Property", "Value"])
+        for row, (key, value) in enumerate(props):
+            table.setItem(row, 0, QTableWidgetItem(key))
+            table.setItem(row, 1, QTableWidgetItem(value))
+
+    # -- Instance lookup -----------------------------------------------------
+
+    def _get_parent_chain(self, instance: ComponentInstance) -> list[Assembly] | None:
+        """Return the chain of parent Assemblies for the given instance."""
+        if self._assembly is None:
+            return None
+        return build_parent_chain(self._assembly, instance.id)
+
+    def _find_instance(self, instance_id: object) -> ComponentInstance | None:
+        """Walk the assembly tree to find a ComponentInstance by ID."""
         if self._assembly is None:
             return None
 
-        def _search(node: Assembly | ComponentInstance) -> str | None:
+        def _search(node: Assembly | ComponentInstance) -> ComponentInstance | None:
             if isinstance(node, ComponentInstance):
-                if node.id == instance_id:
-                    return node.name or node.part.metadata.get("name", None)
-                return None
+                return node if node.id == instance_id else None
             for child in node.nodes:
                 found = _search(child)
                 if found is not None:
@@ -246,8 +373,10 @@ class MainController(QObject):
 
         self._instance_items.clear()
         model = QStandardItemModel()
-        model.setHorizontalHeaderLabels(["Assembly"])
-        self._populate_node(self._assembly, model.invisibleRootItem())
+        header = self._assembly.name or "Assembly"
+        model.setHorizontalHeaderLabels([header])
+        for child in self._assembly.nodes:
+            self._populate_node(child, model.invisibleRootItem())
         model.itemChanged.connect(self._on_item_changed)
 
         self._tree_model = model
@@ -320,3 +449,70 @@ class MainController(QObject):
                 child_obj.visible = visible
                 self._viewer.update_visibility(child_obj.id, visible)
             self._toggle_children_recursive(child, visible)
+
+    # -- Material assignment (right-click) -----------------------------------
+
+    def _on_tree_context_menu(self, pos) -> None:  # noqa: ANN001
+        index = self._window.assembly_tree.indexAt(pos)
+        if not index.isValid() or self._tree_model is None:
+            return
+        item = self._tree_model.itemFromIndex(index)
+        if item is None:
+            return
+        domain_obj = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(domain_obj, (ComponentInstance, Assembly)):
+            return
+
+        menu = QMenu(self._window.widget)
+
+        assign_action = menu.addAction("Assign Material…")
+        clear_action = menu.addAction("Clear Material Override")
+
+        chosen = menu.exec(self._window.assembly_tree.viewport().mapToGlobal(pos))
+        if chosen is assign_action:
+            self._assign_material_dialog(domain_obj)
+        elif chosen is clear_action:
+            self._clear_material_override(domain_obj)
+
+    def _assign_material_dialog(self, target: ComponentInstance | Assembly) -> None:
+        current_mat = target.material_override if isinstance(target, (ComponentInstance, Assembly)) else None
+
+        dlg = MaterialDialog(
+            self._material_library,
+            show_apply_children=isinstance(target, Assembly),
+            current_material=current_mat,
+            parent=self._window.widget,
+        )
+        if not dlg.exec():
+            return
+
+        material = dlg.selected_material
+
+        if isinstance(target, Assembly):
+            target.material_override = material
+            if dlg.apply_to_children:
+                self._apply_material_recursive(target, material)
+        elif isinstance(target, ComponentInstance):
+            target.material_override = material
+
+        self._window.widget.statusBar().showMessage(
+            f"Material: {material.name if material else 'cleared'}", 3000,
+        )
+
+    def _apply_material_recursive(
+        self, node: Assembly | ComponentInstance, material: Material | None,
+    ) -> None:
+        """Set material override on all descendants."""
+        if isinstance(node, ComponentInstance):
+            node.material_override = material
+        elif isinstance(node, Assembly):
+            node.material_override = material
+            for child in node.nodes:
+                self._apply_material_recursive(child, material)
+
+    def _clear_material_override(self, target: ComponentInstance | Assembly) -> None:
+        if isinstance(target, ComponentInstance):
+            target.material_override = None
+        elif isinstance(target, Assembly):
+            target.material_override = None
+        self._window.widget.statusBar().showMessage("Material override cleared", 3000)

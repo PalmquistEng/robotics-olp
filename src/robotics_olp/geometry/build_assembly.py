@@ -192,8 +192,17 @@ def _process_component(
     # Instance color override: only if the component label has its own explicit color
     instance_color = get_instance_color(comp_label)
 
-    # Names: instance label carries the occurrence name, ref label the definition name
-    instance_name = _get_label_name(comp_label)
+    # Names: comp_label = occurrence name, ref_label = definition (product) name.
+    # eDrawing / SolidWorks show the definition name; prefer it, fall back to
+    # occurrence name if the definition label has none.
+    occurrence_name = _get_label_name(comp_label)
+    definition_name = _get_label_name(ref_label)
+    instance_name = definition_name or occurrence_name
+
+    logger.debug(
+        "Component: occurrence=%r  definition=%r  chosen=%r",
+        occurrence_name, definition_name, instance_name,
+    )
 
     # Check if referred shape is itself an assembly
     if shape_tool.IsAssembly(ref_label):
