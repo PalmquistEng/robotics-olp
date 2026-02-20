@@ -59,11 +59,8 @@ from robotics_olp.infrastructure.panda3d.pick_buffer import (
     PickBuffer,
 )
 from robotics_olp.core_types import Point3 as Pt3
-from robotics_olp.infrastructure.panda3d.pick_registry import (
-    PickMode,
-    PickRegistry,
-    PickResult,
-)
+from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.infrastructure.panda3d.pick_registry import PickRegistry
 
 
 class OffscreenPandaViewer(ShowBase):

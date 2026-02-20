@@ -19,12 +19,12 @@ from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopoDS import TopoDS_Shape, topods
 from OCC.Core.XCAFDoc import XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_ColorTool
 
-from robotics_olp.domain.model.visual import Color
+from robotics_olp.core_types import ColorRGBA
 
-logger = logging.getLogger(__name__)
+_log = logging.getLogger(__name__)
 
 
-def _rgba_from_quantity(c: Quantity_ColorRGBA) -> Color:
+def _rgba_from_quantity(c: Quantity_ColorRGBA) -> ColorRGBA:
     """Convert OCC Quantity_ColorRGBA to plain RGBA tuple."""
     rgb = c.GetRGB()
     return rgb.Red(), rgb.Green(), rgb.Blue(), c.Alpha()
@@ -35,7 +35,7 @@ def get_face_colors(
     shape_label: TDF_Label,
     shape_tool: object,
     color_tool: object,
-) -> list[Color | None]:
+) -> list[ColorRGBA | None]:
     """
     Extract per-face surface colors from XCAF.
 
@@ -44,10 +44,10 @@ def get_face_colors(
     color using the static XCAFDoc_ColorTool.GetColor method.
 
     Returns list aligned with BRepModel.faces:
-      - Color tuple if face has explicit surface color
+      - ColorRGBA tuple if face has explicit surface color
       - None if face has no color (caller falls back to part default)
     """
-    colors: list[Color | None] = []
+    colors: list[ColorRGBA | None] = []
     exp = TopExp_Explorer(shape, TopAbs_FACE)
 
     while exp.More():
@@ -63,7 +63,7 @@ def _get_subshape_color(
     sub_shape: TopoDS_Shape,
     parent_label: TDF_Label,
     shape_tool: object,
-) -> Color | None:
+) -> ColorRGBA | None:
     """Try to resolve a color for a sub-shape (face) within a parent label."""
     sub_label = TDF_Label()
     found = shape_tool.FindSubShape(parent_label, sub_shape, sub_label)  # type: ignore[union-attr]
@@ -87,7 +87,7 @@ def _get_subshape_color(
 def get_shape_default_color(
     shape: TopoDS_Shape,
     color_tool: object,
-) -> Color | None:
+) -> ColorRGBA | None:
     """
     Extract the default color for a shape (part-level).
 
@@ -108,7 +108,7 @@ def get_shape_default_color(
 
 def get_instance_color(
     comp_label: TDF_Label,
-) -> Color | None:
+) -> ColorRGBA | None:
     """
     Extract a true per-instance color override from a component label.
 

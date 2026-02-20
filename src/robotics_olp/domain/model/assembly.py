@@ -15,7 +15,8 @@ from pydantic import Field, field_serializer, field_validator, UUID4
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.visual import Color, VisualProperties
+from robotics_olp.core_types import ColorRGBA
+from robotics_olp.domain.model.visual import VisualProperties
 
 # Row-major 4x4 transform matrix (identity = no transform)
 Transform4x4 = np.ndarray  # shape (4, 4), dtype float64
@@ -40,7 +41,7 @@ class ComponentInstance(StrictBaseModel):
         default_factory=identity_4x4,
         description="4x4 world/local transform (row-major); applied at render time",
     )
-    color_override: Color | None = Field(
+    color_override: ColorRGBA | None = Field(
         default=None,
         description="Override part default color; None = use part.visual.color",
     )
@@ -68,13 +69,8 @@ class ComponentInstance(StrictBaseModel):
             return VisualProperties(
                 color=self.color_override,
                 transparency=base.transparency,
-                visible=self.visible,
             )
-        return VisualProperties(
-            color=base.color,
-            transparency=base.transparency,
-            visible=self.visible,
-        )
+        return base
 
 
 class Assembly(StrictBaseModel):

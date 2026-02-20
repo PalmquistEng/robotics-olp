@@ -12,9 +12,6 @@ import logging
 from collections.abc import Iterator
 from pathlib import Path
 
-from pydantic import PrivateAttr
-
-from robotics_olp.domain.model import StrictBaseModel
 from robotics_olp.domain.model.material import Material
 
 _log = logging.getLogger(__name__)
@@ -22,16 +19,21 @@ _log = logging.getLogger(__name__)
 _BUNDLED_JSON = Path(__file__).resolve().parents[2] / "data" / "materials.json"
 
 
-class MaterialLibrary(StrictBaseModel):
-    """In-memory registry of materials, keyed by name."""
+class MaterialLibrary:
+    """In-memory registry of materials, keyed by name.
 
-    _materials: dict[str, Material] = PrivateAttr(default_factory=dict)
+    Loads the bundled ``materials.json`` on construction.
+    """
 
-    def model_post_init(self, __context: object) -> None:
-        if _BUNDLED_JSON.exists():
-            self.load_json(_BUNDLED_JSON)
+    def __init__(self, json_path: Path | None = None) -> None:
+        self._materials: dict[str, Material] = {}
+        source = json_path or _BUNDLED_JSON
+        if source.exists():
+            self.load_json(source)
         else:
-            _log.warning("Bundled materials.json not found at %s", _BUNDLED_JSON)
+            _log.warning("Bundled materials.json not found at %s", source)
+
+    # -- Read access --------------------------------------------------------
 
     @property
     def names(self) -> list[str]:
@@ -71,7 +73,7 @@ class MaterialLibrary(StrictBaseModel):
     def __len__(self) -> int:
         return len(self._materials)
 
-    def __iter__(self) -> Iterator[Material]:  # type: ignore[override]
+    def __iter__(self) -> Iterator[Material]:
         return iter(self._materials.values())
 
     # -- JSON persistence ---------------------------------------------------

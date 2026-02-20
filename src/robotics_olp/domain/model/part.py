@@ -14,7 +14,8 @@ from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.brep_model import BRepModel
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
-from robotics_olp.domain.model.visual import Color, VisualProperties
+from robotics_olp.core_types import ColorRGBA
+from robotics_olp.domain.model.visual import VisualProperties
 
 
 class PartDefinition(StrictBaseModel):
@@ -37,7 +38,7 @@ class PartDefinition(StrictBaseModel):
         default_factory=VisualProperties,
         description="Default color, transparency, visibility",
     )
-    face_colors: list[Color | None] | None = Field(
+    face_colors: list[ColorRGBA | None] | None = Field(
         default=None,
         description="Per-face RGBA colors aligned with BRepModel.faces; None = no per-face data",
     )

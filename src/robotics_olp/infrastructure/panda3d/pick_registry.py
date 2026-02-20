@@ -4,31 +4,10 @@ them back to domain objects after GPU ID-buffer readback."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum, auto
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
-
 from robotics_olp.core_types import ColorRGBA
-
-
-class PickMode(Enum):
-    INSTANCE = auto()
-    FACE = auto()
-    EDGE = auto()
-    VERTEX = auto()
-
-
-class PickResult(BaseModel):
-    """Result of a GPU pick operation."""
-
-    model_config = ConfigDict(frozen=True)
-
-    mode: PickMode
-    instance_id: UUID
-    face_index: int | None = None
-    edge_index: int | None = None
-    vertex_index: int | None = None
+from robotics_olp.domain.model.selection import PickMode, PickResult
 
 
 @dataclass

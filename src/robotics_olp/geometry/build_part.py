@@ -16,7 +16,8 @@ from OCC.Core.TDF import TDF_Label
 from OCC.Core.TopoDS import TopoDS_Shape
 
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.visual import Color, VisualProperties
+from robotics_olp.core_types import ColorRGBA
+from robotics_olp.domain.model.visual import VisualProperties
 from robotics_olp.geometry.brep.extract import extract_brep
 from robotics_olp.geometry.brep.tessellate import tessellate
 from robotics_olp.geometry.color import get_face_colors, get_shape_default_color
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
 
 _log = logging.getLogger(__name__)
-_FALLBACK_GREY: Color = (0.65, 0.65, 0.65, 1.0)
+_FALLBACK_GREY: ColorRGBA = (0.65, 0.65, 0.65, 1.0)
 
 # OCC works in mm; volume_m3 needs conversion: 1 mm³ = 1e-9 m³
 _MM3_TO_M3 = 1e-9
@@ -86,9 +87,9 @@ def build_part_with_xcaf_colors(
 
 
 def _resolve_part_color(
-    face_colors: list[Color | None],
-    default_color: Color | None,
-) -> Color:
+    face_colors: list[ColorRGBA | None],
+    default_color: ColorRGBA | None,
+) -> ColorRGBA:
     """Pick the best representative / fallback color for the part.
 
     Shape-level default is preferred because it is the correct fallback for

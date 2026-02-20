@@ -21,11 +21,10 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.services.material_library import MaterialLibrary
 from robotics_olp.domain.services.material_service import (
-    build_parent_chain,
     compute_instance_mass,
     resolve_material,
 )
-from robotics_olp.infrastructure.panda3d.pick_registry import PickMode, PickResult
+from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.ui.material_dialog import MaterialDialog
 
 if TYPE_CHECKING:
@@ -65,6 +64,8 @@ class MainController(QObject):
         self._assembly: Assembly | None = None
         self._tree_model: QStandardItemModel | None = None
         self._instance_items: dict[object, QStandardItem] = {}
+        self._instance_lookup: dict[object, ComponentInstance] = {}
+        self._parent_chain_cache: dict[object, list[Assembly]] = {}
         self._updating_tree = False
         self._selection_mode = SelectionMode.INSTANCE
         self._last_hover_key: tuple[object, ...] | None = None
@@ -341,29 +342,31 @@ class MainController(QObject):
             table.setItem(row, 0, QTableWidgetItem(key))
             table.setItem(row, 1, QTableWidgetItem(value))
 
-    # -- Instance lookup -----------------------------------------------------
+    # -- Instance lookup (O(1) from caches built in _build_tree) -------------
+
+    def _build_instance_caches(self) -> None:
+        """Pre-compute instance-by-ID and parent-chain lookups for the current assembly."""
+        self._instance_lookup.clear()
+        self._parent_chain_cache.clear()
+        if self._assembly is None:
+            return
+
+        def _walk(node: Assembly | ComponentInstance, chain: list[Assembly]) -> None:
+            if isinstance(node, ComponentInstance):
+                self._instance_lookup[node.id] = node
+                self._parent_chain_cache[node.id] = list(chain)
+            else:
+                new_chain = [*chain, node]
+                for child in node.nodes:
+                    _walk(child, new_chain)
+
+        _walk(self._assembly, [])
 
     def _get_parent_chain(self, instance: ComponentInstance) -> list[Assembly] | None:
-        """Return the chain of parent Assemblies for the given instance."""
-        if self._assembly is None:
-            return None
-        return build_parent_chain(self._assembly, instance.id)
+        return self._parent_chain_cache.get(instance.id)
 
     def _find_instance(self, instance_id: object) -> ComponentInstance | None:
-        """Walk the assembly tree to find a ComponentInstance by ID."""
-        if self._assembly is None:
-            return None
-
-        def _search(node: Assembly | ComponentInstance) -> ComponentInstance | None:
-            if isinstance(node, ComponentInstance):
-                return node if node.id == instance_id else None
-            for child in node.nodes:
-                found = _search(child)
-                if found is not None:
-                    return found
-            return None
-
-        return _search(self._assembly)
+        return self._instance_lookup.get(instance_id)
 
     # -- Assembly tree -----------------------------------------------------
 
@@ -372,6 +375,7 @@ class MainController(QObject):
             return
 
         self._instance_items.clear()
+        self._build_instance_caches()
         model = QStandardItemModel()
         header = self._assembly.name or "Assembly"
         model.setHorizontalHeaderLabels([header])

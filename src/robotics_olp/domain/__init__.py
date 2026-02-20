@@ -3,13 +3,15 @@
 from robotics_olp.domain.model import (
     Assembly,
     BRepModel,
-    Color,
     ComponentInstance,
     Edge,
     Face,
     FaceTriangleRange,
+    Material,
     MeshRepresentation,
     PartDefinition,
+    PickMode,
+    PickResult,
     Vertex,
     VisualProperties,
 )
@@ -21,6 +23,9 @@ __all__ = [
     "Assembly",
     "ComponentInstance",
     "PartDefinition",
+    "Material",
+    "PickMode",
+    "PickResult",
     "BRepModel",
     "Face",
     "Edge",
@@ -28,5 +33,4 @@ __all__ = [
     "MeshRepresentation",
     "FaceTriangleRange",
     "VisualProperties",
-    "Color",
 ]

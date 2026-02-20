@@ -25,7 +25,6 @@ from __future__ import annotations
 from uuid import UUID
 
 import numpy as np
-from pydantic import Field, PrivateAttr
 from panda3d.core import (
     Geom,
     GeomNode,
@@ -47,13 +46,11 @@ from panda3d.core import (
 
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
-from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.brep_model import BRepModel
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.visual import Color
 from robotics_olp.core_types import ColorRGBA, Point2, Point3
-from robotics_olp.geometry.build_assembly import _rigid_safe_4x4
+from robotics_olp.geometry.transform import rigid_safe_4x4
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
     BOTH_CAMERA_MASK,
     MAIN_CAMERA_MASK,
@@ -66,7 +63,7 @@ from robotics_olp.infrastructure.panda3d.shaders import EDGE_FRAG, EDGE_VERT, ME
 def _apply_instance_transform(instance_np: NodePath, tr: np.ndarray) -> None:
     """Set instance node transform from 4x4. Uses setPos+setQuat to avoid singular invert.
     OCC rotation layout differs from Panda3D setFromMatrix: pass R.T for correct orientation."""
-    tr = _rigid_safe_4x4(tr)
+    tr = rigid_safe_4x4(tr)
     tx, ty, tz = float(tr[0, 3]), float(tr[1, 3]), float(tr[2, 3])
     instance_np.setPos(tx, ty, tz)
     r = tr[0:3, 0:3].T
@@ -84,8 +81,8 @@ def _apply_instance_transform(instance_np: NodePath, tr: np.ndarray) -> None:
 
 def _build_vertex_color_array(
     mesh: MeshRepresentation,
-    face_colors: list[Color | None],
-    fallback_color: Color,
+    face_colors: list[ColorRGBA | None],
+    fallback_color: ColorRGBA,
 ) -> np.ndarray:
     """Build (n_verts, 4) float32 RGBA array from per-face colors using numpy fancy indexing."""
     n_verts = len(mesh.vertices)
@@ -104,7 +101,7 @@ def _build_vertex_color_array(
     return colors
 
 
-def _has_transparency(face_colors: list[Color | None] | None, default_color: Color) -> bool:
+def _has_transparency(face_colors: list[ColorRGBA | None] | None, default_color: ColorRGBA) -> bool:
     """Check if any color in the part has alpha < 1."""
     if default_color[3] < 1.0:
         return True
@@ -152,8 +149,8 @@ def _build_face_id_array(mesh: MeshRepresentation) -> np.ndarray:
 def build_geom_node_from_mesh(
     mesh: MeshRepresentation,
     name: str = "part_geom",
-    face_colors: list[Color | None] | None = None,
-    default_color: Color = (1.0, 1.0, 1.0, 1.0),
+    face_colors: list[ColorRGBA | None] | None = None,
+    default_color: ColorRGBA = (1.0, 1.0, 1.0, 1.0),
 ) -> GeomNode:
     """
     Build a Panda3D GeomNode from MeshRepresentation.
@@ -503,7 +500,7 @@ def _build_vertex_point_geom(
     return node
 
 
-class PandaAssemblyRenderer(StrictBaseModel):
+class PandaAssemblyRenderer:
     """
     Renders an Assembly: one geometry cache per PartDefinition, one NodePath per
     ComponentInstance with transform. Geometry is built once per part and reused.
@@ -518,14 +515,15 @@ class PandaAssemblyRenderer(StrictBaseModel):
       - Transparency: enabled per-node when alpha < 1.
     """
 
-    config: ViewerConfig = Field(default_factory=ViewerConfig, description="Viewer appearance and mesh/edge settings")
-    _part_geom_cache: dict[
-        UUID,
-        tuple[GeomNode, GeomNode | None, list[list[Point3]], list[int | None]],
-    ] = PrivateAttr(default_factory=dict)
-    _instance_nodes: dict[UUID, NodePath] = PrivateAttr(default_factory=dict)
-    _pick_registry: PickRegistry | None = PrivateAttr(default=None)
-    _viewport_size: Point2 = PrivateAttr(default=(800.0, 600.0))
+    def __init__(self, config: ViewerConfig | None = None) -> None:
+        self.config = config or ViewerConfig()
+        self._part_geom_cache: dict[
+            UUID,
+            tuple[GeomNode, GeomNode | None, list[list[Point3]], list[int | None]],
+        ] = {}
+        self._instance_nodes: dict[UUID, NodePath] = {}
+        self._pick_registry: PickRegistry | None = None
+        self._viewport_size: Point2 = (800.0, 600.0)
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,

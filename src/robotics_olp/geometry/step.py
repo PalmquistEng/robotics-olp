@@ -19,7 +19,6 @@ from OCC.Core.TDF import TDF_LabelSequence
 from OCC.Core.TDocStd import TDocStd_Document
 from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
 
-from robotics_olp.app.config.models import CadConfig
 from robotics_olp.domain.model.assembly import Assembly
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.geometry.build_assembly import build_assembly_from_xcaf
@@ -28,7 +27,7 @@ from robotics_olp.geometry.build_part import build_part_with_xcaf_colors
 if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
 
-logger = logging.getLogger(__name__)
+_log = logging.getLogger(__name__)
 
 
 def _resolve_path(file_path: str | Path) -> Path:
@@ -42,7 +41,6 @@ def _resolve_path(file_path: str | Path) -> Path:
 
 def _load_xcaf_document(
     file_path: str | Path,
-    config: CadConfig | None = None,
 ) -> tuple[TDocStd_Document, "XCAFDoc_ShapeTool", "XCAFDoc_ColorTool"]:
     """
     Load a STEP file into an XCAF document with color/name/layer support.
@@ -82,23 +80,26 @@ def _load_xcaf_document(
 # ---------------------------------------------------------------------------
 
 
+_DEFAULT_LINEAR_DEFLECTION = 0.1
+
+
 def load_step_as_assembly(
     file_path: str | Path,
-    config: CadConfig | None = None,
+    *,
+    linear_deflection: float = _DEFAULT_LINEAR_DEFLECTION,
 ) -> Assembly:
     """Load a STEP file and return an Assembly with colors (per-face + instance overrides)."""
-    cfg = config if config is not None else CadConfig()
-    doc, shape_tool, color_tool = _load_xcaf_document(file_path, cfg)
-    return build_assembly_from_xcaf(shape_tool, color_tool, cfg)
+    _doc, shape_tool, color_tool = _load_xcaf_document(file_path)
+    return build_assembly_from_xcaf(shape_tool, color_tool, linear_deflection=linear_deflection)
 
 
 def load_step_as_part(
     file_path: str | Path,
-    config: CadConfig | None = None,
+    *,
+    linear_deflection: float = _DEFAULT_LINEAR_DEFLECTION,
 ) -> PartDefinition:
     """Load a STEP file and return a single PartDefinition with colors."""
-    cfg = config if config is not None else CadConfig()
-    doc, shape_tool, color_tool = _load_xcaf_document(file_path, cfg)
+    _doc, shape_tool, color_tool = _load_xcaf_document(file_path)
 
     labels = TDF_LabelSequence()
     shape_tool.GetFreeShapes(labels)
@@ -110,5 +111,5 @@ def load_step_as_part(
     if shape.IsNull():
         raise ValueError(f"STEP file produced null shape: {file_path}")
 
-    BRepMesh_IncrementalMesh(shape, cfg.linear_deflection_step)
+    BRepMesh_IncrementalMesh(shape, linear_deflection)
     return build_part_with_xcaf_colors(shape, label, shape_tool, color_tool)

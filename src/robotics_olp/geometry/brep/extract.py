@@ -35,7 +35,6 @@ from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopoDS import TopoDS_Shape, topods
 
-from robotics_olp.app.config.models import AdapterConfig
 from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
@@ -119,10 +118,9 @@ def mesh_to_boundary_edges(mesh_data: MeshData) -> EdgeData:
     return EdgeData(polylines=polylines)
 
 
-def shape_to_edges(shape: TopoDS_Shape, config: AdapterConfig | None = None) -> EdgeData:
+def shape_to_edges(shape: TopoDS_Shape, *, samples_per_edge: int = 20) -> EdgeData:
     """Extract B-rep edges as polylines."""
-    cfg = config if config is not None else AdapterConfig()
-    n = cfg.samples_per_edge
+    n = samples_per_edge
 
     polylines: list[list[Point3]] = []
     exp = TopExp_Explorer(shape, TopAbs_EDGE)

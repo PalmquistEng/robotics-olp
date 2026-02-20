@@ -23,4 +23,5 @@ def load_model(
     One PartDefinition per unique shape; ComponentInstance per occurrence with OCC Location
     as transform. Meshes stay part-local.
     """
-    return load_step_as_assembly(file_path, config=config)
+    cfg = config or CadConfig()
+    return load_step_as_assembly(file_path, linear_deflection=cfg.linear_deflection_step)
