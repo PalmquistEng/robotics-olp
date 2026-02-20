@@ -6,8 +6,12 @@ import os
 
 from pydantic import BaseModel, Field
 
+from robotics_olp.core_types import ColorRGBA, Dimensions3, EulerAngles, NearFar, Point3
+
 
 class ViewerGraphicsConfig(BaseModel):
+    """OpenGL and anti-aliasing settings for the render backend."""
+
     gl_version: str = Field(default="4,1", description="OpenGL major,minor (env: OLP_GL_VERSION)")
     load_display: str = "pandagl"
     framebuffer_multisample: bool = True
@@ -16,83 +20,135 @@ class ViewerGraphicsConfig(BaseModel):
 
 
 class ViewerCameraConfig(BaseModel):
-    fov: float = 36.0
-    near: float = 1.0
-    far: float = 500_000.0
-    initial_pos: tuple[float, float, float] = (200.0, -300.0, 200.0)
-    look_at: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    cam_target_z: float = 50.0
-    cam_distance: float = 600.0
-    cam_pitch: float = 30.0
-    cam_yaw: float = 45.0
+    """Camera projection and initial orbit position."""
+
+    fov: float = 36.0  # Vertical field of view in degrees
+    near: float = 1.0  # Near clipping plane distance
+    far: float = 500_000.0  # Far clipping plane distance
+    initial_pos: Point3 = (200.0, -300.0, 200.0)
+    look_at: Point3 = (0.0, 0.0, 0.0)
+    cam_target_z: float = 50.0  # Z height of the orbit pivot point
+    cam_distance: float = 600.0  # Initial orbit distance from target
+    cam_pitch: float = 30.0  # Initial pitch angle in degrees (0 = horizon)
+    cam_yaw: float = 45.0  # Initial yaw angle in degrees
 
 
 class ViewerLightingConfig(BaseModel):
-    ambient_color: tuple[float, float, float, float] = (0.12, 0.13, 0.15, 1.0)
-    headlight_color: tuple[float, float, float, float] = (0.10, 0.11, 0.13, 1.0)
-    key_color: tuple[float, float, float, float] = (1.0, 0.98, 0.95, 1.0)
-    key_hpr: tuple[float, float, float] = (50.0, -35.0, 0.0)
-    fill_color: tuple[float, float, float, float] = (0.18, 0.20, 0.22, 1.0)
-    fill_hpr: tuple[float, float, float] = (-130.0, -20.0, 0.0)
-    rim_color: tuple[float, float, float, float] = (0.35, 0.38, 0.42, 1.0)
-    rim_hpr: tuple[float, float, float] = (180.0, -10.0, 0.0)
+    """Three-point lighting rig plus ambient and headlight.
+
+    All colors are RGBA floats in [0, 1].  Euler angles are heading/pitch/roll
+    in degrees, orienting the directional light.
+    """
+
+    ambient_color: ColorRGBA = (0.12, 0.13, 0.15, 1.0)
+    headlight_color: ColorRGBA = (0.10, 0.11, 0.13, 1.0)
+    key_color: ColorRGBA = (1.0, 0.98, 0.95, 1.0)
+    key_hpr: EulerAngles = (50.0, -35.0, 0.0)
+    fill_color: ColorRGBA = (0.18, 0.20, 0.22, 1.0)
+    fill_hpr: EulerAngles = (-130.0, -20.0, 0.0)
+    rim_color: ColorRGBA = (0.35, 0.38, 0.42, 1.0)
+    rim_hpr: EulerAngles = (180.0, -10.0, 0.0)
 
 
 class ViewerShadowConfig(BaseModel):
+    """Shadow-map settings (currently disabled by default)."""
+
     enabled: bool = False
-    resolution: int = 2048
-    film_size: float = 1400.0
-    near_far: tuple[float, float] = (10.0, 3000.0)
-    light_pos: tuple[float, float, float] = (600.0, -600.0, 500.0)
+    resolution: int = 2048  # Shadow map texture size in pixels
+    film_size: float = 1400.0  # Orthographic film size covering the scene
+    near_far: NearFar = (10.0, 3000.0)
+    light_pos: Point3 = (600.0, -600.0, 500.0)
 
 
 class ViewerSSAOConfig(BaseModel):
+    """Screen-Space Ambient Occlusion parameters.
+
+    Controls the subtle contact shadows that add depth perception to
+    geometry crevices and edges.
+    """
+
     enabled: bool = True
-    numsamples: int = 16
-    radius: float = 0.035
-    amount: float = 1.4
-    strength: float = 0.012
-    falloff: float = 2e-06
-    gamma: float = 1.05
+    numsamples: int = 16  # Sample count per pixel (higher = smoother, slower)
+    radius: float = 0.035  # World-space sampling radius
+    amount: float = 1.4  # Overall occlusion intensity multiplier
+    strength: float = 0.012  # Per-sample contribution strength
+    falloff: float = 2e-06  # Distance falloff exponent
+    gamma: float = 1.05  # Output gamma correction
 
 
 class ViewerGridConfig(BaseModel):
-    size: int = 1000
-    step: int = 50
-    major_step: int = 200
-    minor_color: tuple[float, float, float, float] = (0.50, 0.52, 0.55, 0.85)
-    major_color: tuple[float, float, float, float] = (0.38, 0.40, 0.43, 0.95)
-    line_thickness: float = 1.2
+    """Ground-plane reference grid drawn in the XY plane."""
+
+    size: int = 1000  # Total grid extent in each direction (mm)
+    step: int = 50  # Minor grid line spacing (mm)
+    major_step: int = 200  # Major (bold) grid line spacing (mm)
+    minor_color: ColorRGBA = (0.50, 0.52, 0.55, 0.85)
+    major_color: ColorRGBA = (0.38, 0.40, 0.43, 0.95)
+    line_thickness: float = 1.2  # Screen-space pixel width
 
 
 class ViewerOriginAxesConfig(BaseModel):
-    length: float = 80.0
-    thickness: float = 2.0
-    x_color: tuple[float, float, float, float] = (0.85, 0.15, 0.15, 1.0)
-    y_color: tuple[float, float, float, float] = (0.15, 0.70, 0.15, 1.0)
-    z_color: tuple[float, float, float, float] = (0.15, 0.30, 0.85, 1.0)
+    """RGB axis indicator at the world origin (X=red, Y=green, Z=blue)."""
+
+    length: float = 80.0  # Axis arrow length (mm)
+    thickness: float = 2.0  # Screen-space pixel width
+    x_color: ColorRGBA = (0.85, 0.15, 0.15, 1.0)
+    y_color: ColorRGBA = (0.15, 0.70, 0.15, 1.0)
+    z_color: ColorRGBA = (0.15, 0.30, 0.85, 1.0)
 
 
 class ViewerEdgesConfig(BaseModel):
-    thickness: float = 1.6
-    color: tuple[float, float, float, float] = (0.12, 0.13, 0.16, 1.0)
-    depth_offset: int = 1
-    bin_name: str = "fixed"
-    bin_sort: int = 20
+    """B-Rep edge rendering — GPU-expanded screen-space quads.
+
+    Edges are drawn as camera-facing quads whose width is constant in
+    pixels regardless of zoom level.
+    """
+
+    thickness: float = 2.0  # Screen-space pixel width
+    color: ColorRGBA = (0.25, 0.25, 0.28, 1.0)  # Dark grey, fully opaque
+    depth_offset: int = 2  # Z-bias to prevent edge/face fighting
+    bin_name: str = "fixed"  # Panda3D render bin for draw ordering
+    bin_sort: int = 20  # Sort key within the bin
+
+
+class ViewerHighlightConfig(BaseModel):
+    """Colors and rendering for hover and selection highlights.
+
+    Face/instance highlights are semi-transparent overlays.  Edge
+    highlights use the GPU line shader at a thicker width.  All colors
+    are RGBA floats in [0, 1].
+    """
+
+    hover_face: ColorRGBA = (1.0, 1.0, 0.0, 0.7)  # Yellow, 70% opacity
+    hover_line: ColorRGBA = (1.0, 1.0, 0.0, 1.0)  # Solid yellow
+    selection_face: ColorRGBA = (1.0, 0.3, 0.0, 0.7)  # Orange-red, 70%
+    selection_line: ColorRGBA = (1.0, 0.3, 0.0, 1.0)  # Solid orange-red
+    highlight_line_thickness: float = 3.0  # Highlighted edge width in pixels
+    depth_offset: int = 2  # Z-bias so highlights render on top
 
 
 class ViewerMeshConfig(BaseModel):
-    diffuse_color: tuple[float, float, float, float] = (0.35, 0.55, 0.88, 1.0)
+    """Default mesh surface appearance."""
+
+    diffuse_color: ColorRGBA = (0.35, 0.55, 0.88, 1.0)  # Steel blue
 
 
 class ViewerBackgroundConfig(BaseModel):
-    sky_color: tuple[float, float, float, float] = (0.55, 0.58, 0.62, 1.0)
-    ground_color: tuple[float, float, float, float] = (0.92, 0.93, 0.96, 1.0)
-    subdiv: int = 2
-    offset: float = 0.75
+    """Gradient background sphere (sky to ground).
+
+    A subdivided sphere is textured with a vertical gradient from
+    ``sky_color`` (top) to ``ground_color`` (bottom).
+    """
+
+    sky_color: ColorRGBA = (0.55, 0.58, 0.62, 1.0)
+    ground_color: ColorRGBA = (0.92, 0.93, 0.96, 1.0)
+    subdiv: int = 2  # Icosphere subdivision level (higher = smoother gradient)
+    offset: float = 0.75  # Vertical blend bias (0 = midpoint, 1 = top-heavy)
 
 
 class ViewerConfig(BaseModel):
+    """Top-level viewer configuration grouping all visual subsystems."""
+
     graphics: ViewerGraphicsConfig = Field(default_factory=ViewerGraphicsConfig)
     camera: ViewerCameraConfig = Field(default_factory=ViewerCameraConfig)
     lighting: ViewerLightingConfig = Field(default_factory=ViewerLightingConfig)
@@ -101,35 +157,48 @@ class ViewerConfig(BaseModel):
     grid: ViewerGridConfig = Field(default_factory=ViewerGridConfig)
     origin_axes: ViewerOriginAxesConfig = Field(default_factory=ViewerOriginAxesConfig)
     edges: ViewerEdgesConfig = Field(default_factory=ViewerEdgesConfig)
+    highlight: ViewerHighlightConfig = Field(default_factory=ViewerHighlightConfig)
     mesh: ViewerMeshConfig = Field(default_factory=ViewerMeshConfig)
     background: ViewerBackgroundConfig = Field(default_factory=ViewerBackgroundConfig)
 
 
 class CadConfig(BaseModel):
-    linear_deflection: float = 0.5
-    linear_deflection_sphere: float = 0.3
-    linear_deflection_step: float = 0.1
-    box_dims: tuple[float, float, float] = (100.0, 100.0, 100.0)
-    sphere_radius: float = 60.0
-    sphere_center: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    pyramid_dims: tuple[float, float, float] = (100.0, 100.0, 100.0)
-    pyramid_ltx: float = 0.0
+    """OpenCascade tessellation and demo geometry parameters."""
+
+    linear_deflection: float = 0.5  # Mesh chordal tolerance for general shapes (mm)
+    linear_deflection_sphere: float = 0.3  # Tighter tolerance for spheres
+    linear_deflection_step: float = 0.1  # Tolerance used when loading STEP files
+    box_dims: Dimensions3 = (100.0, 100.0, 100.0)  # Demo box size
+    sphere_radius: float = 60.0  # Demo sphere radius
+    sphere_center: Point3 = (0.0, 0.0, 0.0)
+    pyramid_dims: Dimensions3 = (100.0, 100.0, 100.0)  # Demo pyramid size
+    pyramid_ltx: float = 0.0  # Pyramid lateral offset
 
 
 class AdapterConfig(BaseModel):
-    samples_per_edge: int = 20
+    """B-Rep edge discretisation settings."""
+
+    samples_per_edge: int = 20  # Number of polyline points per curved edge
 
 
 class SceneGridConfig(BaseModel):
+    """Grid layout for batch-placing multiple models in the scene."""
+
     rows: int = 100
     cols: int = 100
-    spacing_mm: float = 200.0
+    spacing_mm: float = 200.0  # Distance between grid cells
 
 
 class AppConfig(BaseModel):
-    step_path: str = ""
-    use_grid: bool = False
-    default_demo: bool = True
+    """Root application configuration.
+
+    Aggregates viewer, CAD, adapter, and scene settings.  Extra keys
+    are forbidden to catch typos early.
+    """
+
+    step_path: str = ""  # Path to a STEP file to load on startup
+    use_grid: bool = False  # Arrange loaded models in a grid layout
+    default_demo: bool = True  # Show built-in demo geometry when no file is loaded
 
     viewer: ViewerConfig = Field(default_factory=ViewerConfig)
     cad: CadConfig = Field(default_factory=CadConfig)

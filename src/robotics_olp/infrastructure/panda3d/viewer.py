@@ -24,7 +24,7 @@ from panda3d.core import (
     GeomVertexFormat,
     GeomVertexWriter,
     InternalName,
-    LineSegs,
+    LVecBase2f,
     NodePath,
     OmniBoundingVolume,
     Point3,
@@ -38,11 +38,15 @@ from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly
 from robotics_olp.domain.scene_model import EdgeData, MeshData
 from robotics_olp.geometry.brep import shape_to_edges, shape_to_mesh
-from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
-from robotics_olp.infrastructure.panda3d.shaders import MESH_FRAG, MESH_VERT
+from robotics_olp.infrastructure.panda3d.assembly_renderer import (
+    PandaAssemblyRenderer,
+    build_edge_geom,
+)
+from robotics_olp.infrastructure.panda3d.shaders import EDGE_FRAG, EDGE_VERT, MESH_FRAG, MESH_VERT
+from robotics_olp.core_types import Point3 as Pt3
 
 MeshDataLike = MeshData | dict[str, Any]
-EdgeDataLike = EdgeData | list[list[tuple[float, float, float]]]
+EdgeDataLike = EdgeData | list[list[Pt3]]
 
 
 class PandaViewer(ShowBase):
@@ -78,6 +82,9 @@ class PandaViewer(ShowBase):
         self.camLens.setFov(c.fov)
         self.camLens.setNearFar(c.near, c.far)
         self.render.setAntialias(AntialiasAttrib.MAuto)
+        vp_h = float(self.win.getYSize()) if self.win else 600.0
+        vp_w = float(self.win.getXSize()) if self.win else 800.0
+        self.render.setShaderInput("u_viewport_size", LVecBase2f(vp_w, vp_h))
         self.add_gradient_background()
 
         self.disableMouse()
@@ -87,6 +94,7 @@ class PandaViewer(ShowBase):
         if assembly is not None:
             container = self.render.attachNewNode("assembly")
             renderer = PandaAssemblyRenderer(config=self._config)
+            renderer.set_viewport_size(vp_w, vp_h)
             renderer.render_assembly(assembly, container)
         else:
             self.render_mesh(_mesh, self.render)
@@ -199,22 +207,39 @@ class PandaViewer(ShowBase):
         nodepath.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
         return nodepath
 
+    def _apply_edge_shader(
+        self, np_: NodePath, thickness_px: float, color: tuple[float, ...],
+    ) -> None:
+        """Apply the GPU edge shader with all required uniforms set directly."""
+        vp_h = float(self.win.getYSize()) if self.win else 600.0
+        vp_w = float(self.win.getXSize()) if self.win else 800.0
+        np_.setShader(Shader.make(Shader.SL_GLSL, EDGE_VERT, EDGE_FRAG), 2)
+        np_.setShaderInput("u_thickness_px", thickness_px)
+        np_.setShaderInput("u_color", Vec4(*color))
+        np_.setShaderInput("u_viewport_size", LVecBase2f(vp_w, vp_h))
+        np_.setLightOff(2)
+        np_.setTwoSided(True)
+
     def add_grid(self) -> None:
         G = self._config.grid
-        lines = LineSegs()
-        lines.setThickness(G.line_thickness)
         half = G.size // 2
-        minor, major = Vec4(*G.minor_color), Vec4(*G.major_color)
+
+        minor_lines: list[list[Pt3]] = []
+        major_lines: list[list[Pt3]] = []
         for x in range(-half, half + G.step, G.step):
-            lines.setColor(major if x % G.major_step == 0 else minor)
-            lines.moveTo(x, -half, 0)
-            lines.drawTo(x, half, 0)
+            line = [(x, -half, 0), (x, half, 0)]
+            (major_lines if x % G.major_step == 0 else minor_lines).append(line)
         for y in range(-half, half + G.step, G.step):
-            lines.setColor(major if y % G.major_step == 0 else minor)
-            lines.moveTo(-half, y, 0)
-            lines.drawTo(half, y, 0)
-        grid = self.render.attachNewNode(lines.create())
-        grid.setLightOff()
+            line = [(-half, y, 0), (half, y, 0)]
+            (major_lines if y % G.major_step == 0 else minor_lines).append(line)
+
+        grid = self.render.attachNewNode("grid")
+        for lines, color in [(minor_lines, G.minor_color), (major_lines, G.major_color)]:
+            node = build_edge_geom(lines)
+            if node is None:
+                continue
+            np_ = grid.attachNewNode(node)
+            self._apply_edge_shader(np_, G.line_thickness, color)
         grid.setDepthWrite(False)
         grid.setBin("fixed", 0)
 
@@ -269,40 +294,35 @@ class PandaViewer(ShowBase):
 
     def add_origin_axes(self) -> None:
         A = self._config.origin_axes
-        lines = LineSegs()
-        lines.setThickness(A.thickness)
-        lines.setColor(Vec4(*A.x_color))
-        lines.moveTo(0, 0, 0)
-        lines.drawTo(A.length, 0, 0)
-        lines.setColor(Vec4(*A.y_color))
-        lines.moveTo(0, 0, 0)
-        lines.drawTo(0, A.length, 0)
-        lines.setColor(Vec4(*A.z_color))
-        lines.moveTo(0, 0, 0)
-        lines.drawTo(0, 0, A.length)
-        axes_np = self.render.attachNewNode(lines.create())
-        axes_np.setLightOff()
+
+        axes_np = self.render.attachNewNode("origin_axes")
+        for line, color in [
+            ([(0, 0, 0), (A.length, 0, 0)], A.x_color),
+            ([(0, 0, 0), (0, A.length, 0)], A.y_color),
+            ([(0, 0, 0), (0, 0, A.length)], A.z_color),
+        ]:
+            node = build_edge_geom([line])
+            if node is None:
+                continue
+            np_ = axes_np.attachNewNode(node)
+            self._apply_edge_shader(np_, A.thickness, color)
         axes_np.setDepthWrite(False)
         axes_np.setBin("fixed", 30)
 
     def render_edges(
         self,
-        edge_data: list[list[tuple[float, float, float]]],
+        edge_data: list[list[Pt3]],
         parent: NodePath | None = None,
     ) -> NodePath | None:
         parent = parent if parent is not None else self.render
         E = self._config.edges
-        lines = LineSegs()
-        lines.setThickness(E.thickness)
-        lines.setColor(Vec4(*E.color))
-        for poly in edge_data:
-            if len(poly) < 2:
-                continue
-            lines.moveTo(poly[0][0], poly[0][1], poly[0][2])
-            for p in poly[1:]:
-                lines.drawTo(p[0], p[1], p[2])
-        edge_np = parent.attachNewNode(lines.create())
-        edge_np.setLightOff()
+
+        node = build_edge_geom(edge_data)
+        if node is None:
+            return None
+
+        edge_np = parent.attachNewNode(node)
+        self._apply_edge_shader(edge_np, E.thickness, E.color)
         edge_np.setDepthWrite(False)
         edge_np.setDepthOffset(E.depth_offset)
         edge_np.setBin(E.bin_name, E.bin_sort)

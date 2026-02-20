@@ -73,6 +73,75 @@ void main() {
 """
 
 # ---------------------------------------------------------------------------
+# Edge shaders — GPU screen-space line expansion
+# ---------------------------------------------------------------------------
+
+EDGE_VERT = """#version 410
+
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform float u_thickness_px;
+uniform vec2 u_viewport_size;
+
+in vec4 p3d_Vertex;
+in vec3 prev_pos;
+in vec3 next_pos;
+in float side;
+
+void main() {
+    vec4 clip_cur  = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    vec4 clip_prev = p3d_ModelViewProjectionMatrix * vec4(prev_pos, 1.0);
+    vec4 clip_next = p3d_ModelViewProjectionMatrix * vec4(next_pos, 1.0);
+
+    // Project to screen space for direction computation
+    vec2 sc = clip_cur.xy  / clip_cur.w  * u_viewport_size;
+    vec2 sp = clip_prev.xy / clip_prev.w * u_viewport_size;
+    vec2 sn = clip_next.xy / clip_next.w * u_viewport_size;
+
+    vec2 dp = sc - sp;
+    vec2 dn = sn - sc;
+    float lp = length(dp);
+    float ln = length(dn);
+
+    // Tangent: averaged direction at internal vertices, single direction at endpoints
+    vec2 tangent;
+    if (lp > 0.001 && ln > 0.001) {
+        tangent = normalize(dp / lp + dn / ln);
+    } else if (ln > 0.001) {
+        tangent = dn / ln;
+    } else if (lp > 0.001) {
+        tangent = dp / lp;
+    } else {
+        tangent = vec2(1.0, 0.0);
+    }
+
+    vec2 normal = vec2(-tangent.y, tangent.x);
+
+    // Miter correction: scale up at bends to keep constant width, clamped for sharp angles
+    float miter_scale = 1.0;
+    if (lp > 0.001 && ln > 0.001) {
+        vec2 seg_n = vec2(-(dn / ln).y, (dn / ln).x);
+        float d = dot(normal, seg_n);
+        miter_scale = clamp(1.0 / max(abs(d), 0.25), 1.0, 4.0);
+    }
+
+    vec2 offset = normal * (side * u_thickness_px * miter_scale) / u_viewport_size;
+
+    gl_Position = clip_cur + vec4(offset * clip_cur.w, 0.0, 0.0);
+}
+"""
+
+EDGE_FRAG = """#version 410
+
+uniform vec4 u_color;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    p3d_FragColor = u_color;
+}
+"""
+
+# ---------------------------------------------------------------------------
 # Pick shaders — flat-color output, no lighting, no AA
 # ---------------------------------------------------------------------------
 

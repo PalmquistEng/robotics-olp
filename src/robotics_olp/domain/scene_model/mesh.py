@@ -5,10 +5,13 @@ from __future__ import annotations
 from pydantic import ConfigDict, Field
 
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.core_types import Point3
 
-Point3D = tuple[float, float, float]
+Point3D = Point3
+"""Backward-compatible alias."""
+
 Triangle = tuple[int, int, int]
-Polyline = list[Point3D]
+Polyline = list[Point3]
 
 
 class MeshData(StrictBaseModel):

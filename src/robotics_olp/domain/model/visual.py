@@ -5,14 +5,15 @@ from __future__ import annotations
 from pydantic import Field
 
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.core_types import ColorRGBA
 
-# RGBA 0–1
-Color = tuple[float, float, float, float]
+Color = ColorRGBA
+"""Backward-compatible alias."""
 
 
 class VisualProperties(StrictBaseModel):
     """Default or override visual properties."""
 
-    color: Color = Field(default=(0.35, 0.55, 0.88, 1.0), description="RGBA 0–1")
+    color: ColorRGBA = Field(default=(0.35, 0.55, 0.88, 1.0), description="RGBA 0–1")
     transparency: float = Field(default=0.0, ge=0.0, le=1.0)
     visible: bool = Field(default=True)

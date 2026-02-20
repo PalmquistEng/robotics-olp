@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from robotics_olp.domain.scene_model.mesh import EdgeData, MeshData
+from robotics_olp.core_types import Point3, Vector3
 
 
 def _as_4x4(tr: np.ndarray) -> list[list[float]]:
@@ -80,8 +81,8 @@ def merge_meshes(mesh_list: list[MeshData]) -> MeshData:
     """Merge many MeshData in one pass."""
     if not mesh_list:
         return MeshData(vertices=[], normals=[], triangles=[])
-    vertices: list[tuple[float, float, float]] = []
-    normals: list[tuple[float, float, float]] = []
+    vertices: list[Point3] = []
+    normals: list[Vector3] = []
     triangles: list[tuple[int, int, int]] = []
     offset = 0
     for m in mesh_list:
@@ -95,7 +96,7 @@ def merge_meshes(mesh_list: list[MeshData]) -> MeshData:
 
 def merge_edges_list(edge_list: list[EdgeData]) -> EdgeData:
     """Merge many EdgeData into one."""
-    polylines: list[list[tuple[float, float, float]]] = []
+    polylines: list[list[Point3]] = []
     for e in edge_list:
         polylines.extend(e.polylines)
     return EdgeData(polylines=polylines)

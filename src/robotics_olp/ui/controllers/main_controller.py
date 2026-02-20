@@ -63,6 +63,8 @@ class MainController(QObject):
             zip(actions, SelectionMode, strict=False),
         )
 
+        self._selecting_from_viewport = False
+
         window.action_open.triggered.connect(self._on_open)
         window.action_exit.triggered.connect(self._on_exit)
         window.select_mode_group.triggered.connect(self._on_select_mode_changed)
@@ -151,10 +153,31 @@ class MainController(QObject):
         if item is None or self._tree_model is None:
             return
         index = self._tree_model.indexFromItem(item)
-        self._window.assembly_tree.setCurrentIndex(index)
-        self._window.assembly_tree.scrollTo(
-            index, QAbstractItemView.ScrollHint.EnsureVisible,
+        self._selecting_from_viewport = True
+        try:
+            self._window.assembly_tree.setCurrentIndex(index)
+            self._window.assembly_tree.scrollTo(
+                index, QAbstractItemView.ScrollHint.EnsureVisible,
+            )
+        finally:
+            self._selecting_from_viewport = False
+
+    def _on_tree_selection_changed(self, current, _previous) -> None:  # noqa: ANN001
+        """When the user clicks an instance in the tree, highlight it in the viewport."""
+        if self._selecting_from_viewport or self._tree_model is None:
+            return
+        item = self._tree_model.itemFromIndex(current)
+        if item is None:
+            return
+        domain_obj = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(domain_obj, ComponentInstance):
+            self._viewer.set_selection_highlight(None)
+            return
+        result = PickResult(
+            mode=PickMode.INSTANCE,
+            instance_id=domain_obj.id,
         )
+        self._viewer.set_selection_highlight(result)
 
     def _show_pick_result(self, result: PickResult | None) -> None:
         table = self._window.properties_table
@@ -230,6 +253,9 @@ class MainController(QObject):
         self._tree_model = model
         self._window.assembly_tree.setModel(model)
         self._window.assembly_tree.expandAll()
+        self._window.assembly_tree.selectionModel().currentChanged.connect(
+            self._on_tree_selection_changed,
+        )
 
     def _populate_node(
         self,

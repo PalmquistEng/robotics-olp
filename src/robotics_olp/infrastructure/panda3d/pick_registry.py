@@ -9,6 +9,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
+from robotics_olp.core_types import ColorRGBA
+
 
 class PickMode(Enum):
     INSTANCE = auto()
@@ -99,7 +101,7 @@ class PickRegistry:
     # -- Color encoding (24-bit RGB) ---------------------------------------
 
     @staticmethod
-    def id_to_color(idx: int) -> tuple[float, float, float, float]:
+    def id_to_color(idx: int) -> ColorRGBA:
         """Encode a pick ID into an RGBA float tuple for use as a shader input."""
         r = (idx & 0xFF) / 255.0
         g = ((idx >> 8) & 0xFF) / 255.0

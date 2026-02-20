@@ -15,8 +15,7 @@ from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.scene_model import EdgeData, MeshData
 from robotics_olp.geometry.brep.tessellate import _compute_normals_from_triangles, tessellate
-
-Point3 = tuple[float, float, float]
+from robotics_olp.core_types import Point3
 
 
 def shape_to_mesh(shape: TopoDS_Shape) -> MeshData:
@@ -89,12 +88,29 @@ def shape_to_edges(shape: TopoDS_Shape, config: AdapterConfig | None = None) -> 
     return EdgeData(polylines=polylines)
 
 
-def extract_brep(shape: TopoDS_Shape) -> BRepModel:
-    """
-    Extract B-Rep topology from OCC shape. No tessellation; no OCC types in result.
+def _discretize_edge(occ_edge: "TopoDS_Shape", n_samples: int) -> list[Point3]:
+    """Sample *n_samples* points along an OCC edge curve (fallback)."""
+    trsf = occ_edge.Location().Transformation()
+    adaptor = BRepAdaptor_Curve(topods.Edge(occ_edge))
+    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
+    step = (last - first) / max(1, n_samples - 1)
+    pts: list[Point3] = []
+    for i in range(n_samples):
+        p = adaptor.Value(first + i * step)
+        q = p.Transformed(trsf)
+        pts.append((q.X(), q.Y(), q.Z()))
+    return pts
 
-    Explores faces, edges, vertices in OCC order; assigns occ_index to each entity.
-    Face/Edge/Vertex id come from default_factory (UUID). Order aligns with tessellate().
+
+def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
+    """
+    Extract B-Rep topology **and** edge polylines from an OCC shape.
+
+    Edge polylines are sampled from the parametric curves.  They are used
+    for topological edge picking / highlighting.  Visual edge rendering
+    uses mesh boundary edges instead (see ``boundary_polylines`` in the
+    assembly renderer) so that edges are guaranteed to align with the
+    tessellated faces.
     """
     faces_brep: list[Face] = []
     edges_brep: list[Edge] = []
@@ -110,7 +126,8 @@ def extract_brep(shape: TopoDS_Shape) -> BRepModel:
     edge_exp = TopExp_Explorer(shape, TopAbs_EDGE)
     edge_idx = 0
     while edge_exp.More():
-        edges_brep.append(Edge(occ_index=edge_idx))
+        polyline = _discretize_edge(edge_exp.Current(), samples_per_edge)
+        edges_brep.append(Edge(occ_index=edge_idx, polyline=polyline))
         edge_idx += 1
         edge_exp.Next()
 

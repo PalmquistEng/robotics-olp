@@ -10,6 +10,7 @@ from __future__ import annotations
 from pydantic import Field, PrivateAttr
 
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.core_types import Point3, Vector3
 import numpy as np
 
 
@@ -27,13 +28,13 @@ class MeshRepresentation(StrictBaseModel):
     - face_triangle_ranges: one (start, end) per face; face f has triangles [start, end)
     """
 
-    vertices: list[tuple[float, float, float]] = Field(
+    vertices: list[Point3] = Field(
         default_factory=list, description="Vertex positions (x, y, z)"
     )
     triangles: list[tuple[int, int, int]] = Field(
         default_factory=list, description="Triangle vertex indices (i, j, k)"
     )
-    normals: list[tuple[float, float, float]] = Field(
+    normals: list[Vector3] = Field(
         default_factory=list, description="Per-vertex normals"
     )
     face_triangle_ranges: list[FaceTriangleRange] = Field(

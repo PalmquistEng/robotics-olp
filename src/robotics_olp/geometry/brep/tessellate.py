@@ -16,8 +16,7 @@ from OCC.Core.TopLoc import TopLoc_Location
 
 from robotics_olp.domain.model.brep_model import BRepModel
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
-
-Point3 = tuple[float, float, float]
+from robotics_olp.core_types import Point3
 
 
 def _compute_normals_from_triangles(

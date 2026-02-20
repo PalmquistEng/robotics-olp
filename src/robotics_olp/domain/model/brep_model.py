@@ -10,15 +10,20 @@ from __future__ import annotations
 from pydantic import Field
 
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.core_types import Point3
 
 
 class Vertex(StrictBaseModel):
     occ_index: int = Field(..., description="OCC exploration index")
-    position: tuple[float, float, float] = Field(..., description="3D coordinates of the B-Rep vertex")
+    position: Point3 = Field(..., description="3D coordinates of the B-Rep vertex")
 
 
 class Edge(StrictBaseModel):
     occ_index: int = Field(..., description="OCC exploration index")
+    polyline: list[Point3] = Field(
+        default_factory=list,
+        description="Discretized edge curve as ordered 3D points",
+    )
 
 
 class Face(StrictBaseModel):

@@ -1,6 +1,10 @@
 """
 Render Assembly with true instancing: one geometry cache per PartDefinition,
-one NodePath per ComponentInstance with transform. Never build geometry per instance.
+one NodePath per ComponentInstance with transform.
+
+Edges are stored as GPU edge-quad geometry (position + other endpoint + side
+flag).  The edge vertex shader expands each quad to constant-pixel-width in
+screen space — no CPU rebuild on zoom or orbit.
 
 Color pipeline (all via vertex data — setColor() does NOT affect p3d_Color
 in custom GLSL shaders):
@@ -32,6 +36,7 @@ from panda3d.core import (
     GeomVertexFormat,
     InternalName,
     LMatrix3f,
+    LVecBase2f,
     LineSegs,
     NodePath,
     Quat,
@@ -46,8 +51,7 @@ from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.visual import Color
-from robotics_olp.domain.scene_model import MeshData
-from robotics_olp.geometry import mesh_to_boundary_edges
+from robotics_olp.core_types import ColorRGBA, Point2, Point3
 from robotics_olp.geometry.build_assembly import _rigid_safe_4x4
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
     BOTH_CAMERA_MASK,
@@ -55,7 +59,7 @@ from robotics_olp.infrastructure.panda3d.pick_buffer import (
     PICK_CAMERA_MASK,
 )
 from robotics_olp.infrastructure.panda3d.pick_registry import PickRegistry
-from robotics_olp.infrastructure.panda3d.shaders import MESH_FRAG, MESH_VERT
+from robotics_olp.infrastructure.panda3d.shaders import EDGE_FRAG, EDGE_VERT, MESH_FRAG, MESH_VERT
 
 
 def _apply_instance_transform(instance_np: NodePath, tr: np.ndarray) -> None:
@@ -207,28 +211,187 @@ def build_geom_node_from_mesh(
     return node
 
 
-def build_geom_node_from_edges(
-    polylines: list[list[tuple[float, float, float]]],
-    thickness: float = 1.4,
-    color: tuple[float, float, float, float] = (0.18, 0.20, 0.24, 1.0),
-) -> GeomNode:
-    """Build a GeomNode for edge polylines (e.g. boundary edges). Returns the node from LineSegs."""
-    lines = LineSegs()
-    lines.setThickness(thickness)
-    lines.setColor(Vec4(*color))
-    for poly in polylines:
-        if len(poly) < 2:
+def _round_pos(v: Point3, precision: int = 6) -> Point3:
+    return (round(v[0], precision), round(v[1], precision), round(v[2], precision))
+
+
+def boundary_polylines(
+    mesh: MeshRepresentation,
+    brep_vertex_positions: list[Point3],
+) -> list[list[Point3]]:
+    """Extract boundary edges from mesh triangles, chained into B-Rep-edge polylines.
+
+    Vertices are merged by geometric position so that edges shared between
+    faces are correctly identified.  Chains are split at B-Rep vertex
+    positions so that each resulting polyline corresponds to one topological
+    B-Rep edge.
+    """
+    from collections import defaultdict
+
+    # -- 1. Find per-face boundary edges (count == 1 within index space) ------
+    edge_count: dict[tuple[int, int], int] = {}
+    for a, b, c in mesh.triangles:
+        for i, j in ((a, b), (b, c), (c, a)):
+            key = (min(i, j), max(i, j))
+            edge_count[key] = edge_count.get(key, 0) + 1
+
+    boundary_idx = [(a, b) for (a, b), cnt in edge_count.items() if cnt == 1]
+    if not boundary_idx:
+        return []
+
+    # -- 2. Merge vertices by rounded position --------------------------------
+    pk_of: dict[int, Point3] = {}
+    coord_of: dict[Point3, Point3] = {}
+    for a, b in boundary_idx:
+        for idx in (a, b):
+            if idx not in pk_of:
+                raw = mesh.vertices[idx]
+                pk = _round_pos(raw)
+                pk_of[idx] = pk
+                coord_of.setdefault(pk, raw)
+
+    # -- 3. Build adjacency on position keys, dedup geometric edges -----------
+    adj: dict[tuple, set[tuple]] = defaultdict(set)
+    seen_geo: set[tuple[tuple, tuple]] = set()
+    for a, b in boundary_idx:
+        pa, pb = pk_of[a], pk_of[b]
+        geo = (min(pa, pb), max(pa, pb))
+        if geo in seen_geo:
             continue
-        lines.moveTo(poly[0][0], poly[0][1], poly[0][2])
-        for p in poly[1:]:
-            lines.drawTo(p[0], p[1], p[2])
-    np_result = lines.create()
-    return np_result.node() if hasattr(np_result, "node") else np_result
+        seen_geo.add(geo)
+        adj[pa].add(pb)
+        adj[pb].add(pa)
+
+    if not adj:
+        return []
+
+    # -- 4. Identify B-Rep vertex keys as mandatory split points --------------
+    brep_keys: set[Point3] = {_round_pos(p) for p in brep_vertex_positions}
+
+    def _is_split(pk: Point3) -> bool:
+        return pk in brep_keys or len(adj.get(pk, ())) != 2
+
+    # -- 5. Chain-walk, splitting at B-Rep vertices ---------------------------
+    used: set[tuple[tuple, tuple]] = set()
+    chains: list[list[Point3]] = []
+
+    def _walk(start: tuple, second: tuple) -> list[tuple]:
+        chain = [start]
+        prev, cur = start, second
+        while True:
+            ek = (min(prev, cur), max(prev, cur))
+            if ek in used:
+                break
+            used.add(ek)
+            chain.append(cur)
+            if _is_split(cur):
+                break
+            nbs = adj[cur] - {prev}
+            if not nbs:
+                break
+            prev, cur = cur, next(iter(nbs))
+        return chain
+
+    for pk in list(adj):
+        if not _is_split(pk):
+            continue
+        for nb in adj[pk]:
+            ek = (min(pk, nb), max(pk, nb))
+            if ek not in used:
+                chains.append(_walk(pk, nb))
+
+    for geo in seen_geo:
+        if geo not in used:
+            a, b = geo
+            chains.append(_walk(a, b))
+
+    return [
+        [coord_of[pk] for pk in chain]
+        for chain in chains
+        if len(chain) >= 2
+    ]
+
+
+_EDGE_FORMAT: GeomVertexFormat | None = None
+
+
+def _get_edge_format() -> GeomVertexFormat:
+    """Cached vertex format for GPU edge quads: position(3f) + prev(3f) + next(3f) + side(1f)."""
+    global _EDGE_FORMAT  # noqa: PLW0603
+    if _EDGE_FORMAT is None:
+        arr = GeomVertexArrayFormat()
+        arr.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
+        arr.addColumn(InternalName.make("prev_pos"), 3, Geom.NTFloat32, Geom.COther)
+        arr.addColumn(InternalName.make("next_pos"), 3, Geom.NTFloat32, Geom.COther)
+        arr.addColumn(InternalName.make("side"), 1, Geom.NTFloat32, Geom.COther)
+        fmt = GeomVertexFormat()
+        fmt.addArray(arr)
+        _EDGE_FORMAT = GeomVertexFormat.registerFormat(fmt)
+    return _EDGE_FORMAT
+
+
+def build_edge_geom(
+    polylines: list[list[Point3]],
+) -> GeomNode | None:
+    """Build edge quad geometry for GPU screen-space expansion with miter joins.
+
+    Each polyline point produces 2 vertices (side = -1 / +1) carrying the
+    point's position, its previous neighbour, and its next neighbour.  The
+    vertex shader computes a smooth miter direction from the two adjacent
+    segments in screen space, giving consistent thickness without CPU
+    rebuilds and without zigzag artefacts at segment junctions.
+
+    Returns ``None`` when *polylines* contains no renderable points.
+    """
+    n_pts = sum(len(p) for p in polylines if len(p) >= 2)
+    if n_pts == 0:
+        return None
+
+    # 10 floats per vertex: position(3) + prev(3) + next(3) + side(1)
+    packed = np.empty((n_pts * 2, 10), dtype=np.float32)
+    tri_indices: list[tuple[int, int, int]] = []
+    vi = 0
+
+    for poly in polylines:
+        n = len(poly)
+        if n < 2:
+            continue
+        base = vi
+        for i in range(n):
+            cur = poly[i]
+            prev = poly[i - 1] if i > 0 else cur
+            nxt = poly[i + 1] if i < n - 1 else cur
+            packed[vi]     = (*cur, *prev, *nxt, -1.0)
+            packed[vi + 1] = (*cur, *prev, *nxt,  1.0)
+            vi += 2
+        for i in range(n - 1):
+            v = base + i * 2
+            tri_indices.append((v, v + 1, v + 2))
+            tri_indices.append((v + 1, v + 3, v + 2))
+
+    if vi == 0:
+        return None
+
+    packed = packed[:vi]
+    fmt = _get_edge_format()
+    vdata = GeomVertexData("edge_quads", fmt, Geom.UHStatic)
+    vdata.uncleanSetNumRows(vi)
+    memoryview(vdata.modifyArray(0)).cast("B")[:] = packed.tobytes()
+
+    prim = GeomTriangles(Geom.UHStatic)
+    for a, b, c in tri_indices:
+        prim.addVertices(a, b, c)
+
+    geom = Geom(vdata)
+    geom.addPrimitive(prim)
+    node = GeomNode("edge_quads")
+    node.addGeom(geom)
+    return node
 
 
 def build_edge_pick_geom(
-    polylines: list[list[tuple[float, float, float]]],
-    edge_colors: list[tuple[float, float, float, float]],
+    polylines: list[list[Point3]],
+    edge_colors: list[ColorRGBA],
     thickness: float = 3.0,
 ) -> GeomNode:
     """Build edge geometry for the pick buffer with one unique color per edge."""
@@ -262,8 +425,8 @@ def _get_vertex_pick_format() -> GeomVertexFormat:
 
 
 def _build_vertex_point_geom(
-    positions: list[tuple[float, float, float]],
-    colors: list[tuple[float, float, float, float]],
+    positions: list[Point3],
+    colors: list[ColorRGBA],
 ) -> GeomNode:
     """Build a GeomNode with one point per BRep vertex, each with a unique pick color."""
     n = len(positions)
@@ -305,26 +468,28 @@ class PandaAssemblyRenderer(StrictBaseModel):
     """
 
     config: ViewerConfig = Field(default_factory=ViewerConfig, description="Viewer appearance and mesh/edge settings")
-    _part_geom_cache: dict[UUID, tuple[GeomNode, GeomNode | None]] = PrivateAttr(default_factory=dict)
+    _part_geom_cache: dict[
+        UUID,
+        tuple[GeomNode, GeomNode | None, list[list[Point3]]],
+    ] = PrivateAttr(default_factory=dict)
     _instance_nodes: dict[UUID, NodePath] = PrivateAttr(default_factory=dict)
     _pick_registry: PickRegistry | None = PrivateAttr(default=None)
+    _viewport_size: Point2 = PrivateAttr(default=(800.0, 600.0))
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
     ) -> tuple[GeomNode, GeomNode | None]:
         """
-        Return (color_geom, edges_geom) for this part.
+        Return (color_geom, edge_geom) for this part.
 
-        color_geom has all colors baked into vertex data:
-          - If part.face_colors: per-face vertex colors, with part.visual.color
-            as fallback for faces without explicit color.
-          - If no face_colors: uniform part.visual.color on all vertices.
-
-        Builds once, caches by part.id. Returns copies for each instance.
+        color_geom has all colors baked into vertex data.
+        edge_geom is the GPU edge-quad geometry (expanded to screen-space
+        width by the edge vertex shader).  Cached per part — no camera
+        dependency.
         """
         part_id = part.id
         if part_id in self._part_geom_cache:
-            color_node, edges_node = self._part_geom_cache[part_id]
+            color_node, edges_node, _ = self._part_geom_cache[part_id]
             return (
                 color_node.makeCopy(),
                 edges_node.makeCopy() if edges_node else None,
@@ -339,20 +504,11 @@ class PandaAssemblyRenderer(StrictBaseModel):
             default_color=part.visual.color,
         )
 
-        part_mesh_data = MeshData(
-            vertices=list(part.mesh.vertices),
-            normals=list(part.mesh.normals),
-            triangles=list(part.mesh.triangles),
-        )
-        edge_data = mesh_to_boundary_edges(part_mesh_data)
-        E = self.config.edges
-        edges_node = build_geom_node_from_edges(
-            edge_data.polylines,
-            thickness=E.thickness,
-            color=E.color,
-        )
+        brep_verts = [v.position for v in part.brep.vertices]
+        polys = boundary_polylines(part.mesh, brep_verts)
+        edges_node = build_edge_geom(polys)
 
-        self._part_geom_cache[part_id] = (color_node, edges_node)
+        self._part_geom_cache[part_id] = (color_node, edges_node, polys)
         return (
             color_node.makeCopy(),
             edges_node.makeCopy() if edges_node else None,
@@ -371,7 +527,8 @@ class PandaAssemblyRenderer(StrictBaseModel):
           - Else: use cached part geometry (face colors or uniform default).
         """
         instance_np = parent_np.attachNewNode(f"instance_{index}")
-        _apply_instance_transform(instance_np, np.asarray(instance.transform, dtype=np.float64))
+        inst_tr = np.asarray(instance.transform, dtype=np.float64)
+        _apply_instance_transform(instance_np, inst_tr)
         self._instance_nodes[instance.id] = instance_np
 
         has_override = instance.color_override is not None
@@ -423,36 +580,41 @@ class PandaAssemblyRenderer(StrictBaseModel):
         if not instance.visible:
             mesh_np.hide()
 
+        # -- Edge quads (GPU-expanded, cached per part) --------------------
         if edges_geom is not None:
+            E = self.config.edges
             edge_np = instance_np.attachNewNode(edges_geom)
-            edge_np.setLightOff()
+            edge_np.setShader(Shader.make(Shader.SL_GLSL, EDGE_VERT, EDGE_FRAG), 2)
+            edge_np.setShaderInput("u_thickness_px", E.thickness)
+            edge_np.setShaderInput("u_color", Vec4(*E.color))
+            edge_np.setShaderInput("u_viewport_size", LVecBase2f(*self._viewport_size))
+            edge_np.setLightOff(2)
+            edge_np.setTwoSided(True)
             edge_np.setDepthWrite(False)
-            edge_np.setDepthOffset(self.config.edges.depth_offset)
-            edge_np.setBin(self.config.edges.bin_name, self.config.edges.bin_sort)
+            edge_np.setDepthOffset(E.depth_offset)
+            edge_np.setBin(E.bin_name, E.bin_sort)
             edge_np.show(MAIN_CAMERA_MASK)
             edge_np.hide(PICK_CAMERA_MASK)
             if not instance.visible:
                 edge_np.hide()
 
         if reg is not None:
-            self._build_edge_pick_geom(instance, instance_np)
+            self._build_edge_pick_geom(
+                instance, instance_np,
+                self.get_boundary_polylines(instance.part),
+            )
             self._build_vertex_pick_geom(instance, instance_np)
 
     def _build_edge_pick_geom(
-        self, instance: ComponentInstance, instance_np: NodePath,
+        self,
+        instance: ComponentInstance,
+        instance_np: NodePath,
+        polylines: list[list[Point3]],
     ) -> None:
         """Create pick-only edge geometry with one unique color per edge."""
         reg = self._pick_registry
         if reg is None:
             return
-
-        part_mesh_data = MeshData(
-            vertices=list(instance.part.mesh.vertices),
-            normals=list(instance.part.mesh.normals),
-            triangles=list(instance.part.mesh.triangles),
-        )
-        edge_data = mesh_to_boundary_edges(part_mesh_data)
-        polylines = edge_data.polylines
         if not polylines:
             return
 
@@ -513,6 +675,20 @@ class PandaAssemblyRenderer(StrictBaseModel):
     def set_pick_registry(self, registry: PickRegistry | None) -> None:
         """Attach a pick registry for GPU ID-buffer picking."""
         self._pick_registry = registry
+
+    def get_boundary_polylines(
+        self, part: PartDefinition,
+    ) -> list[list[Point3]]:
+        """Return cached boundary polylines for a part, computing if needed."""
+        part_id = part.id
+        if part_id in self._part_geom_cache:
+            return self._part_geom_cache[part_id][2]
+        self._get_or_build_part_geometry(part)
+        return self._part_geom_cache[part_id][2]
+
+    def set_viewport_size(self, width: float, height: float) -> None:
+        """Store viewport dimensions for the edge shader ``u_viewport_size`` uniform."""
+        self._viewport_size = (width, height)
 
     def render_assembly(self, assembly: Assembly, parent_np: NodePath, depth: int = 0) -> None:
         """Recursively render assembly tree: instances get transform + shared geom; sub-assemblies get a container node."""

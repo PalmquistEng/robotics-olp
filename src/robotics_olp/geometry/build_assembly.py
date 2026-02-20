@@ -22,6 +22,7 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.geometry.build_part import build_part_with_xcaf_colors
 from robotics_olp.geometry.color import get_instance_color
+from robotics_olp.core_types import ColorRGBA
 
 if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
@@ -225,7 +226,7 @@ def _process_simple_shape_label(
     cache: dict[str, PartDefinition],
     config: CadConfig,
     world_transform: np.ndarray,
-    instance_color_override: tuple[float, float, float, float] | None,
+    instance_color_override: ColorRGBA | None,
     instance_name: str | None = None,
 ) -> ComponentInstance | None:
     """Build a ComponentInstance for a simple (non-assembly) shape label."""
