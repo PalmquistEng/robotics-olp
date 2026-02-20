@@ -97,6 +97,28 @@ class ViewerOriginAxesConfig(BaseModel):
     z_color: ColorRGBA = (0.15, 0.30, 0.85, 1.0)
 
 
+class ViewerGizmoConfig(BaseModel):
+    """View-orientation gizmo rendered in a separate display region.
+
+    Displays a small XYZ triad in a corner of the viewport that rotates
+    with the camera but is independent of zoom, pan, and model transforms.
+    """
+
+    enabled: bool = True
+    size_px: int = 240  # Fixed pixel size of the gizmo square region
+    position: str = "bottom-left"  # Corner placement (bottom-left, bottom-right, top-left, top-right)
+    axis_length: float = 1.0  # Length of each axis arrow in gizmo space
+    shaft_radius: float = 0.04  # Cylinder radius relative to axis length
+    cone_radius: float = 0.10  # Arrowhead cone radius
+    cone_length: float = 0.22  # Arrowhead cone length
+    label_scale: float = 0.25  # Text label size
+    x_color: ColorRGBA = (0.85, 0.15, 0.15, 1.0)
+    y_color: ColorRGBA = (0.15, 0.70, 0.15, 1.0)
+    z_color: ColorRGBA = (0.15, 0.30, 0.85, 1.0)
+    camera_distance: float = 6.5  # Distance of gizmo camera from origin
+    fov: float = 40.0  # Field of view — wide enough to keep labels visible at all angles
+
+
 class ViewerEdgesConfig(BaseModel):
     """B-Rep edge rendering — GPU-expanded screen-space quads.
 
@@ -154,6 +176,7 @@ class ViewerConfig(BaseModel):
     ssao: ViewerSSAOConfig = Field(default_factory=ViewerSSAOConfig)
     grid: ViewerGridConfig = Field(default_factory=ViewerGridConfig)
     origin_axes: ViewerOriginAxesConfig = Field(default_factory=ViewerOriginAxesConfig)
+    gizmo: ViewerGizmoConfig = Field(default_factory=ViewerGizmoConfig)
     edges: ViewerEdgesConfig = Field(default_factory=ViewerEdgesConfig)
     highlight: ViewerHighlightConfig = Field(default_factory=ViewerHighlightConfig)
     mesh: ViewerMeshConfig = Field(default_factory=ViewerMeshConfig)

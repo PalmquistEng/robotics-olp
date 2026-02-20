@@ -7,36 +7,22 @@ back to RAM.
 
 from __future__ import annotations
 
-import array
 import math
 from math import cos, sin
 from uuid import UUID
 
-from direct.filter.CommonFilters import CommonFilters
 from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (
-    AmbientLight,
     AntialiasAttrib,
-    DirectionalLight,
     FrameBufferProperties,
-    Geom,
-    GeomEnums,
-    GeomNode,
-    GeomTriangles,
-    GeomVertexData,
-    GeomVertexFormat,
     GraphicsOutput,
     GraphicsPipe,
     LVecBase2f,
     NodePath,
-    OmniBoundingVolume,
     OrthographicLens,
     PerspectiveLens,
-    Point3,
     Shader,
     Texture,
-    TransparencyAttrib,
-    Vec3,
     Vec4,
     WindowProperties,
 )
@@ -44,21 +30,25 @@ from PySide6.QtGui import QImage
 
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
-from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.infrastructure.panda3d.assembly_renderer import (
-    PandaAssemblyRenderer,
-    build_edge_geom,
-)
-from robotics_olp.infrastructure.panda3d.shaders import EDGE_FRAG, EDGE_VERT
+from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
+from robotics_olp.infrastructure.panda3d.highlight_manager import HighlightManager
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
     MAIN_CAMERA_MASK,
     PICK_CAMERA_MASK,
     PickBuffer,
 )
-from robotics_olp.core_types import Point3 as Pt3
-from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.panda3d.pick_registry import PickRegistry
+from robotics_olp.infrastructure.panda3d.scene_environment import (
+    add_gradient_background,
+    add_grid,
+    add_origin_axes,
+    setup_graphics_enhancements,
+    setup_lighting,
+)
+from robotics_olp.infrastructure.panda3d.shaders import EDGE_FRAG, EDGE_VERT
+from robotics_olp.infrastructure.panda3d.view_gizmo import ViewGizmo
 
 
 class OffscreenPandaViewer(ShowBase):
@@ -101,11 +91,25 @@ class OffscreenPandaViewer(ShowBase):
         self.cam_pitch = c.cam_pitch
         self.cam_yaw = c.cam_yaw
 
-        self.add_gradient_background()
-        self._setup_lighting()
-        self.add_grid()
-        self.add_origin_axes()
-        self._setup_graphics_enhancements()
+        # Scene environment (background, lights, grid, axes)
+        add_gradient_background(self.render, self._config.background)
+        self._dlight_np = setup_lighting(
+            self.render, self.camera, self._config.lighting,
+        )
+        add_grid(self.render, self._config.grid, self._apply_edge_shader)
+        add_origin_axes(self.render, self._config.origin_axes, self._apply_edge_shader)
+
+        # View gizmo
+        self._gizmo = ViewGizmo(
+            self._buffer, self._config.gizmo, width, height,
+        )
+
+        # Graphics enhancements (shadows, shader-auto, SSAO)
+        self._filters = setup_graphics_enhancements(
+            self.render, self._buffer, self.cam, self.cam_target,
+            self._dlight_np, self._config,
+        )
+
         self.update_camera()
 
         self._assembly_container: NodePath = self.render.attachNewNode("assembly")
@@ -123,12 +127,14 @@ class OffscreenPandaViewer(ShowBase):
         self._selection_instance_id: UUID | None = None
 
         self._assembly: Assembly | None = None
-        self._instance_cache: dict[UUID, ComponentInstance] = {}
-        self._highlight_geom_cache: dict[tuple[UUID, str, int], GeomNode] = {}
 
         self._pick_registry = PickRegistry()
         self._renderer = PandaAssemblyRenderer(config=self._config)
         self._renderer.set_pick_registry(self._pick_registry)
+
+        self._highlight = HighlightManager(
+            self._config.highlight, self._renderer, self._apply_edge_shader,
+        )
 
         self._pick_buffer = PickBuffer(
             engine=self.graphicsEngine,
@@ -172,11 +178,7 @@ class OffscreenPandaViewer(ShowBase):
             self.win.getDisplayRegion(i).setActive(False)
 
     def resize_offscreen(self, width: int, height: int) -> None:
-        """Recreate the offscreen buffer at a new size.
-
-        GraphicsBuffer has no requestProperties — we must tear down and
-        rebuild.
-        """
+        """Recreate the offscreen buffer at a new size."""
         if width == self._width and height == self._height:
             return
         self._width = width
@@ -208,6 +210,7 @@ class OffscreenPandaViewer(ShowBase):
         self.camLens.setAspectRatio(width / max(height, 1))
         self.render.setShaderInput("u_viewport_size", LVecBase2f(width, height))
 
+        self._gizmo.recreate_display_region(self._buffer, width, height)
         self._pick_buffer.resize(self._buffer, width, height)
 
     def get_qimage(self) -> QImage | None:
@@ -223,7 +226,7 @@ class OffscreenPandaViewer(ShowBase):
             bytes(ram),
             self._render_texture.getXSize(),
             self._render_texture.getYSize(),
-            QImage.Format.Format_ARGB32
+            QImage.Format.Format_ARGB32,
         ).mirrored()
 
     # -- Camera controls (driven by Qt mouse events) -----------------------
@@ -252,6 +255,7 @@ class OffscreenPandaViewer(ShowBase):
         )
         self.camera.lookAt(self.cam_target)
         self._apply_ortho_film_size()
+        self._gizmo.sync_rotation(self.camera, self.render)
 
     def orbit(self, dx: float, dy: float) -> None:
         """Rotate camera around target.  *dx*/*dy* are normalised deltas."""
@@ -337,67 +341,12 @@ class OffscreenPandaViewer(ShowBase):
         self.cam_pitch = pitch
         self.fit_all()
 
-
-    # -- Lighting ----------------------------------------------------------
-
-    def _setup_lighting(self) -> None:
-        L = self._config.lighting
-        ambient = AmbientLight("ambient")
-        ambient.setColor(L.ambient_color)
-        self.render.setLight(self.render.attachNewNode(ambient))
-
-        headlight = DirectionalLight("headlight")
-        headlight.setColor(Vec4(*L.headlight_color))
-        self.render.setLight(self.camera.attachNewNode(headlight))
-
-        dlight = DirectionalLight("dlight")
-        dlight.setColor(Vec4(*L.key_color))
-        dlight_np = self.render.attachNewNode(dlight)
-        dlight_np.setHpr(*L.key_hpr)
-        self.render.setLight(dlight_np)
-        self._dlight_np = dlight_np
-
-        fill_light = DirectionalLight("fill")
-        fill_light.setColor(Vec4(*L.fill_color))
-        fill_np = self.render.attachNewNode(fill_light)
-        fill_np.setHpr(*L.fill_hpr)
-        self.render.setLight(fill_np)
-
-        rim_light = DirectionalLight("rim")
-        rim_light.setColor(Vec4(*L.rim_color))
-        rim_np = self.render.attachNewNode(rim_light)
-        rim_np.setHpr(*L.rim_hpr)
-        self.render.setLight(rim_np)
-
-    def _setup_graphics_enhancements(self) -> None:
-        S = self._config.shadow
-        if S.enabled:
-            dlight = self._dlight_np.node()
-            dlight.setShadowCaster(True, S.resolution, S.resolution)
-            lens = dlight.getLens()
-            lens.setFilmSize(S.film_size, S.film_size)
-            lens.setNearFar(*S.near_far)
-            self._dlight_np.setPos(*S.light_pos)
-            self._dlight_np.lookAt(self.cam_target)
-        self.render.setShaderAuto()
-        if self._config.ssao.enabled:
-            self._filters = CommonFilters(self._buffer, self.cam)
-            ao = self._config.ssao
-            self._filters.setAmbientOcclusion(
-                numsamples=ao.numsamples,
-                radius=ao.radius,
-                amount=ao.amount,
-                strength=ao.strength,
-                falloff=ao.falloff,
-            )
-            self._filters.setGammaAdjust(ao.gamma)
-
-    # -- Grid & axes -------------------------------------------------------
+    # -- Edge shader helper ------------------------------------------------
 
     def _apply_edge_shader(
         self, np_: NodePath, thickness_px: float, color: tuple[float, ...],
     ) -> None:
-        """Apply the GPU edge shader with all required uniforms set directly."""
+        """Apply the GPU edge shader with all required uniforms."""
         np_.setShader(Shader.make(Shader.SL_GLSL, EDGE_VERT, EDGE_FRAG), 2)
         np_.setShaderInput("u_thickness_px", thickness_px)
         np_.setShaderInput("u_color", Vec4(*color))
@@ -405,97 +354,13 @@ class OffscreenPandaViewer(ShowBase):
         np_.setLightOff(2)
         np_.setTwoSided(True)
 
-    def add_grid(self) -> None:
-        G = self._config.grid
-        half = G.size // 2
-
-        minor_lines: list[list[Pt3]] = []
-        major_lines: list[list[Pt3]] = []
-        for x in range(-half, half + G.step, G.step):
-            line = [(x, -half, 0), (x, half, 0)]
-            (major_lines if x % G.major_step == 0 else minor_lines).append(line)
-        for y in range(-half, half + G.step, G.step):
-            line = [(-half, y, 0), (half, y, 0)]
-            (major_lines if y % G.major_step == 0 else minor_lines).append(line)
-
-        grid = self.render.attachNewNode("grid")
-        for lines, color in [(minor_lines, G.minor_color), (major_lines, G.major_color)]:
-            node = build_edge_geom(lines)
-            if node is None:
-                continue
-            np_ = grid.attachNewNode(node)
-            self._apply_edge_shader(np_, G.line_thickness, color)
-        grid.setDepthWrite(False)
-        grid.setBin("fixed", 0)
-        grid.show(MAIN_CAMERA_MASK)
-        grid.hide(PICK_CAMERA_MASK)
-
-    def add_origin_axes(self) -> None:
-        A = self._config.origin_axes
-
-        axes_np = self.render.attachNewNode("origin_axes")
-        for line, color in [
-            ([(0, 0, 0), (A.length, 0, 0)], A.x_color),
-            ([(0, 0, 0), (0, A.length, 0)], A.y_color),
-            ([(0, 0, 0), (0, 0, A.length)], A.z_color),
-        ]:
-            node = build_edge_geom([line])
-            if node is None:
-                continue
-            np_ = axes_np.attachNewNode(node)
-            self._apply_edge_shader(np_, A.thickness, color)
-        axes_np.setDepthWrite(False)
-        axes_np.setBin("fixed", 30)
-        axes_np.show(MAIN_CAMERA_MASK)
-        axes_np.hide(PICK_CAMERA_MASK)
-
-    def add_gradient_background(self) -> None:
-        """Screen-space gradient quad — fixed on screen regardless of camera orientation."""
-        from robotics_olp.infrastructure.panda3d.shaders import BG_FRAG, BG_VERT
-
-        B = self._config.background
-
-        vformat = GeomVertexFormat.getV3()
-        vdata = GeomVertexData("bg_quad", vformat, GeomEnums.UHStatic)
-        vdata.uncleanSetNumRows(4)
-        # Clip-space quad covering the entire viewport: z=1 (far plane)
-        positions = array.array("f", [
-            -1.0, -1.0, 1.0,
-             1.0, -1.0, 1.0,
-             1.0,  1.0, 1.0,
-            -1.0,  1.0, 1.0,
-        ])
-        memoryview(vdata.modifyArray(0)).cast("B").cast("f")[:] = positions
-
-        tris = GeomTriangles(GeomEnums.UHStatic)
-        tris.addVertices(0, 1, 2)
-        tris.addVertices(0, 2, 3)
-
-        geom = Geom(vdata)
-        geom.addPrimitive(tris)
-        node = GeomNode("bg_quad")
-        node.addGeom(geom)
-        node.setBounds(OmniBoundingVolume())
-        node.setFinal(True)
-
-        bg_np = self.render.attachNewNode(node)
-        bg_np.setShader(Shader.make(Shader.SL_GLSL, BG_VERT, BG_FRAG), 10)
-        bg_np.setShaderInput("u_sky_color", Vec4(*B.sky_color))
-        bg_np.setShaderInput("u_ground_color", Vec4(*B.ground_color))
-        bg_np.setLightOff(10)
-        bg_np.setBin("background", 0)
-        bg_np.setDepthWrite(False)
-        bg_np.setDepthTest(False)
-        bg_np.show(MAIN_CAMERA_MASK)
-        bg_np.hide(PICK_CAMERA_MASK)
-
     # -- Assembly ----------------------------------------------------------
 
     def load_assembly(self, assembly: Assembly) -> None:
         """Clear existing geometry and render a new assembly."""
         self._pick_registry.clear()
-        self._clear_highlight(self._hover_highlight_np)
-        self._clear_highlight(self._selection_highlight_np)
+        HighlightManager.clear_highlight(self._hover_highlight_np)
+        HighlightManager.clear_highlight(self._selection_highlight_np)
         self._assembly_container.removeNode()
         self._assembly_container = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
@@ -505,8 +370,8 @@ class OffscreenPandaViewer(ShowBase):
         self._renderer.set_viewport_size(float(self._width), float(self._height))
         self._renderer.render_assembly(assembly, self._assembly_container)
         self._assembly = assembly
-        self._instance_cache.clear()
-        self._highlight_geom_cache.clear()
+        self._highlight.clear_cache()
+        self._highlight.set_renderer(self._renderer)
         self._cache_instances(assembly)
 
     def update_visibility(self, instance_id: UUID, visible: bool) -> None:
@@ -514,21 +379,16 @@ class OffscreenPandaViewer(ShowBase):
         self._renderer.update_visibility(instance_id, visible)
         if not visible:
             if self._hover_instance_id == instance_id:
-                self._clear_highlight(self._hover_highlight_np)
+                HighlightManager.clear_highlight(self._hover_highlight_np)
                 self._hover_instance_id = None
             if self._selection_instance_id == instance_id:
-                self._clear_highlight(self._selection_highlight_np)
+                HighlightManager.clear_highlight(self._selection_highlight_np)
                 self._selection_instance_id = None
 
     # -- Picking -----------------------------------------------------------
 
     def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
-        """Perform a GPU pick at pixel coordinates *(x, y)*.
-
-        Sets the pick mode uniform on all assembly geometry, renders the
-        pick buffer, reads the pixel, and returns a :class:`PickResult`
-        (or ``None`` if background was hit).
-        """
+        """Perform a GPU pick at pixel coordinates *(x, y)*."""
         mode_int = {
             PickMode.INSTANCE: 0,
             PickMode.FACE: 1,
@@ -537,7 +397,6 @@ class OffscreenPandaViewer(ShowBase):
         }[mode]
 
         self._assembly_container.setShaderInput("u_pick_mode", mode_int)
-
         self._pick_buffer.sync_camera_transform(self.camera)
 
         if mode == PickMode.EDGE:
@@ -563,243 +422,31 @@ class OffscreenPandaViewer(ShowBase):
 
     # -- Highlighting ------------------------------------------------------
 
-    @property
-    def _HOVER_FACE(self) -> Vec4:
-        return Vec4(*self._config.highlight.hover_face)
-
-    @property
-    def _HOVER_LINE(self) -> Vec4:
-        return Vec4(*self._config.highlight.hover_line)
-
-    @property
-    def _SEL_FACE(self) -> Vec4:
-        return Vec4(*self._config.highlight.selection_face)
-
-    @property
-    def _SEL_LINE(self) -> Vec4:
-        return Vec4(*self._config.highlight.selection_line)
-
     def set_hover_highlight(self, result: PickResult | None) -> None:
-        self._clear_highlight(self._hover_highlight_np)
+        HighlightManager.clear_highlight(self._hover_highlight_np)
         self._hover_instance_id = result.instance_id if result else None
         if result is not None:
-            self._build_highlight(result, self._hover_highlight_np, is_hover=True)
+            self._highlight.build_highlight(result, self._hover_highlight_np, is_hover=True)
 
     def set_selection_highlight(self, result: PickResult | None) -> None:
-        self._clear_highlight(self._selection_highlight_np)
+        HighlightManager.clear_highlight(self._selection_highlight_np)
         self._selection_instance_id = result.instance_id if result else None
         if result is not None:
-            self._build_highlight(result, self._selection_highlight_np, is_hover=False)
+            self._highlight.build_highlight(result, self._selection_highlight_np, is_hover=False)
 
-    @staticmethod
-    def _clear_highlight(parent: NodePath) -> None:
-        while parent.getNumChildren() > 0:
-            parent.getChild(0).removeNode()
+    # -- Instance cache (for highlight lookup) -----------------------------
 
     def _cache_instances(self, node: Assembly | ComponentInstance) -> None:
         if isinstance(node, ComponentInstance):
-            self._instance_cache[node.id] = node
+            self._highlight.instance_cache[node.id] = node
         else:
             for child in node.nodes:
                 self._cache_instances(child)
 
-    def _build_highlight(
-        self, result: PickResult, parent: NodePath, *, is_hover: bool,
-    ) -> None:
-        instance = self._instance_cache.get(result.instance_id)
-        if instance is None:
-            return
-
-        if result.mode == PickMode.INSTANCE:
-            self._highlight_instance(instance, parent, is_hover=is_hover)
-        elif result.mode == PickMode.FACE and result.face_index is not None:
-            self._highlight_face(instance, result.face_index, parent, is_hover=is_hover)
-        elif result.mode == PickMode.EDGE and result.edge_index is not None:
-            self._highlight_edge(instance, result.edge_index, parent, is_hover=is_hover)
-        elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
-            self._highlight_vertex(instance, result.vertex_index, parent, is_hover=is_hover)
-
-    def _highlight_instance(
-        self, instance: ComponentInstance, parent: NodePath, *, is_hover: bool,
-    ) -> None:
-        src_np = self._renderer.get_instance_np(instance.id)
-        if src_np is None:
-            return
-
-        cache_key = (instance.part.id, "instance", 0)
-        node = self._highlight_geom_cache.get(cache_key)
-        if node is None:
-            mesh = instance.part.mesh
-            n = len(mesh.vertices)
-            if n == 0:
-                return
-            vdata = GeomVertexData("inst_hl", GeomVertexFormat.getV3(), Geom.UHStatic)
-            vdata.uncleanSetNumRows(n)
-            buf = array.array("f")
-            for v in mesh.vertices:
-                buf.extend(v)
-            memoryview(vdata.modifyArray(0)).cast("B")[:] = bytes(buf)
-            prim = GeomTriangles(Geom.UHStatic)
-            for a, b, c in mesh.triangles:
-                prim.addVertices(a, b, c)
-            geom = Geom(vdata)
-            geom.addPrimitive(prim)
-            node = GeomNode("inst_hl")
-            node.addGeom(geom)
-            self._highlight_geom_cache[cache_key] = node
-
-        color = self._HOVER_FACE if is_hover else self._SEL_FACE
-        inst_np = parent.attachNewNode(node.makeCopy())
-        if src_np is not None:
-            inst_np.setMat(src_np.getMat())
-        inst_np.setShaderOff(2)
-        inst_np.setLightOff(2)
-        inst_np.setColor(color, 2)
-        inst_np.setTransparency(TransparencyAttrib.MAlpha)
-        inst_np.setBin("fixed", 100)
-        inst_np.setDepthTest(True)
-        inst_np.setDepthWrite(False)
-        inst_np.setDepthOffset(self._config.highlight.depth_offset)
-        inst_np.setTwoSided(True)
-
-    def _build_face_geom(
-        self, mesh: MeshRepresentation, face_index: int,
-    ) -> GeomNode | None:
-        if face_index >= len(mesh.face_triangle_ranges):
-            return None
-        tri_start, tri_end = mesh.face_triangle_ranges[face_index]
-        face_tris = mesh.triangles[tri_start:tri_end]
-
-        used = sorted({v for tri in face_tris for v in tri})
-        remap = {old: new for new, old in enumerate(used)}
-
-        n = len(used)
-        vdata = GeomVertexData("face_hl", GeomVertexFormat.getV3(), Geom.UHStatic)
-        vdata.uncleanSetNumRows(n)
-
-        buf = array.array("f")
-        for vi in used:
-            buf.extend(mesh.vertices[vi])
-        memoryview(vdata.modifyArray(0)).cast("B")[:] = bytes(buf)
-
-        prim = GeomTriangles(Geom.UHStatic)
-        for a, b, c in face_tris:
-            prim.addVertices(remap[a], remap[b], remap[c])
-
-        geom = Geom(vdata)
-        geom.addPrimitive(prim)
-        node = GeomNode("face_hl")
-        node.addGeom(geom)
-        return node
-
-    def _highlight_face(
-        self,
-        instance: ComponentInstance,
-        face_index: int,
-        parent: NodePath,
-        *,
-        is_hover: bool,
-    ) -> None:
-        cache_key = (instance.part.id, "face", face_index)
-        node = self._highlight_geom_cache.get(cache_key)
-        if node is None:
-            node = self._build_face_geom(instance.part.mesh, face_index)
-            if node is None:
-                return
-            self._highlight_geom_cache[cache_key] = node
-
-        color = self._HOVER_FACE if is_hover else self._SEL_FACE
-        face_np = parent.attachNewNode(node.makeCopy())
-        src_np = self._renderer.get_instance_np(instance.id)
-        if src_np is not None:
-            face_np.setMat(src_np.getMat())
-        face_np.setShaderOff(2)
-        face_np.setLightOff(2)
-        face_np.setColor(color, 2)
-        face_np.setTransparency(TransparencyAttrib.MAlpha)
-        face_np.setBin("fixed", 100)
-        face_np.setDepthTest(True)
-        face_np.setDepthWrite(False)
-        face_np.setDepthOffset(self._config.highlight.depth_offset)
-        face_np.setTwoSided(True)
-
-    def _highlight_edge(
-        self,
-        instance: ComponentInstance,
-        edge_index: int,
-        parent: NodePath,
-        *,
-        is_hover: bool,
-    ) -> None:
-        cache_key = (instance.part.id, "edge", edge_index)
-        node = self._highlight_geom_cache.get(cache_key)
-        if node is None:
-            polys = self._renderer.get_boundary_polylines(instance.part)
-            if edge_index >= len(polys):
-                return
-            polyline = polys[edge_index]
-            if len(polyline) < 2:
-                return
-            node = build_edge_geom([polyline])
-            if node is None:
-                return
-            self._highlight_geom_cache[cache_key] = node
-
-        color = self._HOVER_LINE if is_hover else self._SEL_LINE
-        edge_np = parent.attachNewNode(node.makeCopy())
-        src_np = self._renderer.get_instance_np(instance.id)
-        if src_np is not None:
-            edge_np.setMat(src_np.getMat())
-        hl = self._config.highlight
-        self._apply_edge_shader(edge_np, hl.highlight_line_thickness, color)
-        edge_np.setBin("fixed", 100)
-        edge_np.setDepthTest(True)
-        edge_np.setDepthWrite(False)
-        edge_np.setDepthOffset(hl.depth_offset)
-
-    def _highlight_vertex(
-        self,
-        instance: ComponentInstance,
-        vertex_index: int,
-        parent: NodePath,
-        *,
-        is_hover: bool,
-    ) -> None:
-        brep = instance.part.brep
-        if vertex_index >= len(brep.vertices):
-            return
-        pos = brep.vertices[vertex_index].position
-
-        arm = 1.5
-        crosshairs: list[list[Pt3]] = [
-            [(pos[0] - arm, pos[1], pos[2]), (pos[0] + arm, pos[1], pos[2])],
-            [(pos[0], pos[1] - arm, pos[2]), (pos[0], pos[1] + arm, pos[2])],
-            [(pos[0], pos[1], pos[2] - arm), (pos[0], pos[1], pos[2] + arm)],
-        ]
-
-        color = self._HOVER_LINE if is_hover else self._SEL_LINE
-        node = build_edge_geom(crosshairs)
-        if node is None:
-            return
-
-        vert_np = parent.attachNewNode(node)
-        src_np = self._renderer.get_instance_np(instance.id)
-        if src_np is not None:
-            vert_np.setMat(src_np.getMat())
-        self._apply_edge_shader(vert_np, 5.0, color)
-        vert_np.setBin("fixed", 100)
-        vert_np.setDepthTest(True)
-        vert_np.setDepthWrite(False)
-        vert_np.setDepthOffset(3)
-
     # -- Lifecycle ---------------------------------------------------------
 
     def shutdown(self) -> None:
-        """Clean up Panda3D resources.
-
-        Guard needed: ShowBase.__init__ calls shutdown() before our
-        __init__ finishes assigning _pick_buffer.
-        """
+        """Clean up Panda3D resources."""
         self.taskMgr.stop()
         if hasattr(self, "_pick_buffer"):
             self._pick_buffer.destroy()
