@@ -87,6 +87,10 @@ class MainController(QObject):
         window.viewport.hover_requested.connect(self._on_hover)
         window.viewport.hover_cleared.connect(self._on_hover_clear)
 
+        window.action_fit_all.triggered.connect(self._on_fit_all)
+        window.projection_group.triggered.connect(self._on_projection_changed)
+        window.view_presets_menu.triggered.connect(self._on_view_preset)
+
         window.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         window.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
 
@@ -105,10 +109,28 @@ class MainController(QObject):
         self._assembly = load_model(path, config=self._config.cad)
         self._build_tree()
         self._viewer.load_assembly(self._assembly)
+        self._viewer.fit_all()
         self._window.widget.statusBar().showMessage(f"Loaded {path}", 5000)
 
     def _on_exit(self) -> None:
         self._window.close()
+
+    # -- View commands -----------------------------------------------------
+
+    def _on_fit_all(self) -> None:
+        self._viewer.fit_all()
+
+    def _on_projection_changed(self, action: QAction) -> None:
+        ortho = action.text() == "Orthographic"
+        self._viewer.set_orthographic(ortho)
+        label = "Orthographic" if ortho else "Perspective"
+        self._window.widget.statusBar().showMessage(f"Projection: {label}", 3000)
+
+    def _on_view_preset(self, action: QAction) -> None:
+        name = action.data()
+        if name:
+            self._viewer.set_view_preset(name)
+            self._window.widget.statusBar().showMessage(f"View: {action.text()}", 3000)
 
     # -- Selection mode ----------------------------------------------------
 

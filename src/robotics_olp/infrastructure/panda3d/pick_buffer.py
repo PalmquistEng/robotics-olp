@@ -264,6 +264,12 @@ class PickBuffer:
         best = max(counts, key=lambda c: (counts[c], -min_dist[c]))
         return best
 
+    def update_lens(self, lens: Lens) -> None:
+        """Update the pick camera to use a new lens (after perspective/ortho switch)."""
+        self._lens = lens
+        cam_node: Camera = self._cam_np.node()  # type: ignore[assignment]
+        cam_node.setLens(lens)
+
     def resize(self, host: GraphicsOutput, width: int, height: int) -> None:
         """Recreate the pick buffer at a new size."""
         if width == self._width and height == self._height:

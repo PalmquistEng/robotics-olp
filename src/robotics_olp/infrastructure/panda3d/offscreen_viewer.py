@@ -30,6 +30,8 @@ from panda3d.core import (
     LVecBase2f,
     NodePath,
     OmniBoundingVolume,
+    OrthographicLens,
+    PerspectiveLens,
     Point3,
     Shader,
     Texture,
@@ -226,6 +228,17 @@ class OffscreenPandaViewer(ShowBase):
 
     # -- Camera controls (driven by Qt mouse events) -----------------------
 
+    def _ortho_film_height(self) -> float:
+        """Compute ortho film height that matches what the perspective camera sees at cam_distance."""
+        half_fov = math.radians(self._config.camera.fov) / 2.0
+        return 2.0 * self.cam_distance * math.tan(half_fov)
+
+    def _apply_ortho_film_size(self) -> None:
+        if isinstance(self.camLens, OrthographicLens):
+            aspect = self._width / max(self._height, 1)
+            film_h = self._ortho_film_height()
+            self.camLens.setFilmSize(film_h * aspect, film_h)
+
     def update_camera(self) -> None:
         rad_pitch = math.radians(self.cam_pitch)
         rad_yaw = math.radians(self.cam_yaw)
@@ -238,6 +251,7 @@ class OffscreenPandaViewer(ShowBase):
             self.cam_target.getZ() + z,
         )
         self.camera.lookAt(self.cam_target)
+        self._apply_ortho_film_size()
 
     def orbit(self, dx: float, dy: float) -> None:
         """Rotate camera around target.  *dx*/*dy* are normalised deltas."""
@@ -259,6 +273,70 @@ class OffscreenPandaViewer(ShowBase):
         """Multiply camera distance by *factor* (< 1 zooms in)."""
         self.cam_distance *= factor
         self.update_camera()
+
+    # -- View commands (toolbar actions) ------------------------------------
+
+    def fit_all(self, padding: float = 1.2) -> None:
+        """Move the camera so the entire assembly fits in the viewport."""
+        bounds = self._assembly_container.getTightBounds()
+        if not bounds:
+            return
+
+        min_pt, max_pt = bounds
+        center = (min_pt + max_pt) * 0.5
+        radius = (max_pt - center).length()
+        if radius < 1e-6:
+            return
+
+        self.cam_target.setPos(center)
+
+        half_fov = math.radians(self._config.camera.fov) / 2.0
+        self.cam_distance = (radius / math.sin(half_fov)) * padding
+        self.update_camera()
+
+    @property
+    def is_orthographic(self) -> bool:
+        return isinstance(self.camLens, OrthographicLens)
+
+    def set_orthographic(self, enabled: bool) -> None:
+        """Switch between perspective and orthographic projection."""
+        if enabled == self.is_orthographic:
+            return
+
+        c = self._config.camera
+        if enabled:
+            lens = OrthographicLens()
+            aspect = self._width / max(self._height, 1)
+            film_h = self._ortho_film_height()
+            lens.setFilmSize(film_h * aspect, film_h)
+        else:
+            lens = PerspectiveLens()
+            lens.setFov(c.fov)
+            lens.setAspectRatio(self._width / max(self._height, 1))
+
+        lens.setNearFar(c.near, c.far)
+        self.cam.node().setLens(lens)
+        self.camLens = lens
+        self._pick_buffer.update_lens(lens)
+        self.update_camera()
+
+    _VIEW_PRESETS: dict[str, tuple[float, float]] = {
+        "front": (0.0, 0.0),
+        "back": (180.0, 0.0),
+        "right": (90.0, 0.0),
+        "left": (-90.0, 0.0),
+        "top": (0.0, 89.0),
+        "bottom": (0.0, -89.0),
+        "isometric": (45.0, 35.264),
+    }
+
+    def set_view_preset(self, name: str) -> None:
+        """Set camera to a named standard view and fit the model."""
+        yaw, pitch = self._VIEW_PRESETS[name]
+        self.cam_yaw = yaw
+        self.cam_pitch = pitch
+        self.fit_all()
+
 
     # -- Lighting ----------------------------------------------------------
 

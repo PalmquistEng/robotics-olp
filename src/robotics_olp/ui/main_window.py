@@ -44,6 +44,9 @@ class MainWindow:
         self.action_exit: QAction = self._window.findChild(QAction, "actionExit")  # type: ignore[assignment]
 
         self.select_mode_group, self.select_mode_button = self._build_select_mode_tool()
+        self.action_fit_all, self.projection_group, self.view_presets_button = (
+            self._build_view_tools()
+        )
 
         self.viewport = self._replace_viewport_placeholder()
 
@@ -82,6 +85,79 @@ class MainWindow:
         toolbar.addWidget(button)
 
         return group, button
+
+    _VIEW_PRESETS = [
+        ("Front", ""),
+        ("Back", ""),
+        ("Right", ""),
+        ("Left", ""),
+        ("Top", ""),
+        ("Bottom", ""),
+        ("Isometric", ""),
+    ]
+
+    def _build_view_tools(
+        self,
+    ) -> tuple[QAction, QActionGroup, QToolButton]:
+        """Build Fit All button, Perspective/Ortho toggle, and view-presets dropdown."""
+        toolbar: QToolBar = self._window.findChild(QToolBar, "mainToolBar")  # type: ignore[assignment]
+        toolbar.addSeparator()
+
+        # --- Fit All ---
+        fit_action = QAction("Fit All", self._window)
+        fit_action.setShortcut("F")
+        fit_action.setToolTip("Fit entire model in view (F)")
+        toolbar.addAction(fit_action)
+
+        toolbar.addSeparator()
+
+        # --- Perspective / Orthographic toggle ---
+        proj_group = QActionGroup(self._window)
+        proj_group.setExclusive(True)
+
+        proj_menu = QMenu(self._window)
+        persp_action = QAction("Perspective", self._window)
+        persp_action.setCheckable(True)
+        persp_action.setChecked(True)
+        proj_group.addAction(persp_action)
+        proj_menu.addAction(persp_action)
+
+        ortho_action = QAction("Orthographic", self._window)
+        ortho_action.setCheckable(True)
+        proj_group.addAction(ortho_action)
+        proj_menu.addAction(ortho_action)
+
+        proj_button = QToolButton()
+        proj_button.setText("Perspective")
+        proj_button.setMenu(proj_menu)
+        proj_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        proj_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        proj_button.setMinimumWidth(100)
+        proj_group.triggered.connect(lambda a: proj_button.setText(a.text()))
+        toolbar.addWidget(proj_button)
+
+        toolbar.addSeparator()
+
+        # --- View presets dropdown ---
+        view_menu = QMenu(self._window)
+        for label, shortcut in self._VIEW_PRESETS:
+            action = QAction(label, self._window)
+            action.setData(label.lower())
+            if shortcut:
+                action.setShortcut(shortcut)
+            view_menu.addAction(action)
+
+        view_button = QToolButton()
+        view_button.setText("Views")
+        view_button.setMenu(view_menu)
+        view_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        view_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        view_button.setMinimumWidth(70)
+        toolbar.addWidget(view_button)
+
+        self.view_presets_menu = view_menu
+
+        return fit_action, proj_group, view_button
 
     def _replace_viewport_placeholder(self) -> PandaViewport:
         """Swap the plain QWidget placeholder from the .ui file with a
