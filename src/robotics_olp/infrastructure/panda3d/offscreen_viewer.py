@@ -276,7 +276,7 @@ class OffscreenPandaViewer(ShowBase):
 
     # -- View commands (toolbar actions) ------------------------------------
 
-    def fit_all(self, padding: float = 1.2) -> None:
+    def fit_all(self, padding: float = 1.05) -> None:
         """Move the camera so the entire assembly fits in the viewport."""
         bounds = self._assembly_container.getTightBounds()
         if not bounds:
