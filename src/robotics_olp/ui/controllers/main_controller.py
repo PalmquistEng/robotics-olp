@@ -99,9 +99,9 @@ class MainController(QObject):
     def _on_open(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self._window.widget,
-            "Open STEP File",
+            "Open CAD File",
             "",
-            "STEP Files (*.step *.stp);;All Files (*)",
+            "CAD Files (*.step *.stp *.iges *.igs);;STEP Files (*.step *.stp);;IGES Files (*.iges *.igs);;All Files (*)",
         )
         if not path:
             return

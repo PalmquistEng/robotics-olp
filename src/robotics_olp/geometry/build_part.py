@@ -1,8 +1,12 @@
 """
-Build PartDefinition from an OCC shape with XCAF color extraction.
+Build PartDefinition from an OCC shape.
 
-Pipeline: extract_brep -> tessellate -> extract colors -> PartDefinition.
+Pipeline: extract_brep -> tessellate -> (optional color extraction) -> PartDefinition.
 Shape must already be meshed (e.g. after BRepMesh_IncrementalMesh).
+
+Two public constructors:
+  - build_part_with_xcaf_colors:  STEP/XCAF workflow (per-face colors)
+  - build_part_from_shape:        plain shape without colour metadata (IGES, generic)
 """
 
 from __future__ import annotations
@@ -83,6 +87,32 @@ def build_part_with_xcaf_colors(
         visual=VisualProperties(color=part_color),
         face_colors=stored_face_colors,
         volume_m3=volume_m3,
+    )
+
+
+def build_part_from_shape(
+    shape: TopoDS_Shape,
+    *,
+    name: str | None = None,
+) -> PartDefinition:
+    """Build a PartDefinition from a plain TopoDS_Shape (no XCAF colour data).
+
+    Used for formats like IGES that lack colour/label metadata.
+    The shape must already be meshed before calling this function.
+    """
+    brep = extract_brep(shape)
+    mesh = tessellate(shape, brep)
+    volume_m3 = _compute_volume_m3(shape)
+    metadata: dict[str, str] = {}
+    if name:
+        metadata["name"] = name
+
+    return PartDefinition(
+        brep=brep,
+        mesh=mesh,
+        visual=VisualProperties(color=_FALLBACK_GREY),
+        volume_m3=volume_m3,
+        metadata=metadata,
     )
 
 

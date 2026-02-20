@@ -189,6 +189,7 @@ class CadConfig(BaseModel):
     linear_deflection: float = 0.5  # Mesh chordal tolerance for general shapes (mm)
     linear_deflection_sphere: float = 0.3  # Tighter tolerance for spheres
     linear_deflection_step: float = 0.1  # Tolerance used when loading STEP files
+    linear_deflection_iges: float = 0.1  # Tolerance used when loading IGES files
     box_dims: Dimensions3 = (100.0, 100.0, 100.0)  # Demo box size
     sphere_radius: float = 60.0  # Demo sphere radius
     sphere_center: Point3 = (0.0, 0.0, 0.0)
