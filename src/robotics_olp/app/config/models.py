@@ -134,16 +134,14 @@ class ViewerMeshConfig(BaseModel):
 
 
 class ViewerBackgroundConfig(BaseModel):
-    """Gradient background sphere (sky to ground).
+    """Screen-space vertical gradient background (sky to ground).
 
-    A subdivided sphere is textured with a vertical gradient from
-    ``sky_color`` (top) to ``ground_color`` (bottom).
+    Rendered as a full-screen quad in clip space — fixed on screen
+    regardless of camera orientation or zoom.
     """
 
     sky_color: ColorRGBA = (0.55, 0.58, 0.62, 1.0)
     ground_color: ColorRGBA = (0.92, 0.93, 0.96, 1.0)
-    subdiv: int = 2  # Icosphere subdivision level (higher = smoother gradient)
-    offset: float = 0.75  # Vertical blend bias (0 = midpoint, 1 = top-heavy)
 
 
 class ViewerConfig(BaseModel):

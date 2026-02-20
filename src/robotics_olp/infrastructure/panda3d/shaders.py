@@ -1,5 +1,5 @@
 """
-GLSL shaders for CAD rendering and GPU ID-buffer picking (core profile, GLSL 410).
+GLSL shaders for CAD rendering, background, and GPU ID-buffer picking (core profile, GLSL 410).
 
 Rendering shaders: Three-point Blinn-Phong with energy-conserving specular,
 Fresnel rim for silhouette definition.
@@ -9,6 +9,40 @@ Pick shaders (two pairs):
   "overlay" — PICK_OVERLAY_VERT/PICK_OVERLAY_FRAG for edge/vertex pick geometry
               that lacks face_id.
 """
+
+# ---------------------------------------------------------------------------
+# Background gradient — screen-space full-screen quad
+# ---------------------------------------------------------------------------
+
+BG_VERT = """#version 410
+
+in vec4 p3d_Vertex;
+
+out float vY;
+
+void main() {
+    gl_Position = p3d_Vertex;
+    vY = p3d_Vertex.y * 0.5 + 0.5;  // map [-1,1] -> [0,1]
+}
+"""
+
+BG_FRAG = """#version 410
+
+uniform vec4 u_sky_color;
+uniform vec4 u_ground_color;
+
+in float vY;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    p3d_FragColor = mix(u_ground_color, u_sky_color, vY);
+}
+"""
+
+# ---------------------------------------------------------------------------
+# Mesh shaders — three-point Blinn-Phong with Fresnel rim
+# ---------------------------------------------------------------------------
 
 MESH_VERT = """#version 410
 

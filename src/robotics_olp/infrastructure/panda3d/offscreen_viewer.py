@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import array
 import math
-from math import cos, pi, sin
+from math import cos, sin
 from uuid import UUID
 
 from direct.filter.CommonFilters import CommonFilters
@@ -17,20 +17,16 @@ from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (
     AmbientLight,
     AntialiasAttrib,
-    BillboardEffect,
-    CompassEffect,
     DirectionalLight,
     FrameBufferProperties,
     Geom,
     GeomEnums,
     GeomNode,
     GeomTriangles,
-    GeomVertexArrayFormat,
     GeomVertexData,
     GeomVertexFormat,
     GraphicsOutput,
     GraphicsPipe,
-    InternalName,
     LVecBase2f,
     NodePath,
     OmniBoundingVolume,
@@ -376,70 +372,44 @@ class OffscreenPandaViewer(ShowBase):
         axes_np.hide(PICK_CAMERA_MASK)
 
     def add_gradient_background(self) -> None:
+        """Screen-space gradient quad — fixed on screen regardless of camera orientation."""
+        from robotics_olp.infrastructure.panda3d.shaders import BG_FRAG, BG_VERT
+
         B = self._config.background
-        subdiv, offset = B.subdiv, B.offset
-        sky_color, ground_color = B.sky_color, B.ground_color
-        vertex_format = GeomVertexFormat()
-        arr_fmt = GeomVertexArrayFormat()
-        arr_fmt.addColumn(InternalName.getVertex(), 3, Geom.NTFloat32, Geom.CPoint)
-        vertex_format.addArray(arr_fmt)
-        arr_fmt_c = GeomVertexArrayFormat()
-        arr_fmt_c.addColumn(InternalName.make("color"), 4, Geom.NTUint8, Geom.CColor)
-        vertex_format.addArray(arr_fmt_c)
-        vertex_format = GeomVertexFormat.registerFormat(vertex_format)
-        vertex_data = GeomVertexData("bg_prism", vertex_format, GeomEnums.UHStatic)
-        vertex_data.uncleanSetNumRows(4 + subdiv * 2)
-        values = array.array("f", [-1000.0, -50.0, 86.6, 1000.0, -50.0, 86.6])
-        offset_angle = pi / 1.5 * offset
-        delta_angle = (pi / 0.75 - offset_angle * 2.0) / (subdiv + 1)
-        for i in range(subdiv):
-            angle = pi / 3.0 + offset_angle + delta_angle * (i + 1)
-            y, z = -cos(angle) * 100.0, sin(angle) * 100.0
-            values.extend([-1000.0, y, z, 1000.0, y, z])
-        values.extend([-1000.0, -50.0, -86.6, 1000.0, -50.0, -86.6])
-        memoryview(vertex_data.modifyArray(0)).cast("B").cast("f")[:] = values
-        c1 = tuple(int(round(c * 255)) for c in sky_color)
-        c2 = tuple(int(round(c * 255)) for c in ground_color)
-        color_values = array.array("B", c1 * 2)
-        x_interp = 0 if subdiv == 1 else 1
-        s = subdiv - x_interp
-        for i in range(subdiv):
-            f1 = (subdiv - x_interp - i) / max(s, 1)
-            f2 = 1.0 - f1
-            interp = tuple(int(round(a * f1 + b * f2)) for a, b in zip(c1, c2))
-            color_values.extend(interp * 2)
-        color_values.extend(c2 * 2)
-        memoryview(vertex_data.modifyArray(1)).cast("B")[:] = color_values
+
+        vformat = GeomVertexFormat.getV3()
+        vdata = GeomVertexData("bg_quad", vformat, GeomEnums.UHStatic)
+        vdata.uncleanSetNumRows(4)
+        # Clip-space quad covering the entire viewport: z=1 (far plane)
+        positions = array.array("f", [
+            -1.0, -1.0, 1.0,
+             1.0, -1.0, 1.0,
+             1.0,  1.0, 1.0,
+            -1.0,  1.0, 1.0,
+        ])
+        memoryview(vdata.modifyArray(0)).cast("B").cast("f")[:] = positions
+
         tris = GeomTriangles(GeomEnums.UHStatic)
-        indices = array.array("H", [0, 3, 1, 0, 2, 3])
-        for i in range(subdiv + 1):
-            j = i * 2
-            indices.extend([j, 3 + j, 1 + j, j, 2 + j, 3 + j])
-        j = (subdiv + 1) * 2
-        indices.extend([j, 1, 1 + j, j, 0, 1])
-        tris_array = tris.modifyVertices()
-        tris_array.uncleanSetNumRows((subdiv + 3) * 6)
-        memoryview(tris_array).cast("B").cast("H")[:] = indices
-        geom = Geom(vertex_data)
+        tris.addVertices(0, 1, 2)
+        tris.addVertices(0, 2, 3)
+
+        geom = Geom(vdata)
         geom.addPrimitive(tris)
-        node = GeomNode("bg_prism")
+        node = GeomNode("bg_quad")
         node.addGeom(geom)
         node.setBounds(OmniBoundingVolume())
-        prism = NodePath(node)
-        prism.setLightOff(1)
-        prism.setBin("background", 0)
-        prism.setDepthWrite(False)
-        prism.setDepthTest(False)
-        pivot = self.render.attachNewNode("bg_pivot")
-        pivot.setEffect(CompassEffect.make(self.camera, CompassEffect.PPos))
-        prism.reparentTo(pivot)
-        prism.setEffect(
-            BillboardEffect.make(
-                Vec3.up(), False, True, 0.0, NodePath(), Point3(0.0, -10.0, 0.0), False,
-            ),
-        )
-        pivot.show(MAIN_CAMERA_MASK)
-        pivot.hide(PICK_CAMERA_MASK)
+        node.setFinal(True)
+
+        bg_np = self.render.attachNewNode(node)
+        bg_np.setShader(Shader.make(Shader.SL_GLSL, BG_VERT, BG_FRAG), 10)
+        bg_np.setShaderInput("u_sky_color", Vec4(*B.sky_color))
+        bg_np.setShaderInput("u_ground_color", Vec4(*B.ground_color))
+        bg_np.setLightOff(10)
+        bg_np.setBin("background", 0)
+        bg_np.setDepthWrite(False)
+        bg_np.setDepthTest(False)
+        bg_np.show(MAIN_CAMERA_MASK)
+        bg_np.hide(PICK_CAMERA_MASK)
 
     # -- Assembly ----------------------------------------------------------
 
