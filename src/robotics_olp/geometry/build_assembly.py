@@ -15,6 +15,8 @@ import numpy as np
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.TCollection import TCollection_AsciiString
 from OCC.Core.TDF import TDF_Label, TDF_LabelSequence, TDF_Tool
+from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
 
 from robotics_olp.core_types import ColorRGBA
@@ -76,6 +78,11 @@ def build_assembly_from_xcaf(
         )
         if node is not None:
             nodes.append(node)
+
+    # When the only free shape is itself an assembly, return it directly
+    # instead of wrapping in a redundant extra Assembly with the same name.
+    if len(nodes) == 1 and isinstance(nodes[0], Assembly):
+        return nodes[0]
 
     root_name = _get_label_name(labels.Value(1)) if labels.Length() == 1 else None
     return Assembly(name=root_name, nodes=nodes)
@@ -228,6 +235,12 @@ def _label_entry(label: TDF_Label) -> str:
     return entry.ToCString()
 
 
+def _has_faces(shape) -> bool:
+    """Return True if *shape* contains at least one face."""
+    exp = TopExp_Explorer(shape, TopAbs_FACE)
+    return exp.More()
+
+
 def _process_simple_shape_label(
     label: TDF_Label,
     shape_tool: "XCAFDoc_ShapeTool",
@@ -238,18 +251,21 @@ def _process_simple_shape_label(
     instance_color_override: ColorRGBA | None,
     instance_name: str | None = None,
 ) -> ComponentInstance | None:
-    """Build a ComponentInstance for a simple (non-assembly) shape label."""
+    """Build a ComponentInstance for a simple (non-assembly) shape label.
+
+    Empty shapes (no faces) are silently skipped (returns ``None``).
+    """
     shape = shape_tool.GetShape(label)
     if shape.IsNull():
         _log.warning("Shape label has null shape, skipping")
         return None
 
-    # Strip location to get part-local shape for geometry
     local_shape = shape.Located(TopLoc_Location())
 
-    # Cache by label entry string — stable across calls.
-    # Do NOT use id(TShape()): SWIG proxy objects are temporary and
-    # Python reuses memory addresses after GC, causing false cache hits.
+    if not _has_faces(local_shape):
+        _log.debug("Skipping empty shape (no faces): %s", _label_entry(label))
+        return None
+
     cache_key = _label_entry(label)
     if cache_key not in cache:
         BRepMesh_IncrementalMesh(local_shape, linear_deflection)
