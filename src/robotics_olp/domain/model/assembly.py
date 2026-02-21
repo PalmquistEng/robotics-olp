@@ -13,6 +13,7 @@ import numpy as np
 from pydantic import Field, field_serializer, field_validator, UUID4
 
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.domain.model.file_metadata import FileMetadata, ModelSummary
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.core_types import ColorRGBA
@@ -87,4 +88,12 @@ class Assembly(StrictBaseModel):
     material_override: Material | None = Field(
         default=None,
         description="Override material for all children; None = no override at this level",
+    )
+    file_metadata: FileMetadata | None = Field(
+        default=None,
+        description="File header metadata (STEP only); set on root assembly",
+    )
+    model_summary: ModelSummary | None = Field(
+        default=None,
+        description="Aggregate counts (assemblies, parts, instances, faces, edges, vertices)",
     )

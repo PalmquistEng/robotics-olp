@@ -26,6 +26,7 @@ from uuid import UUID
 
 import numpy as np
 from panda3d.core import (
+    ColorAttrib,
     Geom,
     GeomNode,
     GeomPoints,
@@ -601,13 +602,14 @@ class PandaAssemblyRenderer:
             )
 
         mesh_np = instance_np.attachNewNode(color_geom)
+        mesh_np.setAttrib(ColorAttrib.makeVertex())  # Use vertex colors from geometry
 
         if needs_transparency:
             mesh_np.setTransparency(TransparencyAttrib.MAlpha)
         else:
             mesh_np.setTransparency(TransparencyAttrib.MNone)
 
-        mesh_np.setTwoSided(False)
+        mesh_np.setTwoSided(True)
         mesh_np.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
 
         # -- GPU picking tags & shader inputs ------------------------------

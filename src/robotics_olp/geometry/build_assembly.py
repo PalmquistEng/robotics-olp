@@ -89,11 +89,45 @@ def _process_xcaf_label(
     linear_deflection: float,
     accumulated_transform: np.ndarray,
 ) -> ComponentInstance | Assembly | None:
-    """Recursively process an XCAF label into Assembly / ComponentInstance."""
+    """Recursively process an XCAF label into Assembly / ComponentInstance.
 
+    Handles three cases:
+      - Assembly labels → recurse into components
+      - Reference labels → extract transform, resolve to prototype, recurse
+        (IGES free shapes are references with transforms on the reference label)
+      - Simple shapes → build PartDefinition directly
+    """
     if shape_tool.IsAssembly(label):
         return _process_assembly_label(
             label, shape_tool, color_tool, cache, linear_deflection, accumulated_transform,
+        )
+
+    # Reference (e.g. IGES free shapes): extract transform and resolve to prototype
+    if shape_tool.IsReference(label):
+        shape = shape_tool.GetShape(label)
+        if shape.IsNull():
+            return None
+        local_transform = occ_location_to_4x4(shape.Location())
+        child_transform = accumulated_transform @ local_transform
+
+        ref_label = TDF_Label()
+        shape_tool.GetReferredShape(label, ref_label)
+
+        instance_name = _get_label_name(label) or _get_label_name(ref_label)
+        instance_color = get_instance_color(label)
+
+        if shape_tool.IsAssembly(ref_label):
+            sub_asm = _process_assembly_label(
+                ref_label, shape_tool, color_tool, cache, linear_deflection, child_transform,
+            )
+            if instance_name:
+                sub_asm.name = instance_name
+            return sub_asm
+
+        return _process_simple_shape_label(
+            ref_label, shape_tool, color_tool, cache, linear_deflection, child_transform,
+            instance_color_override=instance_color,
+            instance_name=instance_name,
         )
 
     # Simple shape (leaf)

@@ -5,8 +5,8 @@ Pipeline: extract_brep -> tessellate -> (optional color extraction) -> PartDefin
 Shape must already be meshed (e.g. after BRepMesh_IncrementalMesh).
 
 Two public constructors:
-  - build_part_with_xcaf_colors:  STEP/XCAF workflow (per-face colors)
-  - build_part_from_shape:        plain shape without colour metadata (IGES, generic)
+  - build_part_with_xcaf_colors:  XCAF workflow with per-face colors (STEP)
+  - build_part_from_shape:        plain shape with optional pre-computed face colors (IGES)
 """
 
 from __future__ import annotations
@@ -94,23 +94,39 @@ def build_part_from_shape(
     shape: TopoDS_Shape,
     *,
     name: str | None = None,
+    face_colors: list[ColorRGBA | None] | None = None,
 ) -> PartDefinition:
-    """Build a PartDefinition from a plain TopoDS_Shape (no XCAF colour data).
+    """Build a PartDefinition from a plain TopoDS_Shape with optional face colors.
 
-    Used for formats like IGES that lack colour/label metadata.
+    Used for IGES (healed single shape with per-face colors) and other formats
+    without direct XCAF label access.
+
+    Face orientations must already be correct (via OCC healing pipeline —
+    ShapeFix + solid building).  The tessellation code respects TopAbs_REVERSED
+    flags to produce correct triangle winding and normals.
+
     The shape must already be meshed before calling this function.
     """
     brep = extract_brep(shape)
     mesh = tessellate(shape, brep)
+
     volume_m3 = _compute_volume_m3(shape)
     metadata: dict[str, str] = {}
     if name:
         metadata["name"] = name
 
+    if face_colors is not None and any(c is not None for c in face_colors):
+        part_color = _resolve_part_color(face_colors, None)
+        stored_face_colors = face_colors
+    else:
+        part_color = _FALLBACK_GREY
+        stored_face_colors = None
+
     return PartDefinition(
         brep=brep,
         mesh=mesh,
-        visual=VisualProperties(color=_FALLBACK_GREY),
+        visual=VisualProperties(color=part_color),
+        face_colors=stored_face_colors,
         volume_m3=volume_m3,
         metadata=metadata,
     )

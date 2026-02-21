@@ -57,6 +57,7 @@ def _load_xcaf_document(
 
     reader = STEPCAFControl_Reader()
     reader.SetColorMode(True)
+    reader.SetMatMode(True)  # Required for FILL_AREA_STYLE / surface style colors
     reader.SetNameMode(True)
     reader.SetLayerMode(True)
 

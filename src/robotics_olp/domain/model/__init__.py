@@ -9,6 +9,7 @@ Layers (do not merge):
 """
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.file_metadata import FileMetadata, ModelSummary
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
 from robotics_olp.domain.model.material import Material
@@ -20,6 +21,8 @@ from robotics_olp.domain.model.visual import VisualProperties
 __all__ = [
     "Assembly",
     "ComponentInstance",
+    "FileMetadata",
+    "ModelSummary",
     "PartDefinition",
     "Material",
     "PickMode",

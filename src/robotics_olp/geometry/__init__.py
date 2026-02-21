@@ -10,9 +10,10 @@ from robotics_olp.geometry.brep import (
 )
 from robotics_olp.geometry.build_assembly import build_assembly_from_xcaf
 from robotics_olp.geometry.transform import occ_location_to_4x4, rigid_safe_4x4
-from robotics_olp.geometry.build_part import build_part_with_xcaf_colors
+from robotics_olp.geometry.build_part import build_part_from_shape, build_part_with_xcaf_colors
 from robotics_olp.geometry.color import get_face_colors, get_instance_color, get_shape_default_color
 from robotics_olp.geometry.shapes import create_box, create_pyramid, create_sphere
+from robotics_olp.geometry.iges import HealingStats, load_iges_healed_bodies
 from robotics_olp.geometry.step import load_step_as_assembly, load_step_as_part
 
 __all__ = [
@@ -21,6 +22,9 @@ __all__ = [
     "create_pyramid",
     "load_step_as_part",
     "load_step_as_assembly",
+    "load_iges_healed_bodies",
+    "HealingStats",
+    "build_part_from_shape",
     "build_part_with_xcaf_colors",
     "build_assembly_from_xcaf",
     "occ_location_to_4x4",

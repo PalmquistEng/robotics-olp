@@ -74,23 +74,33 @@ in vec4 vColor;
 
 out vec4 p3d_FragColor;
 
+vec3 srgb_to_linear(vec3 c) {
+    return pow(max(c, 0.0), vec3(2.2));
+}
+
+vec3 linear_to_srgb(vec3 c) {
+    return pow(max(c, 0.0), vec3(1.0 / 2.2));
+}
+
 void main() {
     vec3 N = normalize(vNormal);
+    if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(-vPos);
 
-    // Three-point lighting
+    vec3 albedo = srgb_to_linear(vColor.rgb);
+
+    // Three-point lighting (computed in linear space)
     vec3 L0 = normalize(vec3(0.8, 0.5, 0.9));    vec3 C0 = vec3(1.0, 0.98, 0.95);
     vec3 L1 = normalize(vec3(-0.6, -0.2, 0.5));   vec3 C1 = vec3(0.30, 0.32, 0.36);
     vec3 L2 = normalize(vec3(0.0, -0.8, 0.4));    vec3 C2 = vec3(0.35, 0.38, 0.42);
 
-    // Ambient + diffuse (unchanged)
-    vec3 color = vColor.rgb * 0.12;
+    vec3 color = albedo * 0.12;
     float d0 = max(dot(N, L0), 0.0);
-    color += vColor.rgb * C0 * d0;
+    color += albedo * C0 * d0;
     float d1 = max(dot(N, L1), 0.0);
-    color += vColor.rgb * C1 * d1;
+    color += albedo * C1 * d1;
     float d2 = max(dot(N, L2), 0.0);
-    color += vColor.rgb * C2 * d2;
+    color += albedo * C2 * d2;
 
     // Specular — key light only (avoids triangulation artifacts on curved surfaces)
     vec3 H0 = normalize(L0 + V);
@@ -102,7 +112,7 @@ void main() {
     float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 3.0);
     color += vec3(0.08, 0.10, 0.13) * fresnel;
 
-    p3d_FragColor = vec4(color, vColor.a);
+    p3d_FragColor = vec4(linear_to_srgb(color), vColor.a);
 }
 """
 

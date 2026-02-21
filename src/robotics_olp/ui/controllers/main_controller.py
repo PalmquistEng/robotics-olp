@@ -203,23 +203,66 @@ class MainController(QObject):
             self._selecting_from_viewport = False
 
     def _on_tree_selection_changed(self, current, _previous) -> None:  # noqa: ANN001
-        """When the user clicks an instance in the tree, highlight it in the viewport."""
+        """When the user clicks an item in the tree, highlight it and show properties."""
         if self._selecting_from_viewport or self._tree_model is None:
             return
         item = self._tree_model.itemFromIndex(current)
         if item is None:
+            self._show_root_or_empty()
             return
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(domain_obj, ComponentInstance):
+        if isinstance(domain_obj, ComponentInstance):
+            result = PickResult(
+                mode=PickMode.INSTANCE,
+                instance_id=domain_obj.id,
+            )
+            self._viewer.set_selection_highlight(result)
+            self._show_pick_result(result)
+        elif isinstance(domain_obj, Assembly):
+            self._viewer.set_selection_highlight(None)
+            if domain_obj.file_metadata is not None:
+                self._show_file_metadata(domain_obj)
+            else:
+                self._window.properties_table.setRowCount(0)
+        else:
             self._viewer.set_selection_highlight(None)
             self._window.properties_table.setRowCount(0)
-            return
-        result = PickResult(
-            mode=PickMode.INSTANCE,
-            instance_id=domain_obj.id,
-        )
-        self._viewer.set_selection_highlight(result)
-        self._show_pick_result(result)
+
+    def _show_root_or_empty(self) -> None:
+        """Show file metadata when nothing selected, if root has it."""
+        if self._assembly is not None and self._assembly.file_metadata is not None:
+            self._show_file_metadata(self._assembly)
+        else:
+            self._window.properties_table.setRowCount(0)
+
+    def _show_file_metadata(self, assembly: Assembly) -> None:
+        """Populate property table with File Information and Model Summary."""
+        props: list[tuple[str, str]] = []
+        meta = assembly.file_metadata
+        summary = assembly.model_summary
+
+        if meta is not None:
+            props.append(("File name", meta.file_name))
+            props.append(("Schema", meta.step_schema or "—"))
+            props.append(("Authoring system", meta.authoring_system or "—"))
+            if meta.export_date is not None:
+                props.append(("Export date", meta.export_date.strftime("%Y-%m-%d %H:%M")))
+            else:
+                props.append(("Export date", "—"))
+            props.append(("Author", meta.author or "—"))
+            props.append(("Organization", meta.organization or "—"))
+            props.append(("File size", meta.format_file_size()))
+            props.append(("", ""))  # separator
+
+        if summary is not None:
+            props.append(("Assemblies", f"{summary.assemblies:,}"))
+            props.append(("Parts", f"{summary.parts:,}"))
+            props.append(("Instances", f"{summary.instances:,}"))
+            props.append(("Faces", f"{summary.faces:,}"))
+            props.append(("Edges", f"{summary.edges:,}"))
+            props.append(("Vertices", f"{summary.vertices:,}"))
+
+        self._fill_table(props)
 
     def _show_pick_result(self, result: PickResult | None) -> None:
         table = self._window.properties_table
@@ -399,10 +442,10 @@ class MainController(QObject):
         self._instance_items.clear()
         self._build_instance_caches()
         model = QStandardItemModel()
-        header = self._assembly.name or "Assembly"
-        model.setHorizontalHeaderLabels([header])
-        for child in self._assembly.nodes:
-            self._populate_node(child, model.invisibleRootItem())
+        model.setHorizontalHeaderLabels(["Assembly"])
+
+        self._populate_node(self._assembly, model.invisibleRootItem())
+
         model.itemChanged.connect(self._on_item_changed)
 
         self._tree_model = model

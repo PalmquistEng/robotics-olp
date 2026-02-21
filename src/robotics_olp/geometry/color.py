@@ -3,6 +3,11 @@ XCAF color extraction: face colors, shape default color, instance color.
 
 All functions return plain RGBA tuples (float 0–1). No OCC types leak into domain.
 
+Two color sources (both checked):
+  1. XCAFDoc_ColorTool — label/sub-shape attributes (ColorSurf, ColorGen, ColorCurv)
+  2. XCAFPrs::CollectStyleSettings — presentation styles from STEP STYLED_ITEM
+     (fallback when ColorTool has no data; e.g. eDrawing-style files)
+
 pythonocc 7.9 SWIG note: label-based GetColor must be called as a static/class
 method (XCAFDoc_ColorTool.GetColor), not as an instance method on the color_tool.
 Shape-based queries work as instance methods on color_tool.
@@ -12,12 +17,14 @@ from __future__ import annotations
 
 import logging
 
-from OCC.Core.Quantity import Quantity_ColorRGBA
+from OCC.Core.Quantity import Quantity_Color, Quantity_ColorRGBA, Quantity_TOC_sRGB
 from OCC.Core.TDF import TDF_Label
 from OCC.Core.TopAbs import TopAbs_FACE
 from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopoDS import TopoDS_Shape, topods
-from OCC.Core.XCAFDoc import XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_ColorTool
+from OCC.Core.XCAFDoc import XCAFDoc_ColorCurv, XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_ColorTool
+from OCC.Core.XCAFPrs import XCAFPrs_IndexedDataMapOfShapeStyle, xcafprs
 
 from robotics_olp.core_types import ColorRGBA
 
@@ -25,9 +32,14 @@ _log = logging.getLogger(__name__)
 
 
 def _rgba_from_quantity(c: Quantity_ColorRGBA) -> ColorRGBA:
-    """Convert OCC Quantity_ColorRGBA to plain RGBA tuple."""
+    """Convert OCC Quantity_ColorRGBA to plain RGBA tuple (sRGB for display).
+
+    OCCT stores colors in linear RGB; STEP/IGES typically use sRGB. Use
+    Values(Quantity_TOC_sRGB) to get display-ready sRGB regardless of internal format.
+    """
     rgb = c.GetRGB()
-    return rgb.Red(), rgb.Green(), rgb.Blue(), c.Alpha()
+    r, g, b = rgb.Values(Quantity_TOC_sRGB)
+    return (r, g, b, c.Alpha())
 
 
 def get_face_colors(
@@ -39,24 +51,92 @@ def get_face_colors(
     """
     Extract per-face surface colors from XCAF.
 
-    Explores faces in TopAbs_FACE order (matching extract_brep / tessellate).
-    For each face, resolves its sub-shape label via FindSubShape, then queries
-    color using the static XCAFDoc_ColorTool.GetColor method.
+    Uses two sources (both checked):
+      1. XCAFDoc_ColorTool via FindSubShape + GetColor (label attributes)
+      2. XCAFPrs::CollectStyleSettings (presentation styles from STEP STYLED_ITEM)
+         — fallback when ColorTool has no data; required for some STEP files
+         that eDrawing and similar tools read correctly.
 
-    Returns list aligned with BRepModel.faces:
-      - ColorRGBA tuple if face has explicit surface color
-      - None if face has no color (caller falls back to part default)
+    Explores faces in TopAbs_FACE order (matching extract_brep / tessellate).
+    Returns list aligned with BRepModel.faces.
     """
+    # Source 1: XCAFDoc_ColorTool via sub-shape labels
     colors: list[ColorRGBA | None] = []
     exp = TopExp_Explorer(shape, TopAbs_FACE)
-
     while exp.More():
         face = topods.Face(exp.Current())
         face_color = _get_subshape_color(face, shape_label, shape_tool)
         colors.append(face_color)
         exp.Next()
 
+    # Source 2: XCAFPrs::CollectStyleSettings (STEP STYLED_ITEM presentation styles).
+    # Merge: ColorTool wins where it has data; style map fills in None gaps.
+    # This handles files where colors live in both label attributes AND
+    # solid-level STYLED_ITEMs (e.g. SolidWorks STEP exports).
+    n_missing = sum(1 for c in colors if c is None)
+    if n_missing > 0:
+        style_colors = _get_face_colors_from_style_map(shape, shape_label)
+        if style_colors:
+            for i, sc in enumerate(style_colors):
+                if colors[i] is None and sc is not None:
+                    colors[i] = sc
+
     return colors
+
+
+def _get_face_colors_from_style_map(
+    shape: TopoDS_Shape,
+    shape_label: TDF_Label,
+) -> list[ColorRGBA | None] | None:
+    """
+    Extract face colors from XCAFPrs::CollectStyleSettings.
+
+    CollectStyleSettings reads presentation styles (STEP STYLED_ITEM) which
+    carry solid-level and face-level colors. These may be the only color
+    source, or may complement XCAFDoc_ColorTool (which only finds sub-shape
+    label attributes). Returns None if no colors found.
+    """
+    settings = XCAFPrs_IndexedDataMapOfShapeStyle()
+    try:
+        xcafprs.CollectStyleSettings(shape_label, TopLoc_Location(), settings)
+    except Exception:
+        return None
+
+    if settings.Size() == 0:
+        return None
+
+    # Build face -> color map: for each styled shape, expand to faces
+    face_to_color: dict[int, ColorRGBA] = {}
+    for i in range(1, settings.Size() + 1):
+        styled_shape = settings.FindKey(i)
+        style = settings.FindFromIndex(i)
+        if not style.IsSetColorSurf() and not style.IsSetColorCurv():
+            continue
+        if style.IsSetColorSurf():
+            c = style.GetColorSurfRGBA()
+        else:
+            # GetColorCurv returns Quantity_Color (no RGBA variant available)
+            c = Quantity_ColorRGBA(style.GetColorCurv(), 1.0)
+        rgba = _rgba_from_quantity(c)
+
+        exp = TopExp_Explorer(styled_shape, TopAbs_FACE)
+        while exp.More():
+            face = topods.Face(exp.Current())
+            # Strip location for matching (map may have shapes with instance location)
+            key = hash(face.Located(TopLoc_Location()))
+            face_to_color[key] = rgba
+            exp.Next()
+
+    # Match our faces (TopExp order) to the map
+    result: list[ColorRGBA | None] = []
+    exp = TopExp_Explorer(shape, TopAbs_FACE)
+    while exp.More():
+        face = topods.Face(exp.Current())
+        key = hash(face.Located(TopLoc_Location()))
+        result.append(face_to_color.get(key))
+        exp.Next()
+
+    return result if any(c is not None for c in result) else None
 
 
 def _get_subshape_color(
@@ -73,13 +153,10 @@ def _get_subshape_color(
     c = Quantity_ColorRGBA()
 
     # Static call: XCAFDoc_ColorTool.GetColor(label, type, rgba)
-    # Prefer surface color for faces
-    if XCAFDoc_ColorTool.GetColor(sub_label, XCAFDoc_ColorSurf, c):
-        return _rgba_from_quantity(c)
-
-    # Fallback to general color on face label
-    if XCAFDoc_ColorTool.GetColor(sub_label, XCAFDoc_ColorGen, c):
-        return _rgba_from_quantity(c)
+    # Prefer surface color for faces, then general, then curve (some STEP files use curve)
+    for color_type in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
+        if XCAFDoc_ColorTool.GetColor(sub_label, color_type, c):
+            return _rgba_from_quantity(c)
 
     return None
 
@@ -97,11 +174,9 @@ def get_shape_default_color(
     c = Quantity_ColorRGBA()
 
     # Instance method: color_tool.GetColor(shape, type, rgba)
-    if color_tool.GetColor(shape, XCAFDoc_ColorSurf, c):  # type: ignore[union-attr]
-        return _rgba_from_quantity(c)
-
-    if color_tool.GetColor(shape, XCAFDoc_ColorGen, c):  # type: ignore[union-attr]
-        return _rgba_from_quantity(c)
+    for color_type in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
+        if color_tool.GetColor(shape, color_type, c):  # type: ignore[union-attr]
+            return _rgba_from_quantity(c)
 
     return None
 
@@ -121,10 +196,8 @@ def get_instance_color(
     """
     c = Quantity_ColorRGBA()
 
-    if XCAFDoc_ColorTool.GetColor(comp_label, XCAFDoc_ColorSurf, c):
-        return _rgba_from_quantity(c)
-
-    if XCAFDoc_ColorTool.GetColor(comp_label, XCAFDoc_ColorGen, c):
-        return _rgba_from_quantity(c)
+    for color_type in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
+        if XCAFDoc_ColorTool.GetColor(comp_label, color_type, c):
+            return _rgba_from_quantity(c)
 
     return None
