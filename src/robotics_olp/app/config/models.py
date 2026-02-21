@@ -143,8 +143,8 @@ class ViewerHighlightConfig(BaseModel):
 
     hover_face: ColorRGBA = (1.0, 1.0, 0.0, 0.7)  # Yellow, 70% opacity
     hover_line: ColorRGBA = (1.0, 1.0, 0.0, 1.0)  # Solid yellow
-    selection_face: ColorRGBA = (1.0, 0.3, 0.0, 0.7)  # Orange-red, 70%
-    selection_line: ColorRGBA = (1.0, 0.3, 0.0, 1.0)  # Solid orange-red
+    selection_face: ColorRGBA = (1.0, 0.4, 0.0, 0.7)  # Orange-red, 70%
+    selection_line: ColorRGBA = (1.0, 0.4, 0.0, 1.0)  # Solid orange-red
     highlight_line_thickness: float = 3.0  # Highlighted edge width in pixels
     depth_offset: int = 2  # Z-bias so highlights render on top
 

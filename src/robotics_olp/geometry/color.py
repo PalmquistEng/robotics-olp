@@ -8,6 +8,15 @@ Two color sources (both checked):
   2. XCAFPrs::CollectStyleSettings — presentation styles from STEP STYLED_ITEM
      (fallback when ColorTool has no data; e.g. eDrawing-style files)
 
+Known limitation — CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM:
+  STEP files can carry assembly-level instance color overrides via
+  CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM entities (AP214/AP242).  These
+  override a part's definition color for a specific assembly occurrence
+  (e.g. "this instance of the gearbox housing is green").  OCC's XCAF
+  transfer silently drops them — none of GetColor, GetInstanceColor, or
+  CollectStyleSettings return the overriding color.  Affected instances
+  fall back to the definition-level color instead.
+
 pythonocc 7.9 SWIG note: label-based GetColor must be called as a static/class
 method (XCAFDoc_ColorTool.GetColor), not as an instance method on the color_tool.
 Shape-based queries work as instance methods on color_tool.
