@@ -17,7 +17,7 @@ def rigid_safe_4x4(tr: np.ndarray) -> np.ndarray:
         det = np.linalg.det(tr)
         if not np.isfinite(det) or abs(det) < 0.5 or abs(det) > 1.5:
             return np.eye(4, dtype=np.float64)
-    except Exception:
+    except (np.linalg.LinAlgError, ValueError):
         return np.eye(4, dtype=np.float64)
     return tr
 

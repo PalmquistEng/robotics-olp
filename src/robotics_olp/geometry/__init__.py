@@ -1,5 +1,6 @@
 """Geometry layer: Open CASCADE (shapes, STEP, B-rep extraction, color extraction)."""
 
+from robotics_olp.geometry.aag import AAG, FaceIndex, build_aag, connected_components
 from robotics_olp.geometry.brep import (
     extract_brep,
     mesh_to_boundary_edges,
@@ -17,6 +18,10 @@ from robotics_olp.geometry.iges import HealingStats, load_iges_healed_bodies
 from robotics_olp.geometry.step import load_step_as_assembly, load_step_as_part
 
 __all__ = [
+    "AAG",
+    "FaceIndex",
+    "build_aag",
+    "connected_components",
     "create_box",
     "create_sphere",
     "create_pyramid",

@@ -2,34 +2,34 @@
 IGES file loading via Open CASCADE XCAF (color-aware) with full healing.
 
 Primary entry points:
-  - load_iges_healed_bodies: load, heal (sew → ShapeFix → solid), return
-    individual bodies with per-face colors.  This is the main entry for the
-    model loader.
+  - load_iges_healed_bodies: load, heal per-cluster, return individual bodies
+    with per-face colors.  This is the main entry for the model loader.
   - load_iges_xcaf: (low-level) read IGES into XCAF document.
 
-Healing pipeline (standard OpenCascade approach):
+Healing pipeline (professional IGES import approach):
   1. Load XCAF for color metadata (IGES entity 314)
-  2. Sew all free shapes (BRepBuilderAPI_Sewing — merges coincident edges)
-  3. ShapeFix_Shape — fixes face/wire orientation, edge tolerances
-  4. Upgrade closed shells to solids (BRepBuilderAPI_MakeSolid)
-     — guarantees outward normals via positive volume
-  5. Mesh and map pre-heal face colors by UV-midpoint proximity
+  2. Collect all faces into a compound
+  3. Build AAG (adjacency graph) from shared edges
+  4. Split into connected face clusters
+  5. Per cluster: sew → ShapeFix → solid building (outward normals via volume)
+  6. Mesh and map pre-heal face colors by UV-midpoint proximity
+
+Per-cluster sewing prevents cross-part sewing: faces from different logical
+parts that are geometrically touching are never merged into the same shell.
 
 IGES has no reliable assembly structure.  If the healing pipeline produces
-multiple bodies (solids / open shells), the model loader creates an artificial
-assembly to give users some structure.
+multiple bodies, the model loader creates an artificial assembly.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-from OCC.Core.BRep import BRep_Builder, BRep_Tool
+from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
 from OCC.Core.BRepGProp import brepgprop
@@ -41,7 +41,7 @@ from OCC.Core.Quantity import Quantity_ColorRGBA, Quantity_TOC_sRGB
 from OCC.Core.ShapeFix import ShapeFix_Shape
 from OCC.Core.TDF import TDF_LabelSequence
 from OCC.Core.TDocStd import TDocStd_Document
-from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_VERTEX
+from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_SHELL
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopoDS import TopoDS_Compound, TopoDS_Shape, topods
@@ -49,6 +49,7 @@ from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
 from OCC.Core.XCAFPrs import XCAFPrs_IndexedDataMapOfShapeStyle, xcafprs
 
 from robotics_olp.core_types import ColorRGBA
+from robotics_olp.geometry.aag import build_aag, connected_components
 
 if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
@@ -316,7 +317,7 @@ def load_iges_healed_bodies(
     linear_deflection: float = 0.1,
     sewing_tolerance: float = _DEFAULT_SEWING_TOLERANCE,
 ) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], HealingStats]:
-    """Load an IGES file, sew + heal, and return individual bodies.
+    """Load an IGES file, sew per-cluster, heal, and return individual bodies.
 
     Returns ``(bodies, body_face_colors, stats)`` where:
       - *bodies* is a list of individual solids, open shells, and (if any)
@@ -331,26 +332,24 @@ def load_iges_healed_bodies(
 
     Healing pipeline:
       1. Load XCAF for color metadata (IGES entity 314)
-      2. Collect face colors from all free shapes via CollectStyleSettings
-      3. Sew all shapes (BRepBuilderAPI_Sewing with proper config)
-      4. ShapeFix_Shape — fixes face/wire orientation, edge tolerances
-      5. Upgrade closed shells to solids (outward normals via positive volume)
-      6. Mesh the compound (all bodies share the triangulation)
-      7. Map pre-heal face colors to post-heal faces by UV-midpoint proximity,
-         separately for each body
+      2. Collect all free shapes into a compound
+      3. Build AAG (adjacency graph) from shared edges
+      4. Split into connected face clusters
+      5. Per cluster: sew → ShapeFix → try solid building
+      6. Mesh the result compound
+      7. Map pre-heal face colors per body by UV-midpoint proximity
     """
     doc, shape_tool, color_tool = load_iges_xcaf(file_path)
 
     labels = TDF_LabelSequence()
     shape_tool.GetFreeShapes(labels)
 
-    # Phase 1: Collect face colors + midpoints, add shapes to sewing
-    sewing = BRepBuilderAPI_Sewing(sewing_tolerance)
-    sewing.SetFaceMode(True)
-    sewing.SetFloatingEdgesMode(True)
-    sewing.SetNonManifoldMode(False)
-
+    # Phase 1: Collect face colors + midpoints, gather all free shapes
     pre_heal_data: list[tuple[tuple[float, float, float], ColorRGBA | None]] = []
+    all_compound = TopoDS_Compound()
+    cb = BRep_Builder()
+    cb.MakeCompound(all_compound)
+    n_free_shapes = 0
 
     for i in range(1, labels.Length() + 1):
         label = labels.Value(i)
@@ -358,7 +357,8 @@ def load_iges_healed_bodies(
         if shape.IsNull():
             continue
 
-        sewing.Add(shape)
+        cb.Add(all_compound, shape)
+        n_free_shapes += 1
 
         styled_colors = _collect_styled_face_colors(label)
 
@@ -372,33 +372,78 @@ def load_iges_healed_bodies(
                 pre_heal_data.append((mid, color))
             exp.Next()
 
-    # Phase 2: Sew
-    sewing.Perform()
-    sewn = sewing.SewedShape()
-
-    if sewn.IsNull():
-        raise ValueError(f"Sewing produced null shape for: {file_path}")
-
-    # Phase 3: Heal (ShapeFix + solid building)
-    compound, bodies, stats = _heal_shape(sewn)
+    # Phase 2: Build AAG and split into connected face clusters
+    # proximity_tolerance enables geometric matching for IGES loose surfaces
+    # that have coincident boundary curves without shared topology.
+    aag, face_index = build_aag(all_compound, proximity_tolerance=sewing_tolerance)
+    clusters = connected_components(aag)
 
     _log.info(
-        "IGES healed %d free shapes (%d faces) → %d solids, %d open shells, "
+        "IGES: %d free shapes, %d faces → %d connected clusters",
+        n_free_shapes,
+        aag.face_count,
+        len(clusters),
+    )
+
+    # Phase 3: Per-cluster sewing + healing
+    result_builder = BRep_Builder()
+    result_compound = TopoDS_Compound()
+    result_builder.MakeCompound(result_compound)
+
+    all_bodies: list[TopoDS_Shape] = []
+    stats = HealingStats()
+
+    for cluster_fids in clusters:
+        # Build a compound of this cluster's faces
+        cluster_compound = TopoDS_Compound()
+        ccb = BRep_Builder()
+        ccb.MakeCompound(cluster_compound)
+        for fid in cluster_fids:
+            ccb.Add(cluster_compound, face_index.face_shape(fid))
+
+        # Sew this cluster independently
+        sewing = BRepBuilderAPI_Sewing(sewing_tolerance)
+        sewing.SetFaceMode(True)
+        sewing.SetFloatingEdgesMode(True)
+        sewing.SetNonManifoldMode(False)
+        sewing.Add(cluster_compound)
+        sewing.Perform()
+        sewn = sewing.SewedShape()
+
+        if sewn.IsNull():
+            _log.warning("Cluster sewing produced null shape (%d faces)", len(cluster_fids))
+            continue
+
+        # Heal: ShapeFix + solid building
+        healed_compound, bodies, cluster_stats = _heal_shape(sewn)
+
+        stats.n_solids += cluster_stats.n_solids
+        stats.n_open_shells += cluster_stats.n_open_shells
+        stats.n_loose_faces += cluster_stats.n_loose_faces
+
+        for body in bodies:
+            result_builder.Add(result_compound, body)
+            all_bodies.append(body)
+
+    if not all_bodies:
+        raise ValueError(f"Healing produced no bodies for: {file_path}")
+
+    _log.info(
+        "IGES healed %d clusters → %d solids, %d open shells, "
         "%d loose faces → %d bodies",
-        labels.Length(),
-        len(pre_heal_data),
+        len(clusters),
         stats.n_solids,
         stats.n_open_shells,
         stats.n_loose_faces,
-        len(bodies),
+        len(all_bodies),
     )
 
-    # Phase 4: Mesh the compound (triangulates all sub-shapes in one pass)
-    BRepMesh_IncrementalMesh(compound, linear_deflection)
+    # Phase 4: Mesh all bodies in one pass
+    BRepMesh_IncrementalMesh(result_compound, linear_deflection)
 
     # Phase 5: Map colors per body
     body_face_colors = [
-        _map_colors_by_midpoint(body, pre_heal_data) for body in bodies
+        _map_colors_by_midpoint(body, pre_heal_data) for body in all_bodies
     ]
 
-    return bodies, body_face_colors, stats
+    return all_bodies, body_face_colors, stats
