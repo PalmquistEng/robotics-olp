@@ -419,6 +419,10 @@ class OffscreenPandaViewer(ShowBase):
         """Apply ghost mode: instances in *ghosted_ids* get reduced opacity; others normal."""
         self._renderer.set_ghosted_instances(ghosted_ids)
 
+    def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
+        """Show only instances in *visible_ids*; hide the rest. None = clear isolate."""
+        self._renderer.set_isolated_instances(visible_ids)
+
     # -- Picking -----------------------------------------------------------
 
     def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:

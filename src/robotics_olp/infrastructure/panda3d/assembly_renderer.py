@@ -74,6 +74,7 @@ class PandaAssemblyRenderer:
         self._instance_mesh_needs_transparency: dict[UUID, bool] = {}
         self._pick_registry: PickRegistry | None = None
         self._viewport_size: Point2 = (800.0, 600.0)
+        self._isolated_ids: set[UUID] | None = None
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -240,7 +241,60 @@ class PandaAssemblyRenderer:
             return
         node.show() if visible else node.hide()
 
+    def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
+        """Show only instances in *visible_ids*; hide the rest. None = clear isolate and show all."""
+        self._isolated_ids = visible_ids
+        H = self.config.highlight
+        ghost_color = Vec4(*H.ghost_color)
+        default_edge_color = Vec4(*self.config.edges.color)
+        default_edge_thickness = float(self.config.edges.thickness)
+        for instance_id, np in self._instance_nodes.items():
+            if visible_ids is None:
+                np.show(BOTH_CAMERA_MASK)
+                if np.getNumChildren() == 0:
+                    continue
+                mesh_np = np.getChild(0)
+                needs_transparency = self._instance_mesh_needs_transparency.get(instance_id, False)
+                mesh_np.setTransparency(
+                    TransparencyAttrib.MAlpha if needs_transparency else TransparencyAttrib.MNone
+                )
+                mesh_np.setDepthTest(True)
+                mesh_np.setDepthWrite(True)
+                mesh_np.setShaderInput("u_ghost_alpha", 1.0)
+                mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
+                if np.getNumChildren() > 1:
+                    edge_np = np.getChild(1)
+                    edge_np.setShaderInput("u_color", default_edge_color)
+                    edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
+                    edge_np.show(MAIN_CAMERA_MASK)
+            else:
+                visible = instance_id in visible_ids
+                if visible:
+                    np.show(BOTH_CAMERA_MASK)
+                    if np.getNumChildren() == 0:
+                        continue
+                    mesh_np = np.getChild(0)
+                    needs_transparency = self._instance_mesh_needs_transparency.get(
+                        instance_id, False
+                    )
+                    mesh_np.setTransparency(
+                        TransparencyAttrib.MAlpha if needs_transparency else TransparencyAttrib.MNone
+                    )
+                    mesh_np.setDepthTest(True)
+                    mesh_np.setDepthWrite(True)
+                    mesh_np.setShaderInput("u_ghost_alpha", 1.0)
+                    mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
+                    if np.getNumChildren() > 1:
+                        edge_np = np.getChild(1)
+                        edge_np.setShaderInput("u_color", default_edge_color)
+                        edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
+                        edge_np.show(MAIN_CAMERA_MASK)
+                else:
+                    np.hide(BOTH_CAMERA_MASK)
+
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
+        if self._isolated_ids is not None:
+            return
         H = self.config.highlight
         ghost_alpha = float(H.ghost_alpha)
         ghost_color = Vec4(*H.ghost_color)

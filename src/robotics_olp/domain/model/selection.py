@@ -21,6 +21,14 @@ class SelectionScope(Enum):
     INSTANCE = 2  # Single instance active; topology picks allowed; others ghosted
 
 
+class VisibilityMode(Enum):
+    """How non-selected geometry is shown: normal, ghosted, or isolated (hidden)."""
+
+    NORMAL = 0  # All visible; ghosting may dim some
+    GHOST = 1   # Selected scope normal; others dimmed (transparent)
+    ISOLATED = 2  # Only selected scope visible; others hidden
+
+
 class PickMode(Enum):
     INSTANCE = 1
     FACE = 2

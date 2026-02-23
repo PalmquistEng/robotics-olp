@@ -8,7 +8,7 @@ import pytest
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope
+from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode
 from robotics_olp.ui.selection_state_machine import (
     Action,
     EventType,
@@ -31,13 +31,14 @@ def _subtree(*ids):
 
 
 class TestTransitionClickEmpty:
-    """CLICK_EMPTY always goes to GLOBAL from any state."""
+    """CLICK_EMPTY: when not isolated goes to GLOBAL; when isolated clears selection only."""
 
     def test_from_global(self, root_assembly_id, instance_id):
         event = SelectionEvent(type=EventType.CLICK_EMPTY)
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -53,6 +54,7 @@ class TestTransitionClickEmpty:
         t = transition(
             SelectionScope.SUBASSEMBLY,
             asm_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -65,12 +67,30 @@ class TestTransitionClickEmpty:
         t = transition(
             SelectionScope.INSTANCE,
             instance_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
         )
         assert t.scope == SelectionScope.GLOBAL
         assert t.active_node_id is None
+
+    def test_from_instance_when_isolated_clears_selection_only(self, root_assembly_id, instance_id):
+        """CLICK_EMPTY when isolated keeps isolate; only clears selection."""
+        event = SelectionEvent(type=EventType.CLICK_EMPTY)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.ISOLATED,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == instance_id
+        assert t.visibility_mode == VisibilityMode.ISOLATED
+        assert (Action.APPLY_ISOLATE, None) not in t.actions
+        assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
 
 
 class TestTransitionViewportPick:
@@ -81,6 +101,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -94,6 +115,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -108,6 +130,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -124,6 +147,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.SUBASSEMBLY,
             asm_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -139,6 +163,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.SUBASSEMBLY,
             asm_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -153,6 +178,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.INSTANCE,
             instance_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id, other_id),
@@ -170,6 +196,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.INSTANCE,
             instance_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -190,6 +217,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.INSTANCE,
             instance_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -208,6 +236,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.INSTANCE,
             instance_id,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -222,6 +251,7 @@ class TestTransitionViewportPick:
         t = transition(
             SelectionScope.SUBASSEMBLY,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -240,6 +270,7 @@ class TestTransitionTreeSelect:
         t = transition(
             SelectionScope.INSTANCE,
             uuid4(),
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=lambda _: set(),
@@ -254,6 +285,7 @@ class TestTransitionTreeSelect:
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -266,6 +298,7 @@ class TestTransitionTreeSelect:
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=lambda _: set(),
@@ -279,6 +312,7 @@ class TestTransitionTreeSelect:
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
@@ -292,9 +326,76 @@ class TestTransitionTreeSelect:
         t = transition(
             SelectionScope.GLOBAL,
             None,
+            VisibilityMode.NORMAL,
             event,
             root_assembly_id=root_assembly_id,
             instances_in_subtree=lambda _: set(),
         )
         assert t.scope == SelectionScope.GLOBAL
         assert t.actions == []
+
+
+class TestTransitionIsolate:
+    """TREE_ISOLATE and TREE_SHOW_ALL."""
+
+    def test_tree_isolate_from_instance(self, root_assembly_id, instance_id):
+        event = SelectionEvent(type=EventType.TREE_ISOLATE)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.NORMAL,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == instance_id
+        assert t.visibility_mode == VisibilityMode.ISOLATED
+        assert any(a[0] == Action.APPLY_ISOLATE for a in t.actions)
+        visible = next(a[1] for a in t.actions if a[0] == Action.APPLY_ISOLATE)
+        assert visible == {instance_id}
+
+    def test_tree_isolate_from_subassembly(self, root_assembly_id, instance_id):
+        asm_id = uuid4()
+        event = SelectionEvent(type=EventType.TREE_ISOLATE)
+        t = transition(
+            SelectionScope.SUBASSEMBLY,
+            asm_id,
+            VisibilityMode.NORMAL,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.scope == SelectionScope.SUBASSEMBLY
+        assert t.active_node_id == asm_id
+        assert t.visibility_mode == VisibilityMode.ISOLATED
+        visible = next(a[1] for a in t.actions if a[0] == Action.APPLY_ISOLATE)
+        assert visible == {instance_id}
+
+    def test_tree_isolate_from_global_noop(self, root_assembly_id):
+        event = SelectionEvent(type=EventType.TREE_ISOLATE)
+        t = transition(
+            SelectionScope.GLOBAL,
+            None,
+            VisibilityMode.NORMAL,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=lambda _: set(),
+        )
+        assert t.scope == SelectionScope.GLOBAL
+        assert t.actions == []
+
+    def test_tree_show_all_goes_global(self, root_assembly_id, instance_id):
+        event = SelectionEvent(type=EventType.TREE_SHOW_ALL)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.ISOLATED,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.scope == SelectionScope.GLOBAL
+        assert t.active_node_id is None
+        assert t.visibility_mode == VisibilityMode.NORMAL
+        assert any(a[0] == Action.APPLY_ISOLATE and a[1] is None for a in t.actions)
