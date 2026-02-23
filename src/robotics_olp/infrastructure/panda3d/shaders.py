@@ -68,6 +68,9 @@ void main() {
 
 MESH_FRAG = """#version 410
 
+uniform float u_ghost_alpha;
+uniform vec3 u_ghost_color;
+
 in vec3 vNormal;
 in vec3 vPos;
 in vec4 vColor;
@@ -83,6 +86,10 @@ vec3 linear_to_srgb(vec3 c) {
 }
 
 void main() {
+    if (u_ghost_alpha < 0.99) {
+        p3d_FragColor = vec4(u_ghost_color, u_ghost_alpha);
+        return;
+    }
     vec3 N = normalize(vNormal);
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(-vPos);

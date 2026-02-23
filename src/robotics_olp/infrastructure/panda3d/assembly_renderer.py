@@ -311,6 +311,66 @@ def boundary_polylines(
     ]
 
 
+def face_boundary_polylines(mesh: MeshRepresentation, face_index: int) -> list[list[Point3]]:
+    """Boundary edges of a single face as polylines (one or more closed loops).
+
+    Uses face_triangle_ranges to restrict to the face's triangles, then
+    chains boundary edges (count == 1 within the face) by shared vertices.
+    """
+    from collections import defaultdict
+
+    if face_index < 0 or face_index >= len(mesh.face_triangle_ranges):
+        return []
+    tri_start, tri_end = mesh.face_triangle_ranges[face_index]
+    face_tris = mesh.triangles[tri_start:tri_end]
+    if not face_tris:
+        return []
+
+    edge_count: dict[tuple[int, int], int] = {}
+    for a, b, c in face_tris:
+        for i, j in ((a, b), (b, c), (c, a)):
+            key = (min(i, j), max(i, j))
+            edge_count[key] = edge_count.get(key, 0) + 1
+    boundary_idx = [(a, b) for (a, b), cnt in edge_count.items() if cnt == 1]
+    if not boundary_idx:
+        return []
+
+    adj: dict[int, list[int]] = defaultdict(list)
+    for a, b in boundary_idx:
+        adj[a].append(b)
+        adj[b].append(a)
+
+    used_edges: set[tuple[int, int]] = set()
+    chains: list[list[Point3]] = []
+
+    def walk(start: int, second: int) -> list[int]:
+        chain = [start]
+        prev, cur = start, second
+        while True:
+            ek = (min(prev, cur), max(prev, cur))
+            if ek in used_edges:
+                break
+            used_edges.add(ek)
+            chain.append(cur)
+            nbs = [n for n in adj[cur] if n != prev]
+            if not nbs:
+                break
+            prev, cur = cur, nbs[0]
+        return chain
+
+    for a, b in boundary_idx:
+        ek = (min(a, b), max(a, b))
+        if ek not in used_edges:
+            chains.append(walk(a, b))
+
+    verts = mesh.vertices
+    return [
+        [verts[i] for i in chain]
+        for chain in chains
+        if len(chain) >= 2
+    ]
+
+
 def build_boundary_to_brep_map(
     polys: list[list[Point3]],
     brep: BRepModel,
@@ -523,6 +583,7 @@ class PandaAssemblyRenderer:
             tuple[GeomNode, GeomNode | None, list[list[Point3]], list[int | None]],
         ] = {}
         self._instance_nodes: dict[UUID, NodePath] = {}
+        self._instance_mesh_needs_transparency: dict[UUID, bool] = {}
         self._pick_registry: PickRegistry | None = None
         self._viewport_size: Point2 = (800.0, 600.0)
 
@@ -604,6 +665,7 @@ class PandaAssemblyRenderer:
         mesh_np = instance_np.attachNewNode(color_geom)
         mesh_np.setAttrib(ColorAttrib.makeVertex())  # Use vertex colors from geometry
 
+        self._instance_mesh_needs_transparency[instance.id] = needs_transparency
         if needs_transparency:
             mesh_np.setTransparency(TransparencyAttrib.MAlpha)
         else:
@@ -611,6 +673,8 @@ class PandaAssemblyRenderer:
 
         mesh_np.setTwoSided(True)
         mesh_np.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
+        mesh_np.setShaderInput("u_ghost_alpha", 1.0)
+        mesh_np.setShaderInput("u_ghost_color", Vec4(0.48, 0.48, 0.5, 1.0))
 
         # -- GPU picking tags & shader inputs ------------------------------
         instance_np.show(BOTH_CAMERA_MASK)
@@ -642,6 +706,7 @@ class PandaAssemblyRenderer:
             edge_np.setShaderInput("u_viewport_size", LVecBase2f(*self._viewport_size))
             edge_np.setLightOff(2)
             edge_np.setTwoSided(True)
+            edge_np.setTransparency(TransparencyAttrib.MAlpha)
             edge_np.setDepthWrite(False)
             edge_np.setDepthOffset(E.depth_offset)
             edge_np.setBin(E.bin_name, E.bin_sort)
@@ -723,6 +788,46 @@ class PandaAssemblyRenderer:
             node.show()
         else:
             node.hide()
+
+    def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
+        """Ghost: uniform grey, alpha ~0.12, depth test on, depth write off; edges slightly dimmed."""
+        H = self.config.highlight
+        ghost_alpha = float(H.ghost_alpha)
+        ghost_color = Vec4(*H.ghost_color)
+        ghost_edge_color = Vec4(*H.ghost_edge_color)
+        ghost_edge_thickness = float(H.ghost_edge_thickness)
+        default_edge_color = Vec4(*self.config.edges.color)
+        default_edge_thickness = float(self.config.edges.thickness)
+        for instance_id, np in self._instance_nodes.items():
+            if np.getNumChildren() == 0:
+                continue
+            mesh_np = np.getChild(0)
+            if instance_id in ghosted_ids:
+                mesh_np.setTransparency(TransparencyAttrib.MAlpha)
+                mesh_np.setDepthTest(True)
+                mesh_np.setDepthWrite(False)
+                mesh_np.setShaderInput("u_ghost_alpha", ghost_alpha)
+                mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
+            else:
+                needs_transparency = self._instance_mesh_needs_transparency.get(instance_id, False)
+                mesh_np.setTransparency(TransparencyAttrib.MAlpha if needs_transparency else TransparencyAttrib.MNone)
+                mesh_np.setDepthTest(True)
+                mesh_np.setDepthWrite(True)
+                mesh_np.setShaderInput("u_ghost_alpha", 1.0)
+                mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
+            if np.getNumChildren() > 1:
+                edge_np = np.getChild(1)
+                if instance_id in ghosted_ids:
+                    if H.ghost_edges:
+                        edge_np.setShaderInput("u_color", ghost_edge_color)
+                        edge_np.setShaderInput("u_thickness_px", ghost_edge_thickness)
+                        edge_np.show(MAIN_CAMERA_MASK)
+                    else:
+                        edge_np.hide(MAIN_CAMERA_MASK)
+                else:
+                    edge_np.setShaderInput("u_color", default_edge_color)
+                    edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
+                    edge_np.show(MAIN_CAMERA_MASK)
 
     def set_pick_registry(self, registry: PickRegistry | None) -> None:
         """Attach a pick registry for GPU ID-buffer picking."""

@@ -24,7 +24,6 @@ multiple bodies, the model loader creates an artificial assembly.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -49,6 +48,7 @@ from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
 from OCC.Core.XCAFPrs import XCAFPrs_IndexedDataMapOfShapeStyle, xcafprs
 
 from robotics_olp.core_types import ColorRGBA
+from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.geometry.aag import build_aag, connected_components
 
 if TYPE_CHECKING:
@@ -59,8 +59,7 @@ _log = logging.getLogger(__name__)
 _DEFAULT_SEWING_TOLERANCE = 1e-3
 
 
-@dataclass
-class HealingStats:
+class HealingStats(StrictBaseModel):
     """Topology statistics from the IGES healing pipeline."""
 
     n_solids: int = 0

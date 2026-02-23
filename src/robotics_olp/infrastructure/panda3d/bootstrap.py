@@ -14,6 +14,19 @@ def init_graphics(
 ) -> None:
 
     loadPrcFileData("", "notify-level error")
+    # Panda3D internally converts GeomTriangles to triangle strips for
+    # rendering.  On macOS/Cocoa with our custom GLSL shaders this triggers
+    # harmless GL_INVALID_OPERATION (0x502) in two GSG draw paths:
+    #   - draw_tristrips_adj (line ~5855): glDrawArrays(GL_TRIANGLE_STRIP_ADJACENCY)
+    #     requires a geometry shader we don't have.
+    #   - draw_tristrips (line ~5682): glDrawArraysInstanced(GL_TRIANGLE_STRIP)
+    #     with instanced count mismatch.
+    # Both are Panda3D internals, not our code.  Rendering works because
+    # Panda3D falls through to a working code path.  Keeping gl-check-errors
+    # off to suppress the noise; set to #t for debugging new GL issues.
+    loadPrcFileData("", "gl-check-errors #f")
+    # Suppress the periodic GL error reports from the GSG (same harmless 0x502).
+    loadPrcFileData("", "notify-level-glgsg fatal")
 
     g = config.graphics
     gl_ver = g.gl_version.replace(",", " ")

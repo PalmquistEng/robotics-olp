@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import time
-from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, Qt
-from PySide6.QtGui import QAction, QStandardItem, QStandardItemModel
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt
+from PySide6.QtGui import QAction, QBrush, QColor, QPalette, QPainter, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
     QMenu,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidgetItem,
+    QTreeView,
 )
 
 from robotics_olp.app.config.models import AppConfig
@@ -24,27 +27,63 @@ from robotics_olp.domain.services.material_service import (
     compute_instance_mass,
     resolve_material,
 )
-from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope
 from robotics_olp.ui.material_dialog import MaterialDialog
+from robotics_olp.ui.selection_state_machine import (
+    Action,
+    EventType,
+    SelectionEvent,
+    transition,
+)
 
 if TYPE_CHECKING:
     from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
     from robotics_olp.ui.main_window import MainWindow
 
 
-class SelectionMode(Enum):
-    INSTANCE = auto()
-    FACE = auto()
-    EDGE = auto()
-    VERTEX = auto()
+class _TreeDelegate(QStyledItemDelegate):
+    """Paints tree rows without default selection highlight; branch area white, cell green/yellow by role."""
 
+    def __init__(self, tree: QTreeView) -> None:
+        super().__init__(tree)
+        self._tree = tree
 
-_SELECTION_TO_PICK: dict[SelectionMode, PickMode] = {
-    SelectionMode.INSTANCE: PickMode.INSTANCE,
-    SelectionMode.FACE: PickMode.FACE,
-    SelectionMode.EDGE: PickMode.EDGE,
-    SelectionMode.VERTEX: PickMode.VERTEX,
-}
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index,
+    ) -> None:
+        from PySide6.QtCore import QRect
+
+        opt = QStyleOptionViewItem(option)
+        opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
+        selected_id = self._tree.property("selectedInstanceId")
+        hover_id = self._tree.property("hoverInstanceId")
+        domain_obj = index.data(Qt.ItemDataRole.UserRole)
+        is_selected_row = (
+            selected_id is not None
+            and domain_obj is not None
+            and isinstance(domain_obj, ComponentInstance)
+            and domain_obj.id == selected_id
+        )
+        is_hover_row = (
+            hover_id is not None
+            and domain_obj is not None
+            and isinstance(domain_obj, ComponentInstance)
+            and domain_obj.id == hover_id
+        )
+        white = QColor(255, 255, 255)
+        green = QColor(0, 128, 0)
+        if index.column() == 0 and (is_selected_row or is_hover_row):
+            branch_rect = QRect(0, option.rect.y(), option.rect.left(), option.rect.height())
+            if branch_rect.width() > 0:
+                painter.fillRect(branch_rect, white)
+        if is_selected_row and not is_hover_row:
+            if index.column() == 0:
+                painter.fillRect(option.rect, green)
+            opt.palette.setColor(QPalette.ColorGroup.Normal, QPalette.ColorRole.Text, white)
+        super().paint(painter, opt, index)
 
 
 class MainController(QObject):
@@ -67,22 +106,20 @@ class MainController(QObject):
         self._instance_lookup: dict[object, ComponentInstance] = {}
         self._parent_chain_cache: dict[object, list[Assembly]] = {}
         self._updating_tree = False
-        self._selection_mode = SelectionMode.INSTANCE
         self._last_hover_key: tuple[object, ...] | None = None
         self._last_hover_pos: tuple[int, int] | None = None
         self._last_hover_time: float = 0.0
+        self._selection_key: tuple[object, ...] | None = None
+        self._selection_scope = SelectionScope.GLOBAL
+        self._active_node_id: object | None = None
+        self._tree_hover_item: QStandardItem | None = None
+        self._tree_selection_item: QStandardItem | None = None
         self._material_library = MaterialLibrary()
-
-        actions = window.select_mode_group.actions()
-        self._select_action_map: dict[QAction, SelectionMode] = dict(
-            zip(actions, SelectionMode, strict=False),
-        )
 
         self._selecting_from_viewport = False
 
         window.action_open.triggered.connect(self._on_open)
         window.action_exit.triggered.connect(self._on_exit)
-        window.select_mode_group.triggered.connect(self._on_select_mode_changed)
         window.viewport.pick_requested.connect(self._on_pick)
         window.viewport.hover_requested.connect(self._on_hover)
         window.viewport.hover_cleared.connect(self._on_hover_clear)
@@ -93,6 +130,90 @@ class MainController(QObject):
 
         window.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         window.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
+        tree_viewport = window.assembly_tree.viewport()
+        tree_viewport.setMouseTracking(True)
+        tree_viewport.installEventFilter(self)
+        window.assembly_tree.setItemDelegate(_TreeDelegate(window.assembly_tree))
+        window.assembly_tree.setStyleSheet(
+            "QTreeView { show-decoration-selected: 0; }\n"
+            "QTreeView::branch:selected { background-color: transparent; }\n"
+            "QTreeView::branch:has-children:selected { background-color: transparent; }"
+        )
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self._window.assembly_tree.viewport():
+            if event.type() == QEvent.Type.Leave:
+                self._clear_tree_hover()
+            elif event.type() == QEvent.Type.MouseMove:
+                self._on_tree_hover(event.pos())
+        return super().eventFilter(obj, event)
+
+    _TREE_GREEN = QColor(0, 128, 0)
+    _TREE_WHITE = QColor(255, 255, 255)
+
+    def _clear_tree_hover(self) -> None:
+        if self._tree_hover_item is not None:
+            if self._tree_hover_item is self._tree_selection_item:
+                self._tree_hover_item.setBackground(QBrush(self._TREE_GREEN))
+                self._tree_hover_item.setForeground(QBrush(self._TREE_WHITE))
+            else:
+                self._tree_hover_item.setBackground(QBrush())
+                self._tree_hover_item.setForeground(QBrush())
+            self._tree_hover_item = None
+        self._window.assembly_tree.setProperty("hoverInstanceId", None)
+        self._window.assembly_tree.viewport().update()
+        self._viewer.set_hover_highlight(None)
+        self._last_hover_key = None
+
+    def _set_selected_tree_item(self, item: QStandardItem | None) -> None:
+        """Set the tree row that shows selection (green background, white text). Clears previous unless it is the hover row."""
+        if self._tree_selection_item is not None and self._tree_selection_item is not self._tree_hover_item:
+            self._tree_selection_item.setBackground(QBrush())
+            self._tree_selection_item.setForeground(QBrush())
+        self._tree_selection_item = item
+        tree = self._window.assembly_tree
+        if item is not None:
+            item.setBackground(QBrush(self._TREE_GREEN))
+            item.setForeground(QBrush(self._TREE_WHITE))
+            domain = item.data(Qt.ItemDataRole.UserRole)
+            tree.setProperty("selectedInstanceId", domain.id if isinstance(domain, ComponentInstance) else None)
+        else:
+            tree.setProperty("selectedInstanceId", None)
+        tree.viewport().update()
+
+    def _on_tree_hover(self, viewport_pos: QPoint) -> None:
+        tree = self._window.assembly_tree
+        index = tree.indexAt(viewport_pos)
+        if not index.isValid() or self._tree_model is None:
+            self._clear_tree_hover()
+            return
+        item = self._tree_model.itemFromIndex(index)
+        if item is None:
+            self._clear_tree_hover()
+            return
+        domain_obj = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(domain_obj, ComponentInstance):
+            self._clear_tree_hover()
+            return
+        if domain_obj.id == tree.property("selectedInstanceId"):
+            self._clear_tree_hover()
+            return
+        if self._tree_hover_item is item:
+            return
+        if self._tree_hover_item is not None:
+            if self._tree_hover_item is self._tree_selection_item:
+                self._tree_hover_item.setBackground(QBrush(self._TREE_GREEN))
+                self._tree_hover_item.setForeground(QBrush(self._TREE_WHITE))
+            else:
+                self._tree_hover_item.setBackground(QBrush())
+                self._tree_hover_item.setForeground(QBrush())
+        self._tree_hover_item = item
+        item.setBackground(QBrush(QColor("yellow")))
+        self._window.assembly_tree.setProperty("hoverInstanceId", domain_obj.id)
+        self._window.assembly_tree.viewport().update()
+        result = PickResult(mode=PickMode.INSTANCE, instance_id=domain_obj.id)
+        self._viewer.set_hover_highlight(result)
+        self._last_hover_key = self._pick_key(result)
 
     # -- Menu actions ------------------------------------------------------
 
@@ -132,20 +253,6 @@ class MainController(QObject):
             self._viewer.set_view_preset(name)
             self._window.widget.statusBar().showMessage(f"View: {action.text()}", 3000)
 
-    # -- Selection mode ----------------------------------------------------
-
-    @property
-    def selection_mode(self) -> SelectionMode:
-        return self._selection_mode
-
-    def _on_select_mode_changed(self, action: QAction) -> None:
-        mode = self._select_action_map.get(action)
-        if mode is None:
-            return
-        self._selection_mode = mode
-        label = action.text()
-        self._window.widget.statusBar().showMessage(f"Selection: {label}", 3000)
-
     # -- Hover & Picking ---------------------------------------------------
 
     _HOVER_INTERVAL_S = 0.033  # ~30 Hz
@@ -156,6 +263,74 @@ class MainController(QObject):
             return None
         return (result.mode, result.instance_id, result.face_index,
                 result.edge_index, result.vertex_index)
+
+    def _instances_in_subtree(self, assembly_id: object) -> set[object]:
+        """Instance IDs whose parent chain contains the given assembly (they are in its subtree)."""
+        out: set[object] = set()
+        for iid, chain in self._parent_chain_cache.items():
+            if any(a.id == assembly_id for a in chain):
+                out.add(iid)
+        return out
+
+    def _apply_ghost_for_scope(self) -> None:
+        """Apply ghost state from current scope and active_node_id."""
+        if self._selection_scope == SelectionScope.GLOBAL:
+            self._viewer.set_ghosted_instances(set())
+            return
+        if self._selection_scope == SelectionScope.SUBASSEMBLY and self._active_node_id is not None:
+            active = self._instances_in_subtree(self._active_node_id)
+            all_iids = set(self._instance_lookup.keys())
+            ghosted = all_iids - active
+            self._viewer.set_ghosted_instances(ghosted)
+            return
+        if self._selection_scope == SelectionScope.INSTANCE and self._active_node_id is not None:
+            all_iids = set(self._instance_lookup.keys())
+            ghosted = all_iids - {self._active_node_id}
+            self._viewer.set_ghosted_instances(ghosted)
+            return
+        self._viewer.set_ghosted_instances(set())
+
+    def _dispatch_selection_event(self, event: SelectionEvent) -> None:
+        """Run state machine transition and execute returned actions."""
+        t = transition(
+            self._selection_scope,
+            self._active_node_id,
+            event,
+            root_assembly_id=self._assembly.id if self._assembly else None,
+            instances_in_subtree=self._instances_in_subtree,
+        )
+        self._selection_scope = t.scope
+        self._active_node_id = t.active_node_id
+        for act, payload in t.actions:
+            self._execute_action(act, payload)
+
+    def _execute_action(self, action: Action, payload: object) -> None:
+        """Execute one action returned by the state machine."""
+        if action == Action.APPLY_GHOST:
+            self._apply_ghost_for_scope()
+        elif action == Action.SET_SELECTION_HIGHLIGHT:
+            self._selection_key = self._pick_key(payload) if payload is not None else None
+            # Instance selection: no green highlight; geometry stays as-is. Only topology gets highlight.
+            if payload is not None and isinstance(payload, PickResult) and payload.mode == PickMode.INSTANCE:
+                self._viewer.set_selection_highlight(None)
+            else:
+                self._viewer.set_selection_highlight(payload)
+            self._viewer.set_hover_highlight(None)
+            self._last_hover_key = None
+        elif action == Action.CLEAR_TREE_SELECTION:
+            self._set_selected_tree_item(None)
+            self._window.assembly_tree.clearSelection()
+        elif action == Action.SYNC_TREE_TO_INSTANCE:
+            self._select_tree_instance(payload)
+            self._set_selected_tree_item(self._instance_items.get(payload))
+        elif action == Action.SHOW_PICK_RESULT:
+            self._show_pick_result(payload)
+        elif action == Action.SHOW_ROOT_OR_EMPTY:
+            self._show_root_or_empty()
+        elif action == Action.SHOW_FILE_METADATA:
+            self._show_file_metadata(payload)
+        elif action == Action.CLEAR_PROPERTIES:
+            self._window.properties_table.setRowCount(0)
 
     def _on_hover(self, px: int, py: int) -> None:
         pos = (px, py)
@@ -168,12 +343,19 @@ class MainController(QObject):
             return
         self._last_hover_time = now
 
-        pick_mode = _SELECTION_TO_PICK[self._selection_mode]
-        result = self._viewer.pick(px, py, pick_mode)
+        if self._selection_scope == SelectionScope.INSTANCE:
+            result = self._viewer.pick_topology_priority(px, py)
+            if result is not None and result.instance_id != self._active_node_id:
+                result = None
+        else:
+            result = self._viewer.pick(px, py, PickMode.INSTANCE)
         key = self._pick_key(result)
         if key == self._last_hover_key:
             return
         self._last_hover_key = key
+        if key is not None and key == self._selection_key:
+            self._viewer.set_hover_highlight(None)
+            return
         self._viewer.set_hover_highlight(result)
 
     def _on_hover_clear(self) -> None:
@@ -182,10 +364,15 @@ class MainController(QObject):
         self._viewer.set_hover_highlight(None)
 
     def _on_pick(self, px: int, py: int) -> None:
-        pick_mode = _SELECTION_TO_PICK[self._selection_mode]
-        result = self._viewer.pick(px, py, pick_mode)
-        self._viewer.set_selection_highlight(result)
-        self._show_pick_result(result)
+        if self._selection_scope == SelectionScope.INSTANCE:
+            result = self._viewer.pick_topology_priority(px, py)
+        else:
+            result = self._viewer.pick(px, py, PickMode.INSTANCE)
+        if result is None:
+            event = SelectionEvent(type=EventType.CLICK_EMPTY)
+        else:
+            event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=result)
+        self._dispatch_selection_event(event)
 
     def _select_tree_instance(self, instance_id: object) -> None:
         """Highlight the matching instance in the assembly tree."""
@@ -203,30 +390,24 @@ class MainController(QObject):
             self._selecting_from_viewport = False
 
     def _on_tree_selection_changed(self, current, _previous) -> None:  # noqa: ANN001
-        """When the user clicks an item in the tree, highlight it and show properties."""
+        """When the user clicks an item in the tree, dispatch to state machine."""
         if self._selecting_from_viewport or self._tree_model is None:
             return
         item = self._tree_model.itemFromIndex(current)
         if item is None:
-            self._show_root_or_empty()
+            self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))
             return
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(domain_obj, ComponentInstance):
-            result = PickResult(
-                mode=PickMode.INSTANCE,
-                instance_id=domain_obj.id,
+            self._dispatch_selection_event(
+                SelectionEvent(type=EventType.TREE_SELECT_INSTANCE, instance=domain_obj),
             )
-            self._viewer.set_selection_highlight(result)
-            self._show_pick_result(result)
         elif isinstance(domain_obj, Assembly):
-            self._viewer.set_selection_highlight(None)
-            if domain_obj.file_metadata is not None:
-                self._show_file_metadata(domain_obj)
-            else:
-                self._window.properties_table.setRowCount(0)
+            self._dispatch_selection_event(
+                SelectionEvent(type=EventType.TREE_SELECT_ASSEMBLY, assembly=domain_obj),
+            )
         else:
-            self._viewer.set_selection_highlight(None)
-            self._window.properties_table.setRowCount(0)
+            self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))
 
     def _show_root_or_empty(self) -> None:
         """Show file metadata when nothing selected, if root has it."""
@@ -269,11 +450,13 @@ class MainController(QObject):
         table.setRowCount(0)
 
         if result is None:
+            self._set_selected_tree_item(None)
             self._window.assembly_tree.clearSelection()
             self._window.widget.statusBar().showMessage("No selection", 3000)
             return
 
         self._select_tree_instance(result.instance_id)
+        self._set_selected_tree_item(self._instance_items.get(result.instance_id))
         instance = self._find_instance(result.instance_id)
 
         props: list[tuple[str, str]] = []
@@ -438,6 +621,16 @@ class MainController(QObject):
     def _build_tree(self) -> None:
         if self._assembly is None:
             return
+
+        self._selection_scope = SelectionScope.GLOBAL
+        self._active_node_id = None
+        self._tree_selection_item = None
+        self._tree_hover_item = None
+        self._last_hover_key = None
+        tree = self._window.assembly_tree
+        tree.setProperty("selectedInstanceId", None)
+        tree.setProperty("hoverInstanceId", None)
+        tree.viewport().update()
 
         self._instance_items.clear()
         self._build_instance_caches()

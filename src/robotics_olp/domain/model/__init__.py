@@ -15,7 +15,7 @@ from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.mesh_model import FaceTriangleRange, MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope
 from robotics_olp.domain.model.visual import VisualProperties
 
 __all__ = [
@@ -27,6 +27,7 @@ __all__ = [
     "Material",
     "PickMode",
     "PickResult",
+    "SelectionScope",
     "BRepModel",
     "Face",
     "Edge",

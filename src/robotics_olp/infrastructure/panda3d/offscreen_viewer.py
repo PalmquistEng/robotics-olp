@@ -385,6 +385,10 @@ class OffscreenPandaViewer(ShowBase):
                 HighlightManager.clear_highlight(self._selection_highlight_np)
                 self._selection_instance_id = None
 
+    def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
+        """Apply ghost mode: instances in *ghosted_ids* get reduced opacity; others normal."""
+        self._renderer.set_ghosted_instances(ghosted_ids)
+
     # -- Picking -----------------------------------------------------------
 
     def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
@@ -410,6 +414,14 @@ class OffscreenPandaViewer(ShowBase):
         if pick_id == 0:
             return None
         return self._pick_registry.lookup(pick_id)
+
+    def pick_topology_priority(self, x: int, y: int) -> PickResult | None:
+        """Pick with priority: vertex, then edge, then face. Returns first hit."""
+        for mode in (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE):
+            result = self.pick(x, y, mode)
+            if result is not None:
+                return result
+        return None
 
     def resolve_brep_edge_index(
         self, part: PartDefinition, boundary_edge_index: int,

@@ -1,8 +1,8 @@
 """Highlight rendering for hover and selection feedback.
 
-Builds semi-transparent overlay geometry (faces, edges, vertices) on top
-of the assembly to visualise the current hover or selection state.
-Geometry is cached per part to avoid rebuilding on repeated hovers.
+Builds overlay geometry (faces, edges, vertices) for topology hover/selection.
+Instance selection has no overlay (geometry stays as-is). Geometry is cached
+per part to avoid rebuilding on repeated hovers.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.panda3d.assembly_renderer import (
     PandaAssemblyRenderer,
     build_edge_geom,
+    face_boundary_polylines,
 )
 
 if TYPE_CHECKING:
@@ -103,10 +104,6 @@ class HighlightManager:
     # -- Colour helpers ----------------------------------------------------
 
     @property
-    def _hover_face(self) -> Vec4:
-        return Vec4(*self._config.hover_face)
-
-    @property
     def _hover_line(self) -> Vec4:
         return Vec4(*self._config.hover_line)
 
@@ -118,42 +115,44 @@ class HighlightManager:
     def _sel_line(self) -> Vec4:
         return Vec4(*self._config.selection_line)
 
+    def _attach_boundary_edges(
+        self,
+        instance: ComponentInstance,
+        parent: NodePath,
+        polylines: list[list[Point3]],
+        *,
+        is_hover: bool,
+    ) -> None:
+        """Draw boundary polylines as highlighted edges (3px, hover or selection boundary color)."""
+        if not polylines:
+            return
+        node = build_edge_geom(polylines)
+        if node is None:
+            return
+        color = self._config.hover_line if is_hover else self._config.selection_boundary_line
+        edge_np = parent.attachNewNode(node.makeCopy())
+        src_np = self._renderer.get_instance_np(instance.id)
+        if src_np is not None:
+            edge_np.setMat(src_np.getMat())
+        self._apply_edge_shader(edge_np, self._config.highlight_boundary_thickness, color)
+        edge_np.setBin("fixed", 100)
+        edge_np.setDepthTest(False)
+        edge_np.setDepthWrite(False)
+        edge_np.setDepthOffset(0)
+
     # -- Instance ----------------------------------------------------------
 
     def _highlight_instance(
         self, instance: ComponentInstance, parent: NodePath, *, is_hover: bool,
     ) -> None:
+        """Hover: yellow boundary edges only. Selection: no overlay (instance stays as-is)."""
+        if not is_hover:
+            return
         src_np = self._renderer.get_instance_np(instance.id)
         if src_np is None:
             return
-
-        cache_key = (instance.part.id, "instance", 0)
-        node = self._geom_cache.get(cache_key)
-        if node is None:
-            mesh = instance.part.mesh
-            n = len(mesh.vertices)
-            if n == 0:
-                return
-            vdata = GeomVertexData("inst_hl", GeomVertexFormat.getV3(), Geom.UHStatic)
-            vdata.uncleanSetNumRows(n)
-            buf = array.array("f")
-            for v in mesh.vertices:
-                buf.extend(v)
-            memoryview(vdata.modifyArray(0)).cast("B")[:] = bytes(buf)
-            prim = GeomTriangles(Geom.UHStatic)
-            for a, b, c in mesh.triangles:
-                prim.addVertices(a, b, c)
-            geom = Geom(vdata)
-            geom.addPrimitive(prim)
-            node = GeomNode("inst_hl")
-            node.addGeom(geom)
-            self._geom_cache[cache_key] = node
-
-        color = self._hover_face if is_hover else self._sel_face
-        inst_np = parent.attachNewNode(node.makeCopy())
-        if src_np is not None:
-            inst_np.setMat(src_np.getMat())
-        self._apply_face_attribs(inst_np, color)
+        polylines = self._renderer.get_boundary_polylines(instance.part)
+        self._attach_boundary_edges(instance, parent, polylines, is_hover=True)
 
     # -- Face --------------------------------------------------------------
 
@@ -193,6 +192,11 @@ class HighlightManager:
         *,
         is_hover: bool,
     ) -> None:
+        if is_hover:
+            polylines = face_boundary_polylines(instance.part.mesh, face_index)
+            self._attach_boundary_edges(instance, parent, polylines, is_hover=True)
+            return
+
         cache_key = (instance.part.id, "face", face_index)
         node = self._geom_cache.get(cache_key)
         if node is None:
@@ -201,12 +205,13 @@ class HighlightManager:
                 return
             self._geom_cache[cache_key] = node
 
-        color = self._hover_face if is_hover else self._sel_face
         face_np = parent.attachNewNode(node.makeCopy())
         src_np = self._renderer.get_instance_np(instance.id)
         if src_np is not None:
             face_np.setMat(src_np.getMat())
-        self._apply_face_attribs(face_np, color)
+        self._apply_face_attribs(face_np, self._sel_face)
+        polylines = face_boundary_polylines(instance.part.mesh, face_index)
+        self._attach_boundary_edges(instance, parent, polylines, is_hover=False)
 
     # -- Edge --------------------------------------------------------------
 
@@ -239,9 +244,9 @@ class HighlightManager:
             edge_np.setMat(src_np.getMat())
         self._apply_edge_shader(edge_np, self._config.highlight_line_thickness, color)
         edge_np.setBin("fixed", 100)
-        edge_np.setDepthTest(True)
+        edge_np.setDepthTest(False)
         edge_np.setDepthWrite(False)
-        edge_np.setDepthOffset(self._config.depth_offset)
+        edge_np.setDepthOffset(0)
 
     # -- Vertex ------------------------------------------------------------
 
@@ -276,18 +281,19 @@ class HighlightManager:
             vert_np.setMat(src_np.getMat())
         self._apply_edge_shader(vert_np, 5.0, color)
         vert_np.setBin("fixed", 100)
-        vert_np.setDepthTest(True)
+        vert_np.setDepthTest(False)
         vert_np.setDepthWrite(False)
-        vert_np.setDepthOffset(3)
+        vert_np.setDepthOffset(0)
 
     # -- Shared attrib helper ----------------------------------------------
 
     def _apply_face_attribs(self, np_: NodePath, color: Vec4) -> None:
+        """Semi-transparent face overlay; depth test on so it does not show through other geometry."""
         np_.setShaderOff(2)
         np_.setLightOff(2)
         np_.setColor(color, 2)
         np_.setTransparency(TransparencyAttrib.MAlpha)
-        np_.setBin("fixed", 100)
+        np_.setBin("transparent", 10)
         np_.setDepthTest(True)
         np_.setDepthWrite(False)
         np_.setDepthOffset(self._config.depth_offset)

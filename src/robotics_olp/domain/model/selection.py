@@ -1,26 +1,34 @@
 """
-Selection model: what entity was picked / hovered in the viewport.
-
-These are domain concepts — they describe *what* was selected, not *how*
-the selection was performed (GPU pick, ray cast, etc.).
+Selection model: what entity was picked / hovered in the viewport,
+and the hierarchical scope that governs allowed picks and ghosting.
 """
 
 from __future__ import annotations
 
-from enum import Enum, auto
+from enum import Enum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
+
+from robotics_olp.domain.model.base import StrictBaseModel
+
+
+class SelectionScope(Enum):
+    """Hierarchical selection scope: governs allowed picks and ghost mode."""
+
+    GLOBAL = 0  # No active node; instance picks only; no ghosting
+    SUBASSEMBLY = 1  # Sub-assembly active; instance picks within subtree; outside ghosted
+    INSTANCE = 2  # Single instance active; topology picks allowed; others ghosted
 
 
 class PickMode(Enum):
-    INSTANCE = auto()
-    FACE = auto()
-    EDGE = auto()
-    VERTEX = auto()
+    INSTANCE = 1
+    FACE = 2
+    EDGE = 3
+    VERTEX = 4
 
 
-class PickResult(BaseModel):
+class PickResult(StrictBaseModel):
     """Immutable record of a selection / pick event."""
 
     model_config = ConfigDict(frozen=True)
