@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QSplitter,
-    QTableWidget,
     QTabWidget,
     QToolBar,
     QToolButton,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from robotics_olp.ui.widgets.panda_viewport import PandaViewport
+from robotics_olp.ui.widgets.property_panel import PropertyPanel
 
 _UI_PATH = Path(__file__).parent / "main_window.ui"
 
@@ -39,7 +39,7 @@ class MainWindow:
 
         self.assembly_tree: QTreeView = self._window.findChild(QTreeView, "assemblyTree")  # type: ignore[assignment]
         self.properties_panel: QTabWidget = self._window.findChild(QTabWidget, "propertiesPanel")  # type: ignore[assignment]
-        self.properties_table: QTableWidget = self._window.findChild(QTableWidget, "propertiesTable")  # type: ignore[assignment]
+        self._replace_properties_table_with_panel()
         self.action_open: QAction = self._window.findChild(QAction, "actionOpen")  # type: ignore[assignment]
         self.action_exit: QAction = self._window.findChild(QAction, "actionExit")  # type: ignore[assignment]
 
@@ -147,9 +147,21 @@ class MainWindow:
         left_splitter.setStretchFactor(1, 0)
         left_splitter.setSizes([500, 300])
 
-        self.properties_table.horizontalHeader().setStretchLastSection(True)
-
         return viewport
+
+    def _replace_properties_table_with_panel(self) -> None:
+        """Replace the legacy QTableWidget with the structured PropertyPanel."""
+        from PySide6.QtWidgets import QTableWidget
+
+        table = self._window.findChild(QTableWidget, "propertiesTable")
+        if table is None:
+            return
+        layout = table.parent().layout()
+        layout.removeWidget(table)
+        table.setParent(None)
+        table.deleteLater()
+        self.property_panel = PropertyPanel()
+        layout.addWidget(self.property_panel)
 
     @property
     def widget(self) -> QMainWindow:

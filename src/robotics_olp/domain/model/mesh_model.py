@@ -141,3 +141,24 @@ class MeshRepresentation(StrictBaseModel):
             + v1[:, 0] * (v2[:, 1] * v0[:, 2] - v2[:, 2] * v0[:, 1])
             + v2[:, 0] * (v0[:, 1] * v1[:, 2] - v0[:, 2] * v1[:, 1])
         ) / 6.0))
+
+    def center_of_gravity(self) -> Point3 | None:
+        """Volume-weighted centroid (COG) in mm. None if empty or zero volume."""
+        if not self.vertices or not self.triangles:
+            return None
+        verts = np.array(self.vertices, dtype=np.float64)
+        tris = np.array(self.triangles, dtype=np.int32)
+        v0 = verts[tris[:, 0]]
+        v1 = verts[tris[:, 1]]
+        v2 = verts[tris[:, 2]]
+        signed_vol = (
+            v0[:, 0] * (v1[:, 1] * v2[:, 2] - v1[:, 2] * v2[:, 1])
+            + v1[:, 0] * (v2[:, 1] * v0[:, 2] - v2[:, 2] * v0[:, 1])
+            + v2[:, 0] * (v0[:, 1] * v1[:, 2] - v0[:, 2] * v1[:, 1])
+        ) / 6.0
+        total_vol = float(np.sum(signed_vol))
+        if abs(total_vol) < 1e-15:
+            return None
+        centroid = (v0 + v1 + v2) / 4.0
+        cog = np.sum(centroid * signed_vol[:, np.newaxis], axis=0) / total_vol
+        return (float(cog[0]), float(cog[1]), float(cog[2]))

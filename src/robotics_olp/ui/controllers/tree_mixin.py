@@ -144,6 +144,7 @@ class TreeMixin:
         """Pre-compute instance-by-ID and parent-chain lookups for the current assembly."""
         self._instance_lookup.clear()
         self._parent_chain_cache.clear()
+        self._assembly_parent_chain_cache.clear()
         if self._assembly is None:
             return
 
@@ -152,6 +153,7 @@ class TreeMixin:
                 self._instance_lookup[node.id] = node
                 self._parent_chain_cache[node.id] = list(chain)
             else:
+                self._assembly_parent_chain_cache[node.id] = list(chain)[1:]
                 new_chain = [*chain, node]
                 for child in node.nodes:
                     _walk(child, new_chain)
@@ -160,6 +162,10 @@ class TreeMixin:
 
     def _get_parent_chain(self, instance: ComponentInstance) -> list[Assembly] | None:
         return self._parent_chain_cache.get(instance.id)
+
+    def _get_assembly_parent_chain(self, assembly: Assembly) -> list[Assembly]:
+        """Parent chain for an assembly (ancestors excluding root), for material/COG resolution."""
+        return self._assembly_parent_chain_cache.get(assembly.id, [])
 
     def _find_instance(self, instance_id: object) -> ComponentInstance | None:
         return self._instance_lookup.get(instance_id)
@@ -209,6 +215,7 @@ class TreeMixin:
         self._window.assembly_tree.selectionModel().currentChanged.connect(
             self._on_tree_selection_changed,
         )
+        self._show_file_metadata(self._assembly)
 
     def _populate_node(
         self,

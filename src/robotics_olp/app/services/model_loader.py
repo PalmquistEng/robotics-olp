@@ -75,6 +75,7 @@ def _attach_step_metadata(assembly: Assembly, path: Path) -> None:
         export_date=header.get("export_date"),
         author=header.get("author"),
         organization=header.get("organization"),
+        units=header.get("units") or "mm",
     )
     assembly.file_metadata = file_metadata
     assembly.model_summary = compute_model_summary(assembly)
@@ -113,6 +114,7 @@ def _load_iges_as_assembly(file_path: str | Path, config: CadConfig) -> Assembly
         name = path.stem if single_body else f"Part {i}"
         part = build_part_from_shape(body, name=name, face_colors=colors)
         part.metadata["topology"] = stats.topology_label
+        part.metadata["watertight"] = "Yes" if stats.is_watertight else "No"
         nodes.append(ComponentInstance(name=name, part=part))
 
     assembly = Assembly(name=path.stem, nodes=nodes)
@@ -128,5 +130,6 @@ def _attach_iges_metadata(assembly: Assembly, path: Path) -> None:
         file_path=str(path.resolve()) if path.exists() else None,
         file_size_bytes=file_size,
         step_schema="IGES",
+        units="mm",
     )
     assembly.model_summary = compute_model_summary(assembly)

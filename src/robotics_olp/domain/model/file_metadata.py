@@ -30,6 +30,10 @@ class FileMetadata(StrictBaseModel):
     export_date: datetime | None = Field(default=None, description="Export timestamp from header")
     author: str | None = Field(default=None, description="Author from header")
     organization: str | None = Field(default=None, description="Organization from header")
+    units: str | None = Field(
+        default=None,
+        description="Length units from file (e.g. mm, m, inch); None when unknown",
+    )
 
     def format_file_size(self) -> str:
         """Human-readable file size."""

@@ -98,7 +98,7 @@ class SelectionMixin:
         elif action == Action.SHOW_FILE_METADATA:
             self._show_file_metadata(payload)
         elif action == Action.CLEAR_PROPERTIES:
-            self._window.properties_table.setRowCount(0)
+            self._window.property_panel.clear()
 
     def _update_isolate_ui(self) -> None:
         """Update tree dimming and status bar when isolate state changes."""

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.TDF import TDF_Label
+from OCC.Core.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_WIRE
 from OCC.Core.TopoDS import TopoDS_Shape
 
 from robotics_olp.domain.model.part import PartDefinition
@@ -34,6 +35,22 @@ _FALLBACK_GREY: ColorRGBA = (0.65, 0.65, 0.65, 1.0)
 
 # OCC works in mm; volume_m3 needs conversion: 1 mm³ = 1e-9 m³
 _MM3_TO_M3 = 1e-9
+
+_SHAPE_TYPE_NAMES = {
+    TopAbs_SOLID: "Solid",
+    TopAbs_SHELL: "Shell",
+    TopAbs_FACE: "Face",
+    TopAbs_WIRE: "Wire",
+    TopAbs_COMPOUND: "Compound",
+}
+
+
+def _shape_metadata(shape: TopoDS_Shape) -> dict[str, str]:
+    """Body type and watertight from OCC shape."""
+    st = shape.ShapeType()
+    body_type = _SHAPE_TYPE_NAMES.get(st, "Unknown")
+    watertight = "Yes" if st == TopAbs_SOLID else "No"
+    return {"body_type": body_type, "watertight": watertight}
 
 
 def _compute_volume_m3(shape: TopoDS_Shape) -> float | None:
@@ -80,6 +97,7 @@ def build_part_with_xcaf_colors(
     stored_face_colors = face_colors if has_any_face_color else None
 
     volume_m3 = _compute_volume_m3(shape)
+    metadata = _shape_metadata(shape)
 
     return PartDefinition(
         brep=brep,
@@ -87,6 +105,7 @@ def build_part_with_xcaf_colors(
         visual=VisualProperties(color=part_color),
         face_colors=stored_face_colors,
         volume_m3=volume_m3,
+        metadata=metadata,
     )
 
 
@@ -111,7 +130,7 @@ def build_part_from_shape(
     mesh = tessellate(shape, brep)
 
     volume_m3 = _compute_volume_m3(shape)
-    metadata: dict[str, str] = {}
+    metadata = _shape_metadata(shape)
     if name:
         metadata["name"] = name
 

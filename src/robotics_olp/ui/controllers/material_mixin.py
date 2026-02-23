@@ -26,6 +26,14 @@ class MaterialMixin:
         if not isinstance(domain_obj, (ComponentInstance, Assembly)):
             return
 
+        # Ensure the right-clicked item stays selected (Qt may not select on right-click)
+        self._selecting_from_viewport = True
+        try:
+            self._window.assembly_tree.setCurrentIndex(index)
+            self._set_selected_tree_item(item)
+        finally:
+            self._selecting_from_viewport = False
+
         menu = QMenu(self._window.widget)
         can_isolate = (
             (isinstance(domain_obj, ComponentInstance) and domain_obj.id is not None)

@@ -239,17 +239,22 @@ def transition(
         props_action = (Action.SHOW_FILE_METADATA, asm)
         if asm.id == root_assembly_id:
             if scope == SelectionScope.GLOBAL:
-                return noop()
-            if visibility_mode == VisibilityMode.ISOLATED:
                 return SelectionTransition(
                     scope=scope,
                     active_node_id=active_node_id,
-                    visibility_mode=VisibilityMode.ISOLATED,
+                    visibility_mode=visibility_mode,
                     actions=[
-                        (Action.SET_SELECTION_HIGHLIGHT, None),
-                        (Action.CLEAR_TREE_SELECTION, None),
+                        (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
                         props_action,
                     ],
+                )
+            if visibility_mode == VisibilityMode.ISOLATED:
+                # Stay in isolate mode; isolate the whole assembly (root = all instances)
+                return go_subassembly_isolated(
+                    asm.id,
+                    (Action.SET_SELECTION_HIGHLIGHT, None),
+                    (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
+                    props_action,
                 )
             return go_global(
                 (Action.APPLY_GHOST, None),

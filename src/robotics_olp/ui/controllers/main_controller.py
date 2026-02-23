@@ -44,6 +44,7 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         self._assembly_items: dict[object, QStandardItem] = {}
         self._instance_lookup: dict[object, ComponentInstance] = {}
         self._parent_chain_cache: dict[object, list[Assembly]] = {}
+        self._assembly_parent_chain_cache: dict[object, list[Assembly]] = {}
         self._updating_tree = False
         self._last_hover_key: tuple[object, ...] | None = None
         self._last_hover_pos: tuple[int, int] | None = None
