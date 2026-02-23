@@ -93,8 +93,11 @@ class MaterialLibrary:
                 continue
             color = tuple(props["color"]) if "color" in props else None
             category = props.get("category", "Uncategorized")
+            metallic = float(props.get("metallic", 0.0))
+            roughness = float(props.get("roughness", 0.5))
             self._materials[name] = Material(
                 name=name, category=category, density=density, color=color,
+                metallic=metallic, roughness=roughness,
             )
         _log.info("Loaded %d materials from %s", len(data), path)
 
@@ -105,6 +108,8 @@ class MaterialLibrary:
             entry: dict = {"category": mat.category, "density": mat.density}
             if mat.color is not None:
                 entry["color"] = list(mat.color)
+            entry["metallic"] = mat.metallic
+            entry["roughness"] = mat.roughness
             data[mat.name] = entry
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -18,11 +18,13 @@ from panda3d.core import (
     NodePath,
     Shader,
     TransparencyAttrib,
+    Vec3,
     Vec4,
 )
 
 from robotics_olp.app.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.core_types import Point2, Point3
 from robotics_olp.infrastructure.panda3d.boundary_edges import (
@@ -147,6 +149,22 @@ class PandaAssemblyRenderer:
         mesh_np.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
         mesh_np.setShaderInput("u_ghost_alpha", 1.0)
         mesh_np.setShaderInput("u_ghost_color", Vec4(0.48, 0.48, 0.5, 1.0))
+        mesh_np.setShaderInput("u_metallic", 0.0)
+        mesh_np.setShaderInput("u_roughness", 0.5)
+        mesh_np.setShaderInput("u_base_color_override", Vec3(0, 0, 0))
+        mesh_np.setShaderInput("u_use_base_color_override", 0.0)
+        mesh_np.setShaderInput("u_env_intensity", 1.0)
+
+        if instance.material_override is not None:
+            mat = instance.material_override
+            mesh_np.setShaderInput("u_metallic", float(mat.metallic))
+            mesh_np.setShaderInput("u_roughness", float(mat.roughness))
+            if mat.color is not None:
+                mesh_np.setShaderInput(
+                    "u_base_color_override",
+                    Vec3(mat.color[0], mat.color[1], mat.color[2]),
+                )
+                mesh_np.setShaderInput("u_use_base_color_override", 1.0)
 
         instance_np.show(BOTH_CAMERA_MASK)
         instance_np.setTag("pick", "on")
@@ -354,6 +372,33 @@ class PandaAssemblyRenderer:
 
     def set_viewport_size(self, width: float, height: float) -> None:
         self._viewport_size = (width, height)
+
+    def apply_material_pbr(self, instance_id: UUID, material: Material | None) -> None:
+        """Set PBR shader uniforms for *instance_id* from *material*.
+
+        Pass ``None`` to reset to defaults (vertex colour, metallic=0, roughness=0.5).
+        """
+        np = self._instance_nodes.get(instance_id)
+        if np is None or np.getNumChildren() == 0:
+            return
+        mesh_np = np.getChild(0)
+        if material is None:
+            mesh_np.setShaderInput("u_metallic", 0.0)
+            mesh_np.setShaderInput("u_roughness", 0.5)
+            mesh_np.setShaderInput("u_base_color_override", Vec3(0, 0, 0))
+            mesh_np.setShaderInput("u_use_base_color_override", 0.0)
+        else:
+            mesh_np.setShaderInput("u_metallic", float(material.metallic))
+            mesh_np.setShaderInput("u_roughness", float(material.roughness))
+            if material.color is not None:
+                mesh_np.setShaderInput(
+                    "u_base_color_override",
+                    Vec3(material.color[0], material.color[1], material.color[2]),
+                )
+                mesh_np.setShaderInput("u_use_base_color_override", 1.0)
+            else:
+                mesh_np.setShaderInput("u_base_color_override", Vec3(0, 0, 0))
+                mesh_np.setShaderInput("u_use_base_color_override", 0.0)
 
     def render_assembly(self, assembly: Assembly, parent_np: NodePath, depth: int = 0) -> None:
         for i, node in enumerate(assembly.nodes):

@@ -18,10 +18,11 @@ from robotics_olp.domain.model.base import StrictBaseModel
 
 
 class Material(StrictBaseModel):
-    """A physical material with density and optional visual color.
+    """A physical material with density, PBR properties, and optional visual color.
 
     ``density`` is in kg/m³ (SI).  ``color`` is an optional RGBA override;
     when set it takes precedence over STEP face colors in the renderer.
+    ``metallic`` and ``roughness`` drive the PBR shader.
     """
 
     id: UUID4 = Field(default_factory=uuid4)
@@ -32,3 +33,5 @@ class Material(StrictBaseModel):
         default=None,
         description="Optional RGBA visual override; None = keep STEP colors",
     )
+    metallic: float = Field(default=0.0, ge=0.0, le=1.0, description="0 = dielectric, 1 = metal")
+    roughness: float = Field(default=0.5, ge=0.0, le=1.0, description="0 = mirror, 1 = fully rough")

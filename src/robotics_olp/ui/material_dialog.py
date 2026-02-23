@@ -109,7 +109,9 @@ class MaterialDialog:
             self._info.setText(
                 f"<b>{mat.name}</b><br>"
                 f"Category: {mat.category}<br>"
-                f"Density: {mat.density:.0f} kg/m³",
+                f"Density: {mat.density:.0f} kg/m³<br>"
+                f"Metallic: {mat.metallic:.2f}<br>"
+                f"Roughness: {mat.roughness:.2f}",
             )
 
     def _on_double_click(self, item: QTreeWidgetItem, _col: int) -> None:

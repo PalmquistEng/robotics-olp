@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import math
 from math import cos, sin
+from typing import TYPE_CHECKING
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from robotics_olp.domain.model.material import Material
 
 from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (
@@ -422,6 +426,10 @@ class OffscreenPandaViewer(ShowBase):
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate."""
         self._renderer.set_isolated_instances(visible_ids)
+
+    def apply_material_pbr(self, instance_id: UUID, material: Material | None) -> None:
+        """Set PBR shader uniforms for *instance_id* from *material*."""
+        self._renderer.apply_material_pbr(instance_id, material)
 
     # -- Picking -----------------------------------------------------------
 

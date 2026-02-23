@@ -123,6 +123,8 @@ class PropertiesMixin:
         if material is not None:
             props.append(("Material", material.name))
             props.append(("Density", self._fmt(material.density, 1, "kg/m³")))
+            props.append(("Metallic", f"{material.metallic:.2f}"))
+            props.append(("Roughness", f"{material.roughness:.2f}"))
             mass = compute_instance_mass(instance, parent_chain)
             if mass is not None:
                 if mass < 1.0:

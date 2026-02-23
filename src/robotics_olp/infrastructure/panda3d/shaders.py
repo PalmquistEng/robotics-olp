@@ -41,7 +41,7 @@ void main() {
 """
 
 # ---------------------------------------------------------------------------
-# Mesh shaders — three-point Blinn-Phong with Fresnel rim
+# Mesh shaders — Cook-Torrance PBR with analytical environment
 # ---------------------------------------------------------------------------
 
 MESH_VERT = """#version 410
@@ -69,13 +69,21 @@ void main() {
 MESH_FRAG = """#version 410
 
 uniform float u_ghost_alpha;
-uniform vec3 u_ghost_color;
+uniform vec3  u_ghost_color;
+
+uniform float u_metallic;
+uniform float u_roughness;
+uniform vec3  u_base_color_override;
+uniform float u_use_base_color_override;
+uniform float u_env_intensity;
 
 in vec3 vNormal;
 in vec3 vPos;
 in vec4 vColor;
 
 out vec4 p3d_FragColor;
+
+const float PI = 3.14159265359;
 
 vec3 srgb_to_linear(vec3 c) {
     return pow(max(c, 0.0), vec3(2.2));
@@ -85,39 +93,134 @@ vec3 linear_to_srgb(vec3 c) {
     return pow(max(c, 0.0), vec3(1.0 / 2.2));
 }
 
+// GGX / Trowbridge-Reitz normal distribution
+float D_GGX(float NdotH, float a2) {
+    float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / (PI * denom * denom + 1e-7);
+}
+
+// Schlick-GGX geometry term (single direction)
+float G_SchlickGGX(float NdotX, float k) {
+    return NdotX / (NdotX * (1.0 - k) + k + 1e-7);
+}
+
+// Smith geometry function (combined for light and view)
+float G_Smith(float NdotV, float NdotL, float roughness) {
+    float r1 = roughness + 1.0;
+    float k = (r1 * r1) / 8.0;
+    return G_SchlickGGX(NdotV, k) * G_SchlickGGX(NdotL, k);
+}
+
+// Schlick Fresnel approximation
+vec3 F_Schlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+// Roughness-adjusted Fresnel for ambient
+vec3 F_SchlickRoughness(float cosTheta, vec3 F0, float roughness) {
+    return F0 + (max(vec3(1.0 - roughness), F0) - F0) *
+           pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+// Cook-Torrance specular BRDF for a single directional light
+vec3 CookTorrance(vec3 N, vec3 V, vec3 L, vec3 radiance,
+                  vec3 albedo, vec3 F0, float roughness, float metallic) {
+    vec3 H = normalize(V + L);
+    float NdotL = max(dot(N, L), 0.0);
+    float NdotV = max(dot(N, V), 0.001);
+    float NdotH = max(dot(N, H), 0.0);
+    float HdotV = max(dot(H, V), 0.0);
+
+    float a = roughness * roughness;
+    float a2 = a * a;
+
+    float D = D_GGX(NdotH, a2);
+    float G = G_Smith(NdotV, NdotL, roughness);
+    vec3  F = F_Schlick(HdotV, F0);
+
+    vec3 specular = (D * G * F) / (4.0 * NdotV * NdotL + 1e-4);
+
+    vec3 kD = (1.0 - F) * (1.0 - metallic);
+
+    return (kD * albedo / PI + specular) * radiance * NdotL;
+}
+
+// Analytical studio environment (no cubemap required).
+// Approximates an industrial photography studio with:
+//   - bright ceiling (+Y)
+//   - dark floor (-Y)
+//   - gradient sides with softbox highlight (+X)
+// dir is a view-space direction; since lighting is also view-space this is consistent.
+vec3 studioEnv(vec3 dir, float blur) {
+    float up = dir.y;
+    // Vertical gradient: warm floor → bright cool ceiling
+    vec3 floor_c  = vec3(0.08, 0.07, 0.06);
+    vec3 ceil_c   = vec3(0.55, 0.58, 0.65);
+    float t = up * 0.5 + 0.5;         // 0 = down, 1 = up
+    t = mix(t, 0.5, blur);            // blur toward mid-grey for rough surfaces
+    vec3 col = mix(floor_c, ceil_c, t);
+
+    // Primary softbox: large bright area light (+X, upper)
+    float sb1 = smoothstep(0.0, 0.6, dir.x) * smoothstep(-0.1, 0.5, up);
+    float sharp1 = mix(sb1 * sb1, sb1, blur);  // sharper for smooth surfaces
+    col += vec3(0.9, 0.9, 0.95) * sharp1 * (1.0 - blur * 0.6);
+
+    // Secondary fill softbox (-X side)
+    float sb2 = smoothstep(-0.1, 0.5, -dir.x) * smoothstep(-0.3, 0.3, up);
+    col += vec3(0.25, 0.26, 0.30) * sb2 * (1.0 - blur * 0.7);
+
+    // Overhead hotspot (top-center, simulates area light directly above)
+    float overhead = max(up, 0.0);
+    overhead = overhead * overhead * overhead;
+    col += vec3(0.3, 0.3, 0.35) * overhead * (1.0 - blur * 0.5);
+
+    return col;
+}
+
 void main() {
+    // Ghost pass — unchanged
     if (u_ghost_alpha < 0.99) {
         p3d_FragColor = vec4(u_ghost_color, u_ghost_alpha);
         return;
     }
+
     vec3 N = normalize(vNormal);
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(-vPos);
 
-    vec3 albedo = srgb_to_linear(vColor.rgb);
+    // Base colour: material override or vertex colour
+    vec3 vertColor = srgb_to_linear(vColor.rgb);
+    vec3 albedo = mix(vertColor, srgb_to_linear(u_base_color_override), u_use_base_color_override);
 
-    // Three-point lighting (computed in linear space)
-    vec3 L0 = normalize(vec3(0.8, 0.5, 0.9));    vec3 C0 = vec3(1.0, 0.98, 0.95);
-    vec3 L1 = normalize(vec3(-0.6, -0.2, 0.5));   vec3 C1 = vec3(0.30, 0.32, 0.36);
-    vec3 L2 = normalize(vec3(0.0, -0.8, 0.4));    vec3 C2 = vec3(0.35, 0.38, 0.42);
+    float metallic  = u_metallic;
+    float roughness = clamp(u_roughness, 0.04, 1.0);
 
-    vec3 color = albedo * 0.12;
-    float d0 = max(dot(N, L0), 0.0);
-    color += albedo * C0 * d0;
-    float d1 = max(dot(N, L1), 0.0);
-    color += albedo * C1 * d1;
-    float d2 = max(dot(N, L2), 0.0);
-    color += albedo * C2 * d2;
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-    // Specular — key light only (avoids triangulation artifacts on curved surfaces)
-    vec3 H0 = normalize(L0 + V);
-    float s0 = pow(max(dot(N, H0), 0.0), 128.0) * step(0.001, d0);
-    color += vec3(0.85, 0.88, 0.95) * s0;
+    // --- Direct lighting: 3-point key/fill/rim (view-space directions) ---
+    vec3 L0 = normalize(vec3( 0.8,  0.5, 0.9));  vec3 C0 = vec3(1.00, 0.98, 0.95) * 1.6;
+    vec3 L1 = normalize(vec3(-0.6, -0.2, 0.5));  vec3 C1 = vec3(0.30, 0.32, 0.36) * 1.2;
+    vec3 L2 = normalize(vec3( 0.0, -0.8, 0.4));  vec3 C2 = vec3(0.35, 0.38, 0.42) * 1.0;
 
-    // Fresnel rim — soft exponent to avoid exposing triangle edges
-    float NdotV  = max(dot(N, V), 0.0);
-    float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 3.0);
-    color += vec3(0.08, 0.10, 0.13) * fresnel;
+    vec3 direct = vec3(0.0);
+    direct += CookTorrance(N, V, L0, C0, albedo, F0, roughness, metallic);
+    direct += CookTorrance(N, V, L1, C1, albedo, F0, roughness, metallic);
+    direct += CookTorrance(N, V, L2, C2, albedo, F0, roughness, metallic);
+
+    // --- Analytical environment (IBL approximation) ---
+    vec3 R = reflect(-V, N);
+    float blur = roughness * roughness;   // perceptual roughness → blur factor
+
+    vec3 envSpec = studioEnv(R, blur);
+    vec3 envDiff = studioEnv(N, 1.0);     // fully blurred for diffuse
+
+    float NdotV = max(dot(N, V), 0.001);
+    vec3 F_env = F_SchlickRoughness(NdotV, F0, roughness);
+    vec3 kD_env = (1.0 - F_env) * (1.0 - metallic);
+
+    vec3 ambient = (kD_env * albedo * envDiff + F_env * envSpec) * u_env_intensity;
+
+    vec3 color = direct + ambient;
 
     p3d_FragColor = vec4(linear_to_srgb(color), vColor.a);
 }

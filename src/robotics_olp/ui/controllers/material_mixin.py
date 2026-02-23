@@ -72,10 +72,12 @@ class MaterialMixin:
 
         if isinstance(target, Assembly):
             target.material_override = material
+            self._apply_pbr_for_node(target, material)
             if dlg.apply_to_children:
                 self._apply_material_recursive(target, material)
         elif isinstance(target, ComponentInstance):
             target.material_override = material
+            self._viewer.apply_material_pbr(target.id, material)
 
         self._window.widget.statusBar().showMessage(
             f"Material: {material.name if material else 'cleared'}", 3000,
@@ -84,17 +86,28 @@ class MaterialMixin:
     def _apply_material_recursive(
         self, node: Assembly | ComponentInstance, material: Material | None,
     ) -> None:
-        """Set material override on all descendants."""
+        """Set material override on all descendants and update PBR uniforms."""
         if isinstance(node, ComponentInstance):
             node.material_override = material
+            self._viewer.apply_material_pbr(node.id, material)
         elif isinstance(node, Assembly):
             node.material_override = material
             for child in node.nodes:
                 self._apply_material_recursive(child, material)
 
+    def _apply_pbr_for_node(self, node: Assembly | ComponentInstance, material: Material | None) -> None:
+        """Update PBR uniforms for all instances under *node* (non-recursive for domain data)."""
+        if isinstance(node, ComponentInstance):
+            self._viewer.apply_material_pbr(node.id, material)
+        elif isinstance(node, Assembly):
+            for child in node.nodes:
+                self._apply_pbr_for_node(child, material)
+
     def _clear_material_override(self, target: ComponentInstance | Assembly) -> None:
         if isinstance(target, ComponentInstance):
             target.material_override = None
+            self._viewer.apply_material_pbr(target.id, None)
         elif isinstance(target, Assembly):
             target.material_override = None
+            self._apply_pbr_for_node(target, None)
         self._window.widget.statusBar().showMessage("Material override cleared", 3000)

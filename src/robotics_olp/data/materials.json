@@ -2,286 +2,414 @@
   "Steel": {
     "category": "Metals",
     "density": 7850,
-    "color": [0.70, 0.70, 0.72, 1.0]
+    "color": [0.70, 0.70, 0.72, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.45
   },
   "Stainless Steel 304": {
     "category": "Metals",
     "density": 8000,
-    "color": [0.75, 0.75, 0.78, 1.0]
+    "color": [0.75, 0.75, 0.78, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Stainless Steel 316": {
     "category": "Metals",
     "density": 8000,
-    "color": [0.76, 0.76, 0.80, 1.0]
+    "color": [0.76, 0.76, 0.80, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Aluminum 6061": {
     "category": "Metals",
     "density": 2700,
-    "color": [0.80, 0.82, 0.85, 1.0]
+    "color": [0.91, 0.92, 0.92, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Aluminum 7075": {
     "category": "Metals",
     "density": 2810,
-    "color": [0.78, 0.80, 0.83, 1.0]
+    "color": [0.88, 0.90, 0.92, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Aluminum 2024": {
     "category": "Metals",
     "density": 2780,
-    "color": [0.79, 0.81, 0.84, 1.0]
+    "color": [0.89, 0.91, 0.92, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.38
   },
   "Copper": {
     "category": "Metals",
     "density": 8960,
-    "color": [0.72, 0.45, 0.20, 1.0]
+    "color": [0.95, 0.64, 0.54, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.25
   },
   "Brass": {
     "category": "Metals",
     "density": 8500,
-    "color": [0.80, 0.68, 0.21, 1.0]
+    "color": [0.91, 0.78, 0.34, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.30
   },
   "Bronze": {
     "category": "Metals",
     "density": 8800,
-    "color": [0.55, 0.35, 0.17, 1.0]
+    "color": [0.76, 0.56, 0.32, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Titanium Grade 2": {
     "category": "Metals",
     "density": 4510,
-    "color": [0.62, 0.62, 0.65, 1.0]
+    "color": [0.62, 0.62, 0.65, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.40
   },
   "Titanium Grade 5 (Ti-6Al-4V)": {
     "category": "Metals",
     "density": 4430,
-    "color": [0.60, 0.60, 0.63, 1.0]
+    "color": [0.60, 0.60, 0.63, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.40
   },
   "Cast Iron (Grey)": {
     "category": "Metals",
     "density": 7200,
-    "color": [0.45, 0.45, 0.47, 1.0]
+    "color": [0.45, 0.45, 0.47, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.55
   },
   "Ductile Iron": {
     "category": "Metals",
     "density": 7100,
-    "color": [0.48, 0.48, 0.50, 1.0]
+    "color": [0.48, 0.48, 0.50, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.50
   },
   "Nickel 200": {
     "category": "Metals",
     "density": 8890,
-    "color": [0.68, 0.68, 0.72, 1.0]
+    "color": [0.68, 0.68, 0.72, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.30
   },
   "Inconel 625": {
     "category": "Metals",
     "density": 8440,
-    "color": [0.65, 0.65, 0.70, 1.0]
+    "color": [0.65, 0.65, 0.70, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Inconel 718": {
     "category": "Metals",
     "density": 8190,
-    "color": [0.64, 0.64, 0.69, 1.0]
+    "color": [0.64, 0.64, 0.69, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Magnesium AZ31": {
     "category": "Metals",
     "density": 1770,
-    "color": [0.82, 0.82, 0.80, 1.0]
+    "color": [0.82, 0.82, 0.80, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.40
   },
   "Zinc": {
     "category": "Metals",
     "density": 7130,
-    "color": [0.72, 0.73, 0.75, 1.0]
+    "color": [0.72, 0.73, 0.75, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.40
   },
   "Lead": {
     "category": "Metals",
     "density": 11340,
-    "color": [0.42, 0.42, 0.45, 1.0]
+    "color": [0.42, 0.42, 0.45, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.55
   },
   "Tungsten": {
     "category": "Metals",
     "density": 19250,
-    "color": [0.50, 0.50, 0.55, 1.0]
+    "color": [0.50, 0.50, 0.55, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.35
   },
   "Tool Steel (D2)": {
     "category": "Metals",
     "density": 7700,
-    "color": [0.55, 0.55, 0.58, 1.0]
+    "color": [0.55, 0.55, 0.58, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.45
   },
   "Spring Steel": {
     "category": "Metals",
     "density": 7850,
-    "color": [0.58, 0.58, 0.60, 1.0]
+    "color": [0.58, 0.58, 0.60, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.40
+  },
+  "Chrome": {
+    "category": "Metals",
+    "density": 7190,
+    "color": [0.90, 0.90, 0.90, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.05
+  },
+  "Gold": {
+    "category": "Metals",
+    "density": 19300,
+    "color": [1.00, 0.77, 0.34, 1.0],
+    "metallic": 1.0,
+    "roughness": 0.20
   },
   "ABS": {
     "category": "Plastics",
     "density": 1050,
-    "color": [0.90, 0.90, 0.88, 1.0]
+    "color": [0.90, 0.90, 0.88, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.55
   },
   "Nylon (PA6)": {
     "category": "Plastics",
     "density": 1140,
-    "color": [0.92, 0.90, 0.82, 1.0]
+    "color": [0.92, 0.90, 0.82, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.55
   },
   "Nylon (PA66)": {
     "category": "Plastics",
     "density": 1150,
-    "color": [0.91, 0.89, 0.81, 1.0]
+    "color": [0.91, 0.89, 0.81, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.55
   },
   "Polycarbonate (PC)": {
     "category": "Plastics",
     "density": 1200,
-    "color": [0.88, 0.90, 0.92, 0.85]
+    "color": [0.88, 0.90, 0.92, 0.85],
+    "metallic": 0.0,
+    "roughness": 0.40
   },
   "POM (Delrin)": {
     "category": "Plastics",
     "density": 1410,
-    "color": [0.95, 0.95, 0.92, 1.0]
+    "color": [0.95, 0.95, 0.92, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.50
   },
   "PTFE (Teflon)": {
     "category": "Plastics",
     "density": 2150,
-    "color": [0.95, 0.95, 0.95, 1.0]
+    "color": [0.95, 0.95, 0.95, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.45
   },
   "PEEK": {
     "category": "Plastics",
     "density": 1320,
-    "color": [0.58, 0.52, 0.40, 1.0]
+    "color": [0.58, 0.52, 0.40, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.50
   },
   "PET": {
     "category": "Plastics",
     "density": 1380,
-    "color": [0.85, 0.88, 0.90, 0.90]
+    "color": [0.85, 0.88, 0.90, 0.90],
+    "metallic": 0.0,
+    "roughness": 0.40
   },
   "Polypropylene (PP)": {
     "category": "Plastics",
     "density": 905,
-    "color": [0.92, 0.92, 0.90, 1.0]
+    "color": [0.92, 0.92, 0.90, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.55
   },
   "Polyethylene (HDPE)": {
     "category": "Plastics",
     "density": 960,
-    "color": [0.93, 0.93, 0.91, 1.0]
+    "color": [0.93, 0.93, 0.91, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.55
   },
   "Polyethylene (LDPE)": {
     "category": "Plastics",
     "density": 920,
-    "color": [0.94, 0.94, 0.92, 0.95]
+    "color": [0.94, 0.94, 0.92, 0.95],
+    "metallic": 0.0,
+    "roughness": 0.60
   },
   "PVC (Rigid)": {
     "category": "Plastics",
     "density": 1400,
-    "color": [0.75, 0.75, 0.78, 1.0]
+    "color": [0.75, 0.75, 0.78, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.50
   },
   "Acrylic (PMMA)": {
     "category": "Plastics",
     "density": 1190,
-    "color": [0.90, 0.92, 0.95, 0.80]
+    "color": [0.90, 0.92, 0.95, 0.80],
+    "metallic": 0.0,
+    "roughness": 0.35
   },
   "Epoxy Resin": {
     "category": "Plastics",
     "density": 1200,
-    "color": [0.70, 0.65, 0.40, 1.0]
+    "color": [0.70, 0.65, 0.40, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.50
   },
   "Silicone Rubber": {
     "category": "Elastomers",
     "density": 1100,
-    "color": [0.75, 0.72, 0.68, 0.95]
+    "color": [0.75, 0.72, 0.68, 0.95],
+    "metallic": 0.0,
+    "roughness": 0.75
   },
   "Natural Rubber": {
     "category": "Elastomers",
     "density": 930,
-    "color": [0.12, 0.12, 0.12, 1.0]
+    "color": [0.12, 0.12, 0.12, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.80
   },
   "Neoprene": {
     "category": "Elastomers",
     "density": 1230,
-    "color": [0.10, 0.10, 0.10, 1.0]
+    "color": [0.10, 0.10, 0.10, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.80
   },
   "Viton (FKM)": {
     "category": "Elastomers",
     "density": 1800,
-    "color": [0.08, 0.08, 0.08, 1.0]
+    "color": [0.08, 0.08, 0.08, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.85
   },
   "Carbon Fiber Composite": {
     "category": "Composites",
     "density": 1600,
-    "color": [0.15, 0.15, 0.18, 1.0]
+    "color": [0.15, 0.15, 0.18, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.35
   },
   "Glass Fiber Composite": {
     "category": "Composites",
     "density": 1900,
-    "color": [0.70, 0.72, 0.55, 1.0]
+    "color": [0.70, 0.72, 0.55, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.45
   },
   "Kevlar Composite": {
     "category": "Composites",
     "density": 1440,
-    "color": [0.78, 0.72, 0.20, 1.0]
+    "color": [0.78, 0.72, 0.20, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.40
   },
   "Balsa Wood": {
     "category": "Wood",
     "density": 160,
-    "color": [0.85, 0.75, 0.58, 1.0]
+    "color": [0.85, 0.75, 0.58, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.75
   },
   "Pine Wood": {
     "category": "Wood",
     "density": 510,
-    "color": [0.72, 0.58, 0.35, 1.0]
+    "color": [0.72, 0.58, 0.35, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.70
   },
   "Oak Wood": {
     "category": "Wood",
     "density": 700,
-    "color": [0.55, 0.38, 0.22, 1.0]
+    "color": [0.55, 0.38, 0.22, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.65
   },
   "Plywood (Birch)": {
     "category": "Wood",
     "density": 680,
-    "color": [0.75, 0.62, 0.42, 1.0]
+    "color": [0.75, 0.62, 0.42, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.70
   },
   "MDF": {
     "category": "Wood",
     "density": 750,
-    "color": [0.68, 0.58, 0.42, 1.0]
+    "color": [0.68, 0.58, 0.42, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.75
   },
   "Concrete": {
     "category": "Stone & Construction",
     "density": 2400,
-    "color": [0.65, 0.65, 0.63, 1.0]
+    "color": [0.65, 0.65, 0.63, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.85
   },
   "Glass (Soda-Lime)": {
     "category": "Stone & Construction",
     "density": 2500,
-    "color": [0.85, 0.90, 0.92, 0.60]
+    "color": [0.85, 0.90, 0.92, 0.60],
+    "metallic": 0.0,
+    "roughness": 0.10
   },
   "Ceramic (Alumina)": {
     "category": "Stone & Construction",
     "density": 3950,
-    "color": [0.92, 0.90, 0.85, 1.0]
+    "color": [0.92, 0.90, 0.85, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.60
   },
   "Granite": {
     "category": "Stone & Construction",
     "density": 2700,
-    "color": [0.50, 0.48, 0.46, 1.0]
+    "color": [0.50, 0.48, 0.46, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.70
   },
   "Marble": {
     "category": "Stone & Construction",
     "density": 2700,
-    "color": [0.92, 0.91, 0.88, 1.0]
+    "color": [0.92, 0.91, 0.88, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.55
   },
   "Cork": {
     "category": "Foams & Soft Materials",
     "density": 120,
-    "color": [0.72, 0.58, 0.38, 1.0]
+    "color": [0.72, 0.58, 0.38, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.90
   },
   "Foam (Polyurethane)": {
     "category": "Foams & Soft Materials",
     "density": 30,
-    "color": [0.95, 0.92, 0.70, 1.0]
+    "color": [0.95, 0.92, 0.70, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.90
   },
   "Felt": {
     "category": "Foams & Soft Materials",
     "density": 300,
-    "color": [0.55, 0.55, 0.52, 1.0]
+    "color": [0.55, 0.55, 0.52, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.90
   },
   "Leather": {
     "category": "Foams & Soft Materials",
     "density": 860,
-    "color": [0.45, 0.30, 0.18, 1.0]
+    "color": [0.45, 0.30, 0.18, 1.0],
+    "metallic": 0.0,
+    "roughness": 0.70
   }
 }
