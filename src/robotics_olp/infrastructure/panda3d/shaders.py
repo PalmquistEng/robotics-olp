@@ -193,6 +193,54 @@ void main() {
 """
 
 # ---------------------------------------------------------------------------
+# Vertex marker — screen-space crosshair (constant pixel radius)
+# ---------------------------------------------------------------------------
+
+VERTEX_MARKER_VERT = """#version 410
+
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform float u_marker_radius_px;
+uniform vec2 u_viewport_size;
+
+in vec4 p3d_Vertex;
+in vec2 corner;
+
+out vec2 vCenter_screen;
+
+void main() {
+    vec4 clip = p3d_ModelViewProjectionMatrix * vec4(p3d_Vertex.xyz, 1.0);
+    // Center in window coordinates (for fragment cross test)
+    vCenter_screen = (clip.xy / clip.w * 0.5 + 0.5) * u_viewport_size;
+    // Quad extent in clip space (constant pixel size)
+    vec2 offset_ndc = corner * u_marker_radius_px * 2.0 / u_viewport_size;
+    gl_Position = clip + vec4(offset_ndc * clip.w, 0.0, 0.0);
+}
+"""
+
+VERTEX_MARKER_FRAG = """#version 410
+
+uniform vec4 u_color;
+uniform float u_marker_radius_px;
+uniform float u_arm_width_px;
+
+in vec2 vCenter_screen;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    vec2 d = abs(gl_FragCoord.xy - vCenter_screen);
+    float half_width = u_arm_width_px * 0.5;
+    // Cross: horizontal bar (|y| <= half_width, |x| <= radius) or vertical bar (|x| <= half_width, |y| <= radius)
+    bool in_h = d.y <= half_width && d.x <= u_marker_radius_px;
+    bool in_v = d.x <= half_width && d.y <= u_marker_radius_px;
+    if (in_h || in_v)
+        p3d_FragColor = u_color;
+    else
+        discard;
+}
+"""
+
+# ---------------------------------------------------------------------------
 # Pick shaders — flat-color output, no lighting, no AA
 # ---------------------------------------------------------------------------
 

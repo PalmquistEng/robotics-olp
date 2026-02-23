@@ -38,7 +38,7 @@ class PandaViewport(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
 
-    def set_viewer(self, viewer: OffscreenPandaViewer) -> None:
+    def set_viewer(self, viewer: OffscreenPandaViewer | None) -> None:
         self._viewer = viewer
 
     def set_image(self, image: QImage) -> None:

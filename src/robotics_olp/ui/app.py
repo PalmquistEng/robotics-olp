@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from PySide6.QtCore import QTimer
@@ -45,7 +46,8 @@ def launch(config: AppConfig) -> None:
 
     def _on_about_to_quit() -> None:
         timer.stop()
-        viewer.taskMgr.stop()
+        window.viewport.set_viewer(None)
+        viewer.shutdown()
 
     app.aboutToQuit.connect(_on_about_to_quit)
 
@@ -53,3 +55,7 @@ def launch(config: AppConfig) -> None:
     app._panda_refs = (viewer, controller, timer)
 
     app.exec()
+
+    # Hard exit: skip Python GC of Panda3D/GL objects whose OpenGL context
+    # is already gone — avoids SIGSEGV on macOS CocoaGraphicsPipe teardown.
+    os._exit(0)

@@ -47,7 +47,12 @@ from robotics_olp.infrastructure.panda3d.scene_environment import (
     setup_graphics_enhancements,
     setup_lighting,
 )
-from robotics_olp.infrastructure.panda3d.shaders import EDGE_FRAG, EDGE_VERT
+from robotics_olp.infrastructure.panda3d.shaders import (
+    EDGE_FRAG,
+    EDGE_VERT,
+    VERTEX_MARKER_FRAG,
+    VERTEX_MARKER_VERT,
+)
 from robotics_olp.infrastructure.panda3d.view_gizmo import ViewGizmo
 
 
@@ -126,6 +131,10 @@ class OffscreenPandaViewer(ShowBase):
         self._selection_highlight_np.hide(PICK_CAMERA_MASK)
         self._selection_instance_id: UUID | None = None
 
+        self._assembly_hover_np: NodePath = self.render.attachNewNode("assembly_hover")
+        self._assembly_hover_np.show(MAIN_CAMERA_MASK)
+        self._assembly_hover_np.hide(PICK_CAMERA_MASK)
+
         self._assembly: Assembly | None = None
 
         self._pick_registry = PickRegistry()
@@ -133,7 +142,10 @@ class OffscreenPandaViewer(ShowBase):
         self._renderer.set_pick_registry(self._pick_registry)
 
         self._highlight = HighlightManager(
-            self._config.highlight, self._renderer, self._apply_edge_shader,
+            self._config.highlight,
+            self._renderer,
+            self._apply_edge_shader,
+            self._apply_vertex_marker_shader,
         )
 
         self._pick_buffer = PickBuffer(
@@ -354,6 +366,23 @@ class OffscreenPandaViewer(ShowBase):
         np_.setLightOff(2)
         np_.setTwoSided(True)
 
+    def _apply_vertex_marker_shader(
+        self, np_: NodePath, radius_px: float, color: tuple[float, ...],
+    ) -> None:
+        """Apply the screen-space crosshair shader (constant pixel radius)."""
+        np_.setShader(
+            Shader.make(Shader.SL_GLSL, VERTEX_MARKER_VERT, VERTEX_MARKER_FRAG), 2
+        )
+        np_.setShaderInput("u_marker_radius_px", radius_px)
+        np_.setShaderInput(
+            "u_arm_width_px",
+            float(self._config.highlight.vertex_marker_arm_width_px),
+        )
+        np_.setShaderInput("u_color", Vec4(*color))
+        np_.setShaderInput("u_viewport_size", LVecBase2f(self._width, self._height))
+        np_.setLightOff(2)
+        np_.setTwoSided(True)
+
     # -- Assembly ----------------------------------------------------------
 
     def load_assembly(self, assembly: Assembly) -> None:
@@ -361,6 +390,7 @@ class OffscreenPandaViewer(ShowBase):
         self._pick_registry.clear()
         HighlightManager.clear_highlight(self._hover_highlight_np)
         HighlightManager.clear_highlight(self._selection_highlight_np)
+        HighlightManager.clear_highlight(self._assembly_hover_np)
         self._assembly_container.removeNode()
         self._assembly_container = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
@@ -435,10 +465,19 @@ class OffscreenPandaViewer(ShowBase):
     # -- Highlighting ------------------------------------------------------
 
     def set_hover_highlight(self, result: PickResult | None) -> None:
+        HighlightManager.clear_highlight(self._assembly_hover_np)
         HighlightManager.clear_highlight(self._hover_highlight_np)
         self._hover_instance_id = result.instance_id if result else None
         if result is not None:
             self._highlight.build_highlight(result, self._hover_highlight_np, is_hover=True)
+
+    def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
+        """Highlight all instances in *instance_ids* with yellow boundary edges (e.g. assembly tree hover)."""
+        HighlightManager.clear_highlight(self._hover_highlight_np)
+        self._hover_instance_id = None
+        HighlightManager.clear_highlight(self._assembly_hover_np)
+        if instance_ids:
+            self._highlight.build_assembly_hover(instance_ids, self._assembly_hover_np)
 
     def set_selection_highlight(self, result: PickResult | None) -> None:
         HighlightManager.clear_highlight(self._selection_highlight_np)
@@ -458,7 +497,7 @@ class OffscreenPandaViewer(ShowBase):
     # -- Lifecycle ---------------------------------------------------------
 
     def shutdown(self) -> None:
-        """Clean up Panda3D resources."""
+        """Stop rendering. Called before process exit."""
         self.taskMgr.stop()
         if hasattr(self, "_pick_buffer"):
             self._pick_buffer.destroy()

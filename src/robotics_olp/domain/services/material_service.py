@@ -73,7 +73,10 @@ def build_parent_chain(
     assembly: Assembly,
     target_instance_id: object,
 ) -> list[Assembly] | None:
-    """Walk the assembly tree and return the chain of parent Assemblies for a given instance ID."""
+    """Walk the assembly tree and return the chain of parent Assemblies for a given instance ID.
+
+    The root assembly is excluded from the returned list (root-level instance yields []).
+    """
 
     def _walk(
         node: Assembly | ComponentInstance,
@@ -88,4 +91,8 @@ def build_parent_chain(
                 return result
         return None
 
-    return _walk(assembly, [])
+    result = _walk(assembly, [])
+    if result is None:
+        return None
+    # Exclude the root assembly so root-level instance yields [] and depth matches expectation
+    return result[1:]

@@ -6,7 +6,7 @@ import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
-from PySide6.QtGui import QAction, QBrush, QColor, QPalette, QPainter, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QAction, QBrush, QColor, QMouseEvent, QPalette, QPainter, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -23,6 +23,7 @@ from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.services.material_library import MaterialLibrary
+from robotics_olp.domain.services.model_summary import compute_model_summary
 from robotics_olp.domain.services.material_service import (
     compute_instance_mass,
     resolve_material,
@@ -58,28 +59,37 @@ class _TreeDelegate(QStyledItemDelegate):
 
         opt = QStyleOptionViewItem(option)
         opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
-        selected_id = self._tree.property("selectedInstanceId")
-        hover_id = self._tree.property("hoverInstanceId")
         domain_obj = index.data(Qt.ItemDataRole.UserRole)
+        selected_inst_id = self._tree.property("selectedInstanceId")
+        selected_asm_id = self._tree.property("selectedAssemblyId")
+        hover_inst_id = self._tree.property("hoverInstanceId")
+        hover_asm_id = self._tree.property("hoverAssemblyId")
         is_selected_row = (
-            selected_id is not None
-            and domain_obj is not None
-            and isinstance(domain_obj, ComponentInstance)
-            and domain_obj.id == selected_id
+            domain_obj is not None
+            and (
+                (isinstance(domain_obj, ComponentInstance) and domain_obj.id == selected_inst_id)
+                or (isinstance(domain_obj, Assembly) and domain_obj.id == selected_asm_id)
+            )
         )
         is_hover_row = (
-            hover_id is not None
-            and domain_obj is not None
-            and isinstance(domain_obj, ComponentInstance)
-            and domain_obj.id == hover_id
+            domain_obj is not None
+            and (
+                (isinstance(domain_obj, ComponentInstance) and domain_obj.id == hover_inst_id)
+                or (isinstance(domain_obj, Assembly) and domain_obj.id == hover_asm_id)
+            )
         )
         white = QColor(255, 255, 255)
         green = QColor(0, 128, 0)
+        yellow = QColor(255, 255, 0)
         if index.column() == 0 and (is_selected_row or is_hover_row):
             branch_rect = QRect(0, option.rect.y(), option.rect.left(), option.rect.height())
             if branch_rect.width() > 0:
                 painter.fillRect(branch_rect, white)
-        if is_selected_row and not is_hover_row:
+        if is_hover_row:
+            if index.column() == 0:
+                painter.fillRect(option.rect, yellow)
+            opt.palette.setColor(QPalette.ColorGroup.Normal, QPalette.ColorRole.Text, QColor(0, 0, 0))
+        elif is_selected_row:
             if index.column() == 0:
                 painter.fillRect(option.rect, green)
             opt.palette.setColor(QPalette.ColorGroup.Normal, QPalette.ColorRole.Text, white)
@@ -103,6 +113,7 @@ class MainController(QObject):
         self._assembly: Assembly | None = None
         self._tree_model: QStandardItemModel | None = None
         self._instance_items: dict[object, QStandardItem] = {}
+        self._assembly_items: dict[object, QStandardItem] = {}
         self._instance_lookup: dict[object, ComponentInstance] = {}
         self._parent_chain_cache: dict[object, list[Assembly]] = {}
         self._updating_tree = False
@@ -111,7 +122,7 @@ class MainController(QObject):
         self._last_hover_time: float = 0.0
         self._selection_key: tuple[object, ...] | None = None
         self._selection_scope = SelectionScope.GLOBAL
-        self._active_node_id: object | None = None
+        self._active_node_id: object | None = None  # Could extend to set[object] for multi-select later
         self._tree_hover_item: QStandardItem | None = None
         self._tree_selection_item: QStandardItem | None = None
         self._material_library = MaterialLibrary()
@@ -130,9 +141,11 @@ class MainController(QObject):
 
         window.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         window.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
-        tree_viewport = window.assembly_tree.viewport()
-        tree_viewport.setMouseTracking(True)
-        tree_viewport.installEventFilter(self)
+        tree = window.assembly_tree
+        tree.setMouseTracking(True)
+        tree.viewport().setMouseTracking(True)
+        tree.installEventFilter(self)
+        tree.viewport().installEventFilter(self)
         window.assembly_tree.setItemDelegate(_TreeDelegate(window.assembly_tree))
         window.assembly_tree.setStyleSheet(
             "QTreeView { show-decoration-selected: 0; }\n"
@@ -141,11 +154,25 @@ class MainController(QObject):
         )
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if obj is self._window.assembly_tree.viewport():
-            if event.type() == QEvent.Type.Leave:
-                self._clear_tree_hover()
-            elif event.type() == QEvent.Type.MouseMove:
-                self._on_tree_hover(event.pos())
+        tree = self._window.assembly_tree
+        viewport = tree.viewport()
+        if obj is not tree and obj is not viewport:
+            return super().eventFilter(obj, event)
+        if event.type() == QEvent.Type.Leave:
+            self._clear_tree_hover()
+            return super().eventFilter(obj, event)
+        if event.type() != QEvent.Type.MouseMove or not isinstance(event, QMouseEvent):
+            return super().eventFilter(obj, event)
+        # indexAt() expects viewport coordinates
+        if hasattr(event, "position"):
+            pos = event.position().toPoint()
+        else:
+            pos = event.pos()
+        if obj is viewport:
+            viewport_pos = pos
+        else:
+            viewport_pos = viewport.mapFrom(tree, pos)
+        self._on_tree_hover(viewport_pos)
         return super().eventFilter(obj, event)
 
     _TREE_GREEN = QColor(0, 128, 0)
@@ -161,7 +188,9 @@ class MainController(QObject):
                 self._tree_hover_item.setForeground(QBrush())
             self._tree_hover_item = None
         self._window.assembly_tree.setProperty("hoverInstanceId", None)
+        self._window.assembly_tree.setProperty("hoverAssemblyId", None)
         self._window.assembly_tree.viewport().update()
+        self._viewer.set_assembly_hover_instances(None)
         self._viewer.set_hover_highlight(None)
         self._last_hover_key = None
 
@@ -176,9 +205,18 @@ class MainController(QObject):
             item.setBackground(QBrush(self._TREE_GREEN))
             item.setForeground(QBrush(self._TREE_WHITE))
             domain = item.data(Qt.ItemDataRole.UserRole)
-            tree.setProperty("selectedInstanceId", domain.id if isinstance(domain, ComponentInstance) else None)
+            if isinstance(domain, ComponentInstance):
+                tree.setProperty("selectedInstanceId", domain.id)
+                tree.setProperty("selectedAssemblyId", None)
+            elif isinstance(domain, Assembly):
+                tree.setProperty("selectedInstanceId", None)
+                tree.setProperty("selectedAssemblyId", domain.id)
+            else:
+                tree.setProperty("selectedInstanceId", None)
+                tree.setProperty("selectedAssemblyId", None)
         else:
             tree.setProperty("selectedInstanceId", None)
+            tree.setProperty("selectedAssemblyId", None)
         tree.viewport().update()
 
     def _on_tree_hover(self, viewport_pos: QPoint) -> None:
@@ -192,10 +230,14 @@ class MainController(QObject):
             self._clear_tree_hover()
             return
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(domain_obj, ComponentInstance):
+        if not isinstance(domain_obj, (ComponentInstance, Assembly)):
             self._clear_tree_hover()
             return
-        if domain_obj.id == tree.property("selectedInstanceId"):
+        is_selected = (
+            (isinstance(domain_obj, ComponentInstance) and domain_obj.id == tree.property("selectedInstanceId"))
+            or (isinstance(domain_obj, Assembly) and domain_obj.id == tree.property("selectedAssemblyId"))
+        )
+        if is_selected:
             self._clear_tree_hover()
             return
         if self._tree_hover_item is item:
@@ -209,11 +251,22 @@ class MainController(QObject):
                 self._tree_hover_item.setForeground(QBrush())
         self._tree_hover_item = item
         item.setBackground(QBrush(QColor("yellow")))
-        self._window.assembly_tree.setProperty("hoverInstanceId", domain_obj.id)
-        self._window.assembly_tree.viewport().update()
-        result = PickResult(mode=PickMode.INSTANCE, instance_id=domain_obj.id)
-        self._viewer.set_hover_highlight(result)
-        self._last_hover_key = self._pick_key(result)
+        item.setForeground(QBrush(QColor(0, 0, 0)))
+        if isinstance(domain_obj, Assembly):
+            tree.setProperty("hoverInstanceId", None)
+            tree.setProperty("hoverAssemblyId", domain_obj.id)
+            tree.viewport().update()
+            instance_ids = self._instances_in_subtree(domain_obj.id)
+            self._viewer.set_assembly_hover_instances(instance_ids)
+            self._last_hover_key = ("assembly", domain_obj.id)
+        else:
+            tree.setProperty("hoverInstanceId", domain_obj.id)
+            tree.setProperty("hoverAssemblyId", None)
+            tree.viewport().update()
+            result = PickResult(mode=PickMode.INSTANCE, instance_id=domain_obj.id)
+            self._viewer.set_hover_highlight(result)
+            self._last_hover_key = self._pick_key(result)
+        self._window.viewport.update()
 
     # -- Menu actions ------------------------------------------------------
 
@@ -323,6 +376,9 @@ class MainController(QObject):
         elif action == Action.SYNC_TREE_TO_INSTANCE:
             self._select_tree_instance(payload)
             self._set_selected_tree_item(self._instance_items.get(payload))
+        elif action == Action.SYNC_TREE_TO_ASSEMBLY:
+            self._select_tree_assembly(payload)
+            self._set_selected_tree_item(self._assembly_items.get(payload))
         elif action == Action.SHOW_PICK_RESULT:
             self._show_pick_result(payload)
         elif action == Action.SHOW_ROOT_OR_EMPTY:
@@ -389,6 +445,21 @@ class MainController(QObject):
         finally:
             self._selecting_from_viewport = False
 
+    def _select_tree_assembly(self, assembly_id: object) -> None:
+        """Highlight the matching assembly row in the tree."""
+        item = self._assembly_items.get(assembly_id)
+        if item is None or self._tree_model is None:
+            return
+        index = self._tree_model.indexFromItem(item)
+        self._selecting_from_viewport = True
+        try:
+            self._window.assembly_tree.setCurrentIndex(index)
+            self._window.assembly_tree.scrollTo(
+                index, QAbstractItemView.ScrollHint.EnsureVisible,
+            )
+        finally:
+            self._selecting_from_viewport = False
+
     def _on_tree_selection_changed(self, current, _previous) -> None:  # noqa: ANN001
         """When the user clicks an item in the tree, dispatch to state machine."""
         if self._selecting_from_viewport or self._tree_model is None:
@@ -417,7 +488,7 @@ class MainController(QObject):
             self._window.properties_table.setRowCount(0)
 
     def _show_file_metadata(self, assembly: Assembly) -> None:
-        """Populate property table with File Information and Model Summary."""
+        """Populate property table with File Information (root only) and/or Model Summary (subtree counts)."""
         props: list[tuple[str, str]] = []
         meta = assembly.file_metadata
         summary = assembly.model_summary
@@ -435,13 +506,15 @@ class MainController(QObject):
             props.append(("File size", meta.format_file_size()))
             props.append(("", ""))  # separator
 
-        if summary is not None:
-            props.append(("Assemblies", f"{summary.assemblies:,}"))
-            props.append(("Parts", f"{summary.parts:,}"))
-            props.append(("Instances", f"{summary.instances:,}"))
-            props.append(("Faces", f"{summary.faces:,}"))
-            props.append(("Edges", f"{summary.edges:,}"))
-            props.append(("Vertices", f"{summary.vertices:,}"))
+        # For root use attached model_summary; for sub-assemblies compute from subtree
+        if summary is None:
+            summary = compute_model_summary(assembly)
+        props.append(("Assemblies", f"{summary.assemblies:,}"))
+        props.append(("Parts", f"{summary.parts:,}"))
+        props.append(("Instances", f"{summary.instances:,}"))
+        props.append(("Faces", f"{summary.faces:,}"))
+        props.append(("Edges", f"{summary.edges:,}"))
+        props.append(("Vertices", f"{summary.vertices:,}"))
 
         self._fill_table(props)
 
@@ -629,10 +702,13 @@ class MainController(QObject):
         self._last_hover_key = None
         tree = self._window.assembly_tree
         tree.setProperty("selectedInstanceId", None)
+        tree.setProperty("selectedAssemblyId", None)
         tree.setProperty("hoverInstanceId", None)
+        tree.setProperty("hoverAssemblyId", None)
         tree.viewport().update()
 
         self._instance_items.clear()
+        self._assembly_items.clear()
         self._build_instance_caches()
         model = QStandardItemModel()
         model.setHorizontalHeaderLabels(["Assembly"])
@@ -660,6 +736,7 @@ class MainController(QObject):
             assembly_item.setCheckState(Qt.CheckState.Checked)
             assembly_item.setData(node, Qt.ItemDataRole.UserRole)
             parent_item.appendRow(assembly_item)
+            self._assembly_items[node.id] = assembly_item
             for child in node.nodes:
                 self._populate_node(child, assembly_item)
         else:

@@ -149,6 +149,9 @@ class ViewerHighlightConfig(StrictBaseModel):
     selection_boundary_line: ColorRGBA = (0.35, 0.88, 0.35, 1.0)  # Light green outline
     highlight_line_thickness: float = 6.0  # Single-edge/vertex highlight width in pixels
     highlight_boundary_thickness: float = 4.0  # Face/instance boundary outline width in pixels
+    vertex_marker_radius_px: float = 12.0  # Screen-space crosshair arm length in pixels (selected)
+    vertex_marker_radius_hover_px: float = 10.0  # Screen-space crosshair arm length (hover)
+    vertex_marker_arm_width_px: float = 3.0  # Crosshair arm thickness in pixels
     depth_offset: int = 2  # Z-bias so highlights render on top
     ghost_alpha: float = 0.12  # Face opacity for ghosted instances; depth test on, depth write off
     ghost_color: ColorRGBA = (0.48, 0.48, 0.5, 1.0)  # Uniform grey for ghosted faces (RGB used)

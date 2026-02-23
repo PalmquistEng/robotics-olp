@@ -31,6 +31,7 @@ Tests mirror the source layout where it helps:
   - `domain/model/` — FileMetadata, ModelSummary, ComponentInstance.effective_visual.
   - `domain/services/` — model_summary, material_service (resolve_material, mass, parent_chain).
 - `unit/domain/scene_model/` — Domain scene model utils (mesh/edge offset, merge, transform, grid).
+- `unit/infrastructure/panda3d/` — Boundary edges, part_geometry helpers (no Panda3D runtime required).
 
 ---
 
@@ -46,7 +47,9 @@ Tests mirror the source layout where it helps:
 | **Model summary** | `domain/services/model_summary.compute_model_summary()` | Empty assembly; single instance; nested assemblies; shared part (parts count = 1); mixed tree face/edge/vertex counts. |
 | **File metadata** | `domain/model/file_metadata` | `FileMetadata.format_file_size()` (B, KB, MB, None); `ModelSummary` defaults and explicit values. |
 | **Effective visual** | `domain/model/assembly.ComponentInstance.effective_visual()` | No override → part visual; color override → override color + base transparency. |
-| **Material service** | `domain/services/material_service` | `resolve_material` (instance → parent → part → None); `compute_instance_mass` / `compute_assembly_mass`; `build_parent_chain` (root-level and nested instance). |
+| **Material service** | `domain/services/material_service` | `resolve_material` (instance → parent → part → None); `compute_instance_mass` / `compute_assembly_mass`; `build_parent_chain` (root-level, one and two levels deep, exclude root). |
+| **Boundary edges** | `infrastructure/panda3d/boundary_edges` | `boundary_polylines` (empty, single triangle, two triangles); `face_boundary_polylines` (out of range, single face loop); `build_boundary_to_brep_map` (match, no match, midpoint disambiguation). |
+| **Part geometry** | `infrastructure/panda3d/part_geometry` | `has_transparency` (default opaque/transparent, face colors, None entries). |
 
 ---
 

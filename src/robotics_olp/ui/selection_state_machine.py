@@ -35,10 +35,11 @@ class Action(Enum):
     SET_SELECTION_HIGHLIGHT = 2
     CLEAR_TREE_SELECTION = 3
     SYNC_TREE_TO_INSTANCE = 4
-    SHOW_PICK_RESULT = 5
-    SHOW_ROOT_OR_EMPTY = 6
-    SHOW_FILE_METADATA = 7
-    CLEAR_PROPERTIES = 8
+    SYNC_TREE_TO_ASSEMBLY = 5
+    SHOW_PICK_RESULT = 6
+    SHOW_ROOT_OR_EMPTY = 7
+    SHOW_FILE_METADATA = 8
+    CLEAR_PROPERTIES = 9
 
 
 class SelectionTransition(StrictBaseModel):
@@ -150,8 +151,11 @@ def transition(
         asm = event.assembly
         if asm is None:
             return noop()
-        props_action = (Action.SHOW_FILE_METADATA, asm) if asm.file_metadata is not None else (Action.CLEAR_PROPERTIES, None)
+        props_action = (Action.SHOW_FILE_METADATA, asm)
         if asm.id == root_assembly_id:
+            # Selecting top assembly only makes sense when something else is selected (deselect / show all).
+            if scope == SelectionScope.GLOBAL:
+                return noop()
             return go_global(
                 (Action.APPLY_GHOST, None),
                 (Action.SET_SELECTION_HIGHLIGHT, None),
@@ -162,7 +166,7 @@ def transition(
             asm.id,
             (Action.APPLY_GHOST, None),
             (Action.SET_SELECTION_HIGHLIGHT, None),
-            (Action.CLEAR_TREE_SELECTION, None),
+            (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
             props_action,
         )
 

@@ -127,6 +127,20 @@ class TestBuildParentChain:
         assert len(chain) == 1
         assert chain[0].id == sub_id
 
+    def test_find_instance_two_levels_deep(self, root_assembly_id, instance_id):
+        inst = _instance()
+        inst = inst.model_copy(update={"id": instance_id})
+        sub_id = uuid4()
+        middle_id = uuid4()
+        sub = Assembly(id=sub_id, nodes=[inst])
+        middle = Assembly(id=middle_id, nodes=[sub])
+        root = Assembly(id=root_assembly_id, nodes=[middle])
+        chain = build_parent_chain(root, instance_id)
+        assert chain is not None
+        assert len(chain) == 2
+        assert chain[0].id == middle_id
+        assert chain[1].id == sub_id
+
     def test_returns_none_when_instance_not_found(self, root_assembly_id):
         asm = Assembly(id=root_assembly_id, nodes=[])
         chain = build_parent_chain(asm, uuid4())

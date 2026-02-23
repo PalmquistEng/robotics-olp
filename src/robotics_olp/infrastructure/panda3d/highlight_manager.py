@@ -30,11 +30,13 @@ from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.panda3d.assembly_renderer import (
     PandaAssemblyRenderer,
     build_edge_geom,
+    build_vertex_marker_geom,
     face_boundary_polylines,
 )
 
 if TYPE_CHECKING:
     ApplyEdgeShaderFn = Callable[[NodePath, float, tuple[float, ...]], None]
+    ApplyVertexMarkerShaderFn = Callable[[NodePath, float, tuple[float, ...]], None]
 
 
 class HighlightManager:
@@ -48,6 +50,8 @@ class HighlightManager:
         The assembly renderer (used for instance transforms and polylines).
     apply_edge_shader:
         Callback that applies the GPU edge shader + uniforms to a NodePath.
+    apply_vertex_marker_shader:
+        Callback that applies the screen-space vertex marker shader + uniforms.
     """
 
     def __init__(
@@ -55,10 +59,12 @@ class HighlightManager:
         config: ViewerHighlightConfig,
         renderer: PandaAssemblyRenderer,
         apply_edge_shader: ApplyEdgeShaderFn,
+        apply_vertex_marker_shader: ApplyVertexMarkerShaderFn,
     ) -> None:
         self._config = config
         self._renderer = renderer
         self._apply_edge_shader = apply_edge_shader
+        self._apply_vertex_marker_shader = apply_vertex_marker_shader
         self._geom_cache: dict[tuple[UUID, str, int], GeomNode] = {}
         self._instance_cache: dict[UUID, ComponentInstance] = {}
 
@@ -95,6 +101,20 @@ class HighlightManager:
             self._highlight_edge(instance, result.edge_index, parent, is_hover=is_hover)
         elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
             self._highlight_vertex(instance, result.vertex_index, parent, is_hover=is_hover)
+
+    def build_assembly_hover(
+        self,
+        instance_ids: set[UUID],
+        parent: NodePath,
+    ) -> None:
+        """Build yellow boundary-edge highlight for all given instances (e.g. assembly subtree hover)."""
+        HighlightManager.clear_highlight(parent)
+        for iid in instance_ids:
+            instance = self._instance_cache.get(iid)
+            if instance is None:
+                continue
+            polylines = self._renderer.get_boundary_polylines(instance.part)
+            self._attach_boundary_edges(instance, parent, polylines, is_hover=True)
 
     @staticmethod
     def clear_highlight(parent: NodePath) -> None:
@@ -263,23 +283,21 @@ class HighlightManager:
             return
         pos = brep.vertices[vertex_index].position
 
-        arm = 1.5
-        crosshairs: list[list[Point3]] = [
-            [(pos[0] - arm, pos[1], pos[2]), (pos[0] + arm, pos[1], pos[2])],
-            [(pos[0], pos[1] - arm, pos[2]), (pos[0], pos[1] + arm, pos[2])],
-            [(pos[0], pos[1], pos[2] - arm), (pos[0], pos[1], pos[2] + arm)],
-        ]
-
-        color = self._hover_line if is_hover else self._sel_line
-        node = build_edge_geom(crosshairs)
-        if node is None:
-            return
+        radius_px = (
+            self._config.vertex_marker_radius_hover_px
+            if is_hover
+            else self._config.vertex_marker_radius_px
+        )
+        color: tuple[float, ...] = (
+            self._config.hover_line if is_hover else self._config.selection_line
+        )
+        node = build_vertex_marker_geom(pos)
 
         vert_np = parent.attachNewNode(node)
         src_np = self._renderer.get_instance_np(instance.id)
         if src_np is not None:
             vert_np.setMat(src_np.getMat())
-        self._apply_edge_shader(vert_np, 5.0, color)
+        self._apply_vertex_marker_shader(vert_np, radius_px, color)
         vert_np.setBin("fixed", 100)
         vert_np.setDepthTest(False)
         vert_np.setDepthWrite(False)
