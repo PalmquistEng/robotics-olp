@@ -24,10 +24,14 @@ def _read_header_lines(path: Path, max_lines: int = 200) -> str:
 
 
 def _extract_quoted_strings(text: str) -> list[str]:
-    """Extract quoted strings from STEP-style content: 'value' or ('a','b')."""
+    """Extract quoted strings from STEP-style content: 'value' or ('a','b').
+
+    STEP escapes a single quote by doubling it (''); we unescape to one quote.
+    """
     # Match '...' (non-greedy), handling escaped quotes
     pattern = r"'([^']*(?:''[^']*)*)'"
-    return re.findall(pattern, text)
+    raw = re.findall(pattern, text)
+    return [s.replace("''", "'") for s in raw]
 
 
 def _parse_file_name_section(header_text: str) -> dict[str, str | None]:

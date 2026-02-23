@@ -18,3 +18,4 @@ dependencies:
       - pydantic>=2
       - numba
       - sympy
+      - pytest
