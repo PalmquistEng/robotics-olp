@@ -1,4 +1,13 @@
-"""Scene representation: mesh and edge data models, and domain utilities."""
+"""Scene geometry: lightweight mesh/edge containers and spatial utilities.
+
+This sub-package provides ``MeshData`` and ``EdgeData`` — simple
+list-based geometry containers — plus helper functions for offset,
+merge, transform, and grid placement.  These are used in the
+geometry-extraction pipeline and scene composition layer.
+
+For the product-model mesh with B-Rep face mapping, see
+``domain.model.mesh_model.MeshRepresentation``.
+"""
 
 from robotics_olp.domain.scene_model.mesh import EdgeData, MeshData, Point3D, Polyline, Triangle
 from robotics_olp.domain.scene_model.utils import (

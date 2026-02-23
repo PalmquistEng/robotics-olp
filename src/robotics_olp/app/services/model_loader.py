@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from robotics_olp.app.config.models import CadConfig
+from robotics_olp.config.models import CadConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.file_metadata import FileMetadata
 from robotics_olp.domain.services.model_summary import compute_model_summary

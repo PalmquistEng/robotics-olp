@@ -32,7 +32,7 @@ from panda3d.core import (
     Vec4,
 )
 
-from robotics_olp.app.config.models import ViewerGizmoConfig
+from robotics_olp.config.models import ViewerGizmoConfig
 
 
 class ViewGizmo:

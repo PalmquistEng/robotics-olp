@@ -9,7 +9,7 @@ import pytest
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode
-from robotics_olp.ui.selection_state_machine import (
+from robotics_olp.domain.selection.state_machine import (
     Action,
     EventType,
     SelectionEvent,

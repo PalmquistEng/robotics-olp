@@ -22,7 +22,7 @@ from panda3d.core import (
     Vec4,
 )
 
-from robotics_olp.app.config.models import ViewerHighlightConfig
+from robotics_olp.config.models import ViewerHighlightConfig
 from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.assembly import ComponentInstance
 from robotics_olp.domain.model.mesh_model import MeshRepresentation

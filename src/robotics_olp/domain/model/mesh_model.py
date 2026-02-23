@@ -1,8 +1,18 @@
-"""
-Mesh representation layer: GPU-friendly tessellation with B-Rep mapping.
+"""Product-model mesh: GPU-friendly tessellation with B-Rep face mapping.
 
-Critical: face_triangle_ranges maps each face to a (min, max) triangle index range.
-Transforms live on ComponentInstance; never bake into mesh.
+``MeshRepresentation`` is the mesh owned by a ``PartDefinition``.  Its
+``face_triangle_ranges`` field maps each B-Rep face to a half-open
+``[start, end)`` triangle-index range, enabling face-level picking and
+per-face highlighting.
+
+This is **not** the scene-level geometry container — see
+``domain.scene_model.mesh.MeshData`` for the lightweight triangle soup
+used in extraction pipelines and spatial utilities.
+
+Invariants
+----------
+* Transforms live on ``ComponentInstance``; never bake into the mesh.
+* ``face_triangle_ranges`` indices reference ``triangles`` (not vertices).
 """
 
 from __future__ import annotations

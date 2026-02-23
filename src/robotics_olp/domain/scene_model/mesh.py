@@ -1,4 +1,22 @@
-"""Triangulated mesh and B-rep edge data (pure domain models)."""
+"""Lightweight mesh and edge data for scene-level geometry operations.
+
+``MeshData`` and ``EdgeData`` are *scene geometry* containers used during
+shape extraction (``geometry.brep.extract``), spatial utilities (offset,
+merge, transform, grid placement), and preview rendering of raw
+tessellations.
+
+These are **not** the product-model mesh — see
+``domain.model.mesh_model.MeshRepresentation`` for the GPU-friendly
+tessellation with per-face triangle ranges used by ``PartDefinition``.
+
+When to use which
+-----------------
+* **MeshData / EdgeData** — geometry extraction pipelines, batch
+  transform/merge utilities, any code that manipulates raw triangle
+  soup without needing B-Rep face mapping.
+* **MeshRepresentation** — product model mesh attached to a
+  ``PartDefinition``, face-level picking, GPU rendering.
+"""
 
 from __future__ import annotations
 

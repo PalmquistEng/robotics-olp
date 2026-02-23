@@ -7,7 +7,7 @@ from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeSphere, BR
 from OCC.Core.gp import gp_Pnt
 from OCC.Core.TopoDS import TopoDS_Shape
 
-from robotics_olp.app.config.models import CadConfig
+from robotics_olp.config.models import CadConfig
 
 
 def create_box(config: CadConfig | None = None) -> TopoDS_Shape:

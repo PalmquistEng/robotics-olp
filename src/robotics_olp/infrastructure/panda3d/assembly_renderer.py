@@ -22,7 +22,7 @@ from panda3d.core import (
     Vec4,
 )
 
-from robotics_olp.app.config.models import ViewerConfig
+from robotics_olp.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition

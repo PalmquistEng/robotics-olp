@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from robotics_olp.app.config import load_config
+from robotics_olp.config import load_config
 
 
 def main() -> None:

@@ -9,7 +9,7 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.services.material_library import MaterialLibrary
 from robotics_olp.ui.material_dialog import MaterialDialog
-from robotics_olp.ui.selection_state_machine import EventType, SelectionEvent
+from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
 
 
 class MaterialMixin:

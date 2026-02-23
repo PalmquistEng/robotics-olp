@@ -1,4 +1,4 @@
-"""Qt application launcher — offscreen Panda3D, QTimer-driven rendering."""
+"""Qt application launcher — QTimer-driven rendering loop."""
 
 from __future__ import annotations
 
@@ -8,28 +8,22 @@ import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from robotics_olp.app.config.models import AppConfig
-from robotics_olp.infrastructure.panda3d import init_graphics
+from robotics_olp.config.models import AppConfig
 from robotics_olp.ui.controllers.main_controller import MainController
 from robotics_olp.ui.main_window import MainWindow
+from robotics_olp.ui.viewer_bootstrap import create_viewer
 
 _FRAME_INTERVAL_MS = 16
 
 
 def launch(config: AppConfig) -> None:
+    """Create the Qt app, Panda3D viewer, wire controllers, and run."""
     app = QApplication.instance() or QApplication(sys.argv)
 
     window = MainWindow()
     window.show()
 
-    init_graphics(config.viewer, offscreen=True)
-
-    from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
-    pw, ph = window.viewport._pixel_size()
-
-    viewer = OffscreenPandaViewer(width=pw, height=ph, config=config.viewer)
-    window.viewport.set_viewer(viewer)
-
+    viewer = create_viewer(window, config.viewer)
     controller = MainController(window, viewer, config)
 
     timer = QTimer()

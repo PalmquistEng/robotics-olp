@@ -8,7 +8,7 @@ from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QAction, QMouseEvent, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QFileDialog
 
-from robotics_olp.app.config.models import AppConfig
+from robotics_olp.config.models import AppConfig
 from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.services.material_library import MaterialLibrary

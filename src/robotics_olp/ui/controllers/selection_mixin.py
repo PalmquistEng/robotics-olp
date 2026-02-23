@@ -10,7 +10,7 @@ from PySide6.QtGui import QBrush, QColor
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode
-from robotics_olp.ui.selection_state_machine import (
+from robotics_olp.domain.selection.state_machine import (
     Action,
     EventType,
     SelectionEvent,

@@ -1,6 +1,5 @@
 """Application layer: orchestration, config, entry points."""
 
-from robotics_olp.app.config import load_config
-from robotics_olp.app.config.models import AppConfig
+from robotics_olp.config.models import AppConfig, load_config
 
 __all__ = ["load_config", "AppConfig"]

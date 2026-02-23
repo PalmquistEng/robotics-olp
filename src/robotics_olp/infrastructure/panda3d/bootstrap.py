@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from panda3d.core import loadPrcFileData
 
-from robotics_olp.app.config.models import ViewerConfig
+from robotics_olp.config.models import ViewerConfig
 
 
 def init_graphics(

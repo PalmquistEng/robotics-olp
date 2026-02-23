@@ -32,7 +32,7 @@ from panda3d.core import (
 )
 from PySide6.QtGui import QImage
 
-from robotics_olp.app.config.models import ViewerConfig
+from robotics_olp.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.selection import PickMode, PickResult
