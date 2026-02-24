@@ -173,8 +173,8 @@ class ViewerBackgroundConfig(StrictBaseModel):
     regardless of camera orientation or zoom.
     """
 
-    sky_color: ColorRGBA = (0.55, 0.58, 0.62, 1.0)
-    ground_color: ColorRGBA = (0.92, 0.93, 0.96, 1.0)
+    sky_color: ColorRGBA = (0.50, 0.70, 0.95, 1.0)   # light blue (top)
+    ground_color: ColorRGBA = (0.88, 0.94, 1.0, 1.0)  # very light blue (bottom)
 
 
 class ViewerConfig(StrictBaseModel):
