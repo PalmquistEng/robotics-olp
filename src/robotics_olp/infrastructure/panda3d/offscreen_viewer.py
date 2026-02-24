@@ -275,14 +275,17 @@ class OffscreenPandaViewer(ShowBase):
         x = self.cam_distance * cos(rad_pitch) * sin(rad_yaw)
         y = -self.cam_distance * cos(rad_pitch) * cos(rad_yaw)
         z = self.cam_distance * sin(rad_pitch)
-        self.camera.setPos(
-            self.cam_target.getX() + x,
-            self.cam_target.getY() + y,
-            self.cam_target.getZ() + z,
+        tx, ty, tz = (
+            self.cam_target.getX(),
+            self.cam_target.getY(),
+            self.cam_target.getZ(),
         )
-        self.camera.lookAt(self.cam_target)
+        self.camera.setPos(tx + x, ty + y, tz + z)
+        # Derive HPR directly from spherical coords instead of lookAt(NodePath)
+        # to avoid internal matrix inversions that trigger singular-matrix warnings.
+        self.camera.setHpr(self.cam_yaw, -self.cam_pitch, 0)
         self._apply_ortho_film_size()
-        self._gizmo.sync_rotation(self.camera, self.render)
+        self._gizmo.sync_rotation(self.cam_yaw, self.cam_pitch)
 
     def orbit(self, dx: float, dy: float) -> None:
         """Rotate camera around target.  *dx*/*dy* are normalised deltas."""
@@ -291,21 +294,43 @@ class OffscreenPandaViewer(ShowBase):
         self.update_camera()
 
     def pan(self, dx: float, dy: float) -> None:
-        """Translate camera target.  *dx*/*dy* are normalised deltas."""
-        mat = self.camera.getMat(self.render)
-        right, up = mat.getRow3(0), mat.getRow3(2)
+        """Translate camera target.  *dx*/*dy* are normalised deltas.
+        Computes right/up from yaw/pitch to avoid getMat() singular matrix."""
+        rad_pitch = math.radians(self.cam_pitch)
+        rad_yaw = math.radians(self.cam_yaw)
+        # Right = forward × world_up (Z), normalised
+        right_x = cos(rad_yaw)
+        right_y = sin(rad_yaw)
+        right_z = 0.0
+        # Up = right × forward
+        up_x = -sin(rad_pitch) * sin(rad_yaw)
+        up_y = sin(rad_pitch) * cos(rad_yaw)
+        up_z = cos(rad_pitch)
+
         scale = self.cam_distance * 0.2
+        pos = self.cam_target.getPos()
         self.cam_target.setPos(
-            self.cam_target.getPos() - right * dx * scale - up * dy * scale,
+            pos.getX() - right_x * dx * scale - up_x * dy * scale,
+            pos.getY() - right_y * dx * scale - up_y * dy * scale,
+            pos.getZ() - right_z * dx * scale - up_z * dy * scale,
         )
         self.update_camera()
 
     def zoom(self, factor: float) -> None:
         """Multiply camera distance by *factor* (< 1 zooms in)."""
         self.cam_distance *= factor
+        self._clamp_cam_distance()
         if self._last_fit_radius is not None:
             self._update_lens_near_far(self._last_fit_radius)
         self.update_camera()
+
+    def _clamp_cam_distance(self) -> None:
+        """Keep camera distance within a safe range to preserve float precision."""
+        if self._last_fit_radius is not None:
+            r = self._last_fit_radius
+            self.cam_distance = max(r * 1e-4, min(self.cam_distance, r * 200.0))
+        else:
+            self.cam_distance = max(1e-3, min(self.cam_distance, 1e7))
 
     # -- View commands (toolbar actions) ------------------------------------
 
@@ -324,12 +349,15 @@ class OffscreenPandaViewer(ShowBase):
         avoid clipping when zoomed into very small models.
         """
         dist = self.cam_distance
+        diag = radius * 2.0
         if self.is_orthographic:
-            near = max(radius * 0.001, (dist - radius) * 0.1)
+            near = max(diag * 1e-4, (dist - radius) * 0.1)
             far = (dist + radius) * 2.0
         else:
-            near = max(radius * 0.001, (dist - radius) * 0.5)
+            near = max(diag * 1e-4, (dist - radius) * 0.5)
             far = (dist + radius) * 1.5
+        near = max(near, 1e-6)
+        far = max(far, near * 10.0)
         self.camLens.setNearFar(near, far)
         self._pick_buffer.update_lens(self.camLens)
 
@@ -440,9 +468,9 @@ class OffscreenPandaViewer(ShowBase):
         """Clear existing geometry and render a new assembly."""
         self._last_fit_radius = None
         self._pick_registry.clear()
-        HighlightManager.clear_highlight(self._hover_highlight_np)
-        HighlightManager.clear_highlight(self._selection_highlight_np)
-        HighlightManager.clear_highlight(self._assembly_hover_np)
+        self._highlight.clear_highlight(self._hover_highlight_np)
+        self._highlight.clear_highlight(self._selection_highlight_np)
+        self._highlight.clear_highlight(self._assembly_hover_np)
         self._assembly_container.removeNode()
         self._assembly_container = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
@@ -471,10 +499,10 @@ class OffscreenPandaViewer(ShowBase):
         self._renderer.update_visibility(instance_id, visible)
         if not visible:
             if self._hover_instance_id == instance_id:
-                HighlightManager.clear_highlight(self._hover_highlight_np)
+                self._highlight.clear_highlight(self._hover_highlight_np)
                 self._hover_instance_id = None
             if self._selection_instance_id == instance_id:
-                HighlightManager.clear_highlight(self._selection_highlight_np)
+                self._highlight.clear_highlight(self._selection_highlight_np)
                 self._selection_instance_id = None
 
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
@@ -501,7 +529,11 @@ class OffscreenPandaViewer(ShowBase):
         }[mode]
 
         self._assembly_container.setShaderInput("u_pick_mode", mode_int)
-        self._pick_buffer.sync_camera_transform(self.camera)
+        cam_pos = self.camera.getPos()
+        self._pick_buffer.sync_camera_transform(
+            cam_pos.getX(), cam_pos.getY(), cam_pos.getZ(),
+            self.cam_yaw, -self.cam_pitch, 0,
+        )
 
         if mode == PickMode.EDGE:
             r, g, b = self._pick_buffer.render_and_read_most_frequent(x, y, radius=10)
@@ -535,22 +567,22 @@ class OffscreenPandaViewer(ShowBase):
     # -- Highlighting ------------------------------------------------------
 
     def set_hover_highlight(self, result: PickResult | None) -> None:
-        HighlightManager.clear_highlight(self._assembly_hover_np)
-        HighlightManager.clear_highlight(self._hover_highlight_np)
+        self._highlight.clear_highlight(self._assembly_hover_np)
+        self._highlight.clear_highlight(self._hover_highlight_np)
         self._hover_instance_id = result.instance_id if result else None
         if result is not None:
             self._highlight.build_highlight(result, self._hover_highlight_np, is_hover=True)
 
     def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
         """Highlight all instances in *instance_ids* with yellow boundary edges (e.g. assembly tree hover)."""
-        HighlightManager.clear_highlight(self._hover_highlight_np)
+        self._highlight.clear_highlight(self._hover_highlight_np)
         self._hover_instance_id = None
-        HighlightManager.clear_highlight(self._assembly_hover_np)
+        self._highlight.clear_highlight(self._assembly_hover_np)
         if instance_ids:
             self._highlight.build_assembly_hover(instance_ids, self._assembly_hover_np)
 
     def set_selection_highlight(self, result: PickResult | None) -> None:
-        HighlightManager.clear_highlight(self._selection_highlight_np)
+        self._highlight.clear_highlight(self._selection_highlight_np)
         self._selection_instance_id = result.instance_id if result else None
         if result is not None:
             self._highlight.build_highlight(result, self._selection_highlight_np, is_hover=False)

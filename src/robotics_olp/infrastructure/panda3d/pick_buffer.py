@@ -164,9 +164,13 @@ class PickBuffer:
 
     # -- Public API --------------------------------------------------------
 
-    def sync_camera_transform(self, main_camera: NodePath) -> None:
-        """Copy the main camera's world transform to the pick camera."""
-        self._cam_np.setMat(self._render, main_camera.getMat(self._render))
+    def sync_camera_transform(self, pos_x: float, pos_y: float, pos_z: float,
+                              hpr_h: float, hpr_p: float, hpr_r: float) -> None:
+        """Copy the main camera's world transform to the pick camera.
+        Accepts explicit values to avoid NodePath-relative operations that
+        trigger 'Tried to invert singular LMatrix4'."""
+        self._cam_np.setPos(pos_x, pos_y, pos_z)
+        self._cam_np.setHpr(hpr_h, hpr_p, hpr_r)
 
     def _render_once(self) -> bytes | None:
         """Render one pick frame and return the raw BGRA pixel data."""

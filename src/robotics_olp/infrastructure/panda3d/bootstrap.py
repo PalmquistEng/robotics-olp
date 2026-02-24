@@ -13,7 +13,13 @@ def init_graphics(
     offscreen: bool = False,
 ) -> None:
 
-    loadPrcFileData("", "notify-level error")
+    loadPrcFileData("", "notify-level warning")
+    # Panda3D's linmath invert_from() fires "Tried to invert singular LMatrix4"
+    # during internal shader-uniform computation (p3d_NormalMatrix, setShaderAuto,
+    # CommonFilters/SSAO).  All our transforms are rigid, camera distance is
+    # clamped, and no Python code does NodePath-relative matrix ops.  The warning
+    # is non-fatal — Panda3D substitutes a zero matrix and rendering continues.
+    loadPrcFileData("", "notify-level-linmath error")
     # Panda3D internally converts GeomTriangles to triangle strips for
     # rendering.  On macOS/Cocoa with our custom GLSL shaders this triggers
     # harmless GL_INVALID_OPERATION (0x502) in two GSG draw paths:
@@ -26,7 +32,7 @@ def init_graphics(
     # off to suppress the noise; set to #t for debugging new GL issues.
     loadPrcFileData("", "gl-check-errors #f")
     # Suppress the periodic GL error reports from the GSG (same harmless 0x502).
-    loadPrcFileData("", "notify-level-glgsg fatal")
+    loadPrcFileData("", "notify-level-glgsg warning")
 
     g = config.graphics
     gl_ver = g.gl_version.replace(",", " ")

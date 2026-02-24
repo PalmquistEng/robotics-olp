@@ -68,13 +68,19 @@ class ViewGizmo:
 
     # -- Public API --------------------------------------------------------
 
-    def sync_rotation(self, camera: NodePath, render: NodePath) -> None:
-        """Orbit the gizmo camera to match the main camera's orientation."""
+    def sync_rotation(self, yaw_deg: float, pitch_deg: float) -> None:
+        """Orbit the gizmo camera to match the main camera's orientation.
+        All transforms computed from trig to avoid any NodePath-relative
+        operations that trigger 'Tried to invert singular LMatrix4'."""
         if self._dr is None:
             return
-        self._cam.setPos(0, 0, 0)
-        self._cam.setQuat(camera.getQuat(render))
-        self._cam.setPos(self._cam, 0, -self._config.camera_distance, 0)
+        d = self._config.camera_distance
+        rad_y = math.radians(yaw_deg)
+        rad_p = math.radians(pitch_deg)
+        cos_p, sin_p = math.cos(rad_p), math.sin(rad_p)
+        cos_y, sin_y = math.cos(rad_y), math.sin(rad_y)
+        self._cam.setPos(d * cos_p * sin_y, -d * cos_p * cos_y, d * sin_p)
+        self._cam.setHpr(yaw_deg, -pitch_deg, 0)
 
     def recreate_display_region(
         self, buffer: GraphicsOutput, width: int, height: int,
@@ -188,7 +194,8 @@ def _build_axis(
     label_np = label_parent.attachNewNode(tn)
     label_np.setScale(cfg.label_scale)
     label_np.setPos(tip)
-    label_np.setBillboardPointEye()
+    # Avoid setBillboardPointEye: it triggers "Tried to invert singular LMatrix4"
+    # at certain camera angles during orbit/zoom (Panda3D billboard edge case).
     label_np.setLightOff()
     label_np.setDepthTest(False)
     label_np.setDepthWrite(False)
