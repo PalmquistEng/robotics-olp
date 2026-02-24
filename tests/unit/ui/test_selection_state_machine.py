@@ -75,8 +75,26 @@ class TestTransitionClickEmpty:
         assert t.scope == SelectionScope.GLOBAL
         assert t.active_node_id is None
 
-    def test_from_instance_when_isolated_clears_selection_only(self, root_assembly_id, instance_id):
-        """CLICK_EMPTY when isolated keeps isolate; only clears selection."""
+    def test_from_instance_click_empty_clears_topology_only(self, root_assembly_id, instance_id):
+        """CLICK_EMPTY in INSTANCE scope clears topology selection but stays in INSTANCE."""
+        event = SelectionEvent(type=EventType.CLICK_EMPTY)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.NORMAL,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == instance_id
+        assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
+        assert (Action.CLEAR_TREE_SELECTION, None) not in t.actions
+
+    def test_from_instance_when_isolated_click_empty_clears_topology_only(
+        self, root_assembly_id, instance_id
+    ):
+        """CLICK_EMPTY in INSTANCE+ISOLATED clears topology only; stays in INSTANCE."""
         event = SelectionEvent(type=EventType.CLICK_EMPTY)
         t = transition(
             SelectionScope.INSTANCE,
@@ -89,14 +107,13 @@ class TestTransitionClickEmpty:
         assert t.scope == SelectionScope.INSTANCE
         assert t.active_node_id == instance_id
         assert t.visibility_mode == VisibilityMode.ISOLATED
-        assert (Action.APPLY_ISOLATE, None) not in t.actions
-        assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
+        assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
 
 
 class TestTransitionViewportPick:
     """VIEWPORT_PICK: result drives scope and actions."""
 
-    def test_none_result_goes_global(self, root_assembly_id, instance_id):
+    def test_none_result_from_global_goes_global(self, root_assembly_id, instance_id):
         event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=None)
         t = transition(
             SelectionScope.GLOBAL,
@@ -108,6 +125,21 @@ class TestTransitionViewportPick:
         )
         assert t.scope == SelectionScope.GLOBAL
         assert t.active_node_id is None
+
+    def test_none_result_from_instance_clears_topology_only(self, root_assembly_id, instance_id):
+        """Clicking empty in INSTANCE scope clears topology but stays in INSTANCE."""
+        event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=None)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.NORMAL,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == instance_id
+        assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
 
     def test_global_instance_pick_goes_instance(self, root_assembly_id, instance_id):
         result = PickResult(mode=PickMode.INSTANCE, instance_id=instance_id)
@@ -171,7 +203,8 @@ class TestTransitionViewportPick:
         assert t.scope == SelectionScope.INSTANCE
         assert t.active_node_id == instance_id
 
-    def test_instance_pick_other_instance_goes_global(self, root_assembly_id, instance_id):
+    def test_instance_pick_other_instance_switches_instance(self, root_assembly_id, instance_id):
+        """Clicking ghosted instance switches focus; stays in INSTANCE scope."""
         other_id = uuid4()
         result = PickResult(mode=PickMode.INSTANCE, instance_id=other_id)
         event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=result)
@@ -183,8 +216,28 @@ class TestTransitionViewportPick:
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id, other_id),
         )
-        assert t.scope == SelectionScope.GLOBAL
-        assert t.active_node_id is None
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == other_id
+
+    def test_instance_pick_ghosted_face_switches_instance(self, root_assembly_id, instance_id):
+        """Clicking ghosted instance (FACE mode from topology pick) switches focus."""
+        other_id = uuid4()
+        result = PickResult(
+            mode=PickMode.FACE,
+            instance_id=other_id,
+            face_index=0,
+        )
+        event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=result)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.NORMAL,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id, other_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == other_id
 
     def test_instance_pick_same_instance_topology_stays_instance(self, root_assembly_id, instance_id):
         result = PickResult(
@@ -243,6 +296,23 @@ class TestTransitionViewportPick:
         )
         assert t.scope == SelectionScope.INSTANCE
         assert any(a[0] == Action.SET_SELECTION_HIGHLIGHT for a in t.actions)
+
+    def test_instance_pick_other_instance_when_isolated_noop(self, root_assembly_id, instance_id):
+        """In ISOLATED mode, only active instance is visible; picking other is noop."""
+        other_id = uuid4()
+        result = PickResult(mode=PickMode.INSTANCE, instance_id=other_id)
+        event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=result)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.ISOLATED,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id, other_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == instance_id
+        assert t.actions == []
 
     def test_subassembly_active_node_none_pick_noop(self, root_assembly_id, instance_id):
         """When in SUBASSEMBLY but active_node_id is None, instance pick is noop (safety)."""

@@ -12,7 +12,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
 from OCC.Core.TDF import TDF_LabelSequence
@@ -23,6 +22,7 @@ from robotics_olp.domain.model.assembly import Assembly
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.geometry.build_assembly import build_assembly_from_xcaf
 from robotics_olp.geometry.build_part import build_part_with_xcaf_colors
+from robotics_olp.geometry.tessellation import mesh_shape
 
 if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
@@ -81,24 +81,13 @@ def _load_xcaf_document(
 # ---------------------------------------------------------------------------
 
 
-_DEFAULT_LINEAR_DEFLECTION = 0.1
-
-
-def load_step_as_assembly(
-    file_path: str | Path,
-    *,
-    linear_deflection: float = _DEFAULT_LINEAR_DEFLECTION,
-) -> Assembly:
+def load_step_as_assembly(file_path: str | Path) -> Assembly:
     """Load a STEP file and return an Assembly with colors (per-face + instance overrides)."""
     _doc, shape_tool, color_tool = _load_xcaf_document(file_path)
-    return build_assembly_from_xcaf(shape_tool, color_tool, linear_deflection=linear_deflection)
+    return build_assembly_from_xcaf(shape_tool, color_tool)
 
 
-def load_step_as_part(
-    file_path: str | Path,
-    *,
-    linear_deflection: float = _DEFAULT_LINEAR_DEFLECTION,
-) -> PartDefinition:
+def load_step_as_part(file_path: str | Path) -> PartDefinition:
     """Load a STEP file and return a single PartDefinition with colors."""
     _doc, shape_tool, color_tool = _load_xcaf_document(file_path)
 
@@ -112,5 +101,5 @@ def load_step_as_part(
     if shape.IsNull():
         raise ValueError(f"STEP file produced null shape: {file_path}")
 
-    BRepMesh_IncrementalMesh(shape, linear_deflection)
+    mesh_shape(shape)
     return build_part_with_xcaf_colors(shape, label, shape_tool, color_tool)

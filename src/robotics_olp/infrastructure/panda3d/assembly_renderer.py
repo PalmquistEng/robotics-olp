@@ -346,7 +346,7 @@ class PandaAssemblyRenderer:
                 continue
             mesh_np = np.getChild(0)
             if instance_id in ghosted_ids:
-                np.hide(PICK_CAMERA_MASK)
+                np.show(PICK_CAMERA_MASK)  # Keep pickable so clicking switches focus
                 mesh_np.setTransparency(TransparencyAttrib.MAlpha)
                 mesh_np.setDepthTest(True)
                 mesh_np.setDepthWrite(False)

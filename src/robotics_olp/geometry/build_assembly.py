@@ -12,7 +12,7 @@ import logging
 from typing import TYPE_CHECKING
 
 import numpy as np
-from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
+from robotics_olp.geometry.tessellation import mesh_shape
 from OCC.Core.TCollection import TCollection_AsciiString
 from OCC.Core.TDF import TDF_Label, TDF_LabelSequence, TDF_Tool
 from OCC.Core.TopAbs import TopAbs_FACE
@@ -51,14 +51,9 @@ def _get_label_name(label: TDF_Label) -> str | None:
 # XCAF-based assembly builder (color-aware)
 # ---------------------------------------------------------------------------
 
-_DEFAULT_LINEAR_DEFLECTION = 0.1
-
-
 def build_assembly_from_xcaf(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
-    *,
-    linear_deflection: float = _DEFAULT_LINEAR_DEFLECTION,
 ) -> Assembly:
     """
     Traverse XCAF label tree and build Assembly with shared PartDefinitions,
@@ -73,7 +68,7 @@ def build_assembly_from_xcaf(
     for i in range(1, labels.Length() + 1):
         label = labels.Value(i)
         node = _process_xcaf_label(
-            label, shape_tool, color_tool, definition_cache, linear_deflection,
+            label, shape_tool, color_tool, definition_cache,
             accumulated_transform=np.eye(4, dtype=np.float64),
         )
         if node is not None:
@@ -93,7 +88,6 @@ def _process_xcaf_label(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
     cache: dict[str, PartDefinition],
-    linear_deflection: float,
     accumulated_transform: np.ndarray,
 ) -> ComponentInstance | Assembly | None:
     """Recursively process an XCAF label into Assembly / ComponentInstance.
@@ -106,7 +100,7 @@ def _process_xcaf_label(
     """
     if shape_tool.IsAssembly(label):
         return _process_assembly_label(
-            label, shape_tool, color_tool, cache, linear_deflection, accumulated_transform,
+            label, shape_tool, color_tool, cache, accumulated_transform,
         )
 
     # Reference (e.g. IGES free shapes): extract transform and resolve to prototype
@@ -125,21 +119,21 @@ def _process_xcaf_label(
 
         if shape_tool.IsAssembly(ref_label):
             sub_asm = _process_assembly_label(
-                ref_label, shape_tool, color_tool, cache, linear_deflection, child_transform,
+                ref_label, shape_tool, color_tool, cache, child_transform,
             )
             if instance_name:
                 sub_asm.name = instance_name
             return sub_asm
 
         return _process_simple_shape_label(
-            ref_label, shape_tool, color_tool, cache, linear_deflection, child_transform,
+            ref_label, shape_tool, color_tool, cache, child_transform,
             instance_color_override=instance_color,
             instance_name=instance_name,
         )
 
     # Simple shape (leaf)
     return _process_simple_shape_label(
-        label, shape_tool, color_tool, cache, linear_deflection, accumulated_transform,
+        label, shape_tool, color_tool, cache, accumulated_transform,
         instance_color_override=None,
     )
 
@@ -149,7 +143,6 @@ def _process_assembly_label(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
     cache: dict[str, PartDefinition],
-    linear_deflection: float,
     accumulated_transform: np.ndarray,
 ) -> Assembly:
     """Process an assembly label: iterate components and build children."""
@@ -160,7 +153,7 @@ def _process_assembly_label(
     for i in range(1, components.Length() + 1):
         comp_label = components.Value(i)
         node = _process_component(
-            comp_label, shape_tool, color_tool, cache, linear_deflection, accumulated_transform,
+            comp_label, shape_tool, color_tool, cache, accumulated_transform,
         )
         if node is not None:
             nodes.append(node)
@@ -173,7 +166,6 @@ def _process_component(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
     cache: dict[str, PartDefinition],
-    linear_deflection: float,
     parent_transform: np.ndarray,
 ) -> ComponentInstance | Assembly | None:
     """
@@ -214,7 +206,7 @@ def _process_component(
     # Check if referred shape is itself an assembly
     if shape_tool.IsAssembly(ref_label):
         sub_assembly = _process_assembly_label(
-            ref_label, shape_tool, color_tool, cache, linear_deflection, world_transform,
+            ref_label, shape_tool, color_tool, cache, world_transform,
         )
         if instance_name:
             sub_assembly.name = instance_name
@@ -222,7 +214,7 @@ def _process_component(
 
     # Leaf: build or reuse PartDefinition
     return _process_simple_shape_label(
-        ref_label, shape_tool, color_tool, cache, linear_deflection, world_transform,
+        ref_label, shape_tool, color_tool, cache, world_transform,
         instance_color_override=instance_color,
         instance_name=instance_name,
     )
@@ -246,7 +238,6 @@ def _process_simple_shape_label(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
     cache: dict[str, PartDefinition],
-    linear_deflection: float,
     world_transform: np.ndarray,
     instance_color_override: ColorRGBA | None,
     instance_name: str | None = None,
@@ -268,7 +259,7 @@ def _process_simple_shape_label(
 
     cache_key = _label_entry(label)
     if cache_key not in cache:
-        BRepMesh_IncrementalMesh(local_shape, linear_deflection)
+        mesh_shape(local_shape)
         part_def = build_part_with_xcaf_colors(
             local_shape, label, shape_tool, color_tool,
         )

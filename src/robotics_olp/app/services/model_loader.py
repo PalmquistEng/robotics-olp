@@ -42,7 +42,7 @@ def load_model(
     ext = path.suffix.lower()
 
     if ext in _STEP_EXTENSIONS:
-        assembly = load_step_as_assembly(file_path, linear_deflection=cfg.linear_deflection_step)
+        assembly = load_step_as_assembly(file_path)
         _attach_step_metadata(assembly, path)
         return assembly
 
@@ -96,10 +96,7 @@ def _load_iges_as_assembly(file_path: str | Path, config: CadConfig) -> Assembly
     """
     path = Path(file_path)
 
-    bodies, body_face_colors, stats = load_iges_healed_bodies(
-        file_path,
-        linear_deflection=config.linear_deflection_iges,
-    )
+    bodies, body_face_colors, stats = load_iges_healed_bodies(file_path)
 
     if not bodies:
         raise ValueError(f"No geometry found in IGES file: {file_path}")

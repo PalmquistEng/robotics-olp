@@ -32,7 +32,6 @@ from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
 from OCC.Core.BRepGProp import brepgprop
-from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.IGESCAFControl import IGESCAFControl_Reader
@@ -50,6 +49,7 @@ from OCC.Core.XCAFPrs import XCAFPrs_IndexedDataMapOfShapeStyle, xcafprs
 from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.geometry.aag import build_aag, connected_components
+from robotics_olp.geometry.tessellation import mesh_shape
 
 if TYPE_CHECKING:
     from OCC.Core.XCAFDoc import XCAFDoc_ColorTool, XCAFDoc_ShapeTool
@@ -313,7 +313,6 @@ def _heal_shape(
 def load_iges_healed_bodies(
     file_path: str | Path,
     *,
-    linear_deflection: float = 0.1,
     sewing_tolerance: float = _DEFAULT_SEWING_TOLERANCE,
 ) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], HealingStats]:
     """Load an IGES file, sew per-cluster, heal, and return individual bodies.
@@ -437,8 +436,8 @@ def load_iges_healed_bodies(
         len(all_bodies),
     )
 
-    # Phase 4: Mesh all bodies in one pass
-    BRepMesh_IncrementalMesh(result_compound, linear_deflection)
+    # Phase 4: Mesh all bodies in one pass (deflection from bbox)
+    mesh_shape(result_compound)
 
     # Phase 5: Map colors per body
     body_face_colors = [

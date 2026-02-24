@@ -21,6 +21,7 @@ from panda3d.core import (
     FrameBufferProperties,
     GraphicsOutput,
     GraphicsPipe,
+    LPoint3f,
     LVecBase2f,
     NodePath,
     OmniBoundingVolume,
@@ -281,9 +282,9 @@ class OffscreenPandaViewer(ShowBase):
             self.cam_target.getZ(),
         )
         self.camera.setPos(tx + x, ty + y, tz + z)
-        # Derive HPR directly from spherical coords instead of lookAt(NodePath)
-        # to avoid internal matrix inversions that trigger singular-matrix warnings.
-        self.camera.setHpr(self.cam_yaw, -self.cam_pitch, 0)
+        # lookAt(Point3) computes orientation from world-space coordinates
+        # without NodePath-relative transforms that could trigger singular-matrix warnings.
+        self.camera.lookAt(LPoint3f(tx, ty, tz))
         self._apply_ortho_film_size()
         self._gizmo.sync_rotation(self.cam_yaw, self.cam_pitch)
 
@@ -351,10 +352,10 @@ class OffscreenPandaViewer(ShowBase):
         dist = self.cam_distance
         diag = radius * 2.0
         if self.is_orthographic:
-            near = max(diag * 1e-4, (dist - radius) * 0.1)
+            near = max(diag * 1e-4, (dist - radius) * 0.02)
             far = (dist + radius) * 2.0
         else:
-            near = max(diag * 1e-4, (dist - radius) * 0.5)
+            near = max(diag * 1e-4, (dist - radius) * 0.05)
             far = (dist + radius) * 1.5
         near = max(near, 1e-6)
         far = max(far, near * 10.0)
@@ -530,9 +531,10 @@ class OffscreenPandaViewer(ShowBase):
 
         self._assembly_container.setShaderInput("u_pick_mode", mode_int)
         cam_pos = self.camera.getPos()
+        tgt = self.cam_target.getPos()
         self._pick_buffer.sync_camera_transform(
             cam_pos.getX(), cam_pos.getY(), cam_pos.getZ(),
-            self.cam_yaw, -self.cam_pitch, 0,
+            tgt.getX(), tgt.getY(), tgt.getZ(),
         )
 
         if mode == PickMode.EDGE:

@@ -128,8 +128,16 @@ class SelectionMixin:
 
         if self._selection_scope == SelectionScope.INSTANCE:
             result = self._viewer.pick_topology_priority(px, py)
+            # Fallback: topology may miss gaps; try INSTANCE pick for ghosted instance tree highlight
+            if result is None:
+                inst_result = self._viewer.pick(px, py, PickMode.INSTANCE)
+                if inst_result is not None and inst_result.instance_id != self._active_node_id:
+                    result = inst_result
             if result is not None and result.instance_id != self._active_node_id:
-                result = None
+                # Ghosted instance: no 3D hover, tree row highlight only, no _last_hover_key update
+                self._viewer.set_hover_highlight(None)
+                self._sync_tree_hover_from_viewport(result)
+                return
         else:
             result = self._viewer.pick(px, py, PickMode.INSTANCE)
         key = self._pick_key(result)
@@ -179,6 +187,9 @@ class SelectionMixin:
     def _on_pick(self, px: int, py: int) -> None:
         if self._selection_scope == SelectionScope.INSTANCE:
             result = self._viewer.pick_topology_priority(px, py)
+            # Fallback: topology may miss gaps; try INSTANCE pick for ghosted instance switch
+            if result is None:
+                result = self._viewer.pick(px, py, PickMode.INSTANCE)
         else:
             result = self._viewer.pick(px, py, PickMode.INSTANCE)
         if result is None:

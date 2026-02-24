@@ -124,20 +124,19 @@ def transition(
             actions=[(Action.APPLY_ISOLATE, {inst_id}), *actions],
         )
 
-    # --- CLICK_EMPTY: clear selection only; never exits isolate ---
+    # --- CLICK_EMPTY: in INSTANCE scope only clear topology; otherwise exit to GLOBAL ---
     if event.type == EventType.CLICK_EMPTY:
-        if visibility_mode == VisibilityMode.ISOLATED:
+        if scope == SelectionScope.INSTANCE and active_node_id is not None:
             return SelectionTransition(
-                scope=scope,
+                scope=SelectionScope.INSTANCE,
                 active_node_id=active_node_id,
-                visibility_mode=VisibilityMode.ISOLATED,
+                visibility_mode=visibility_mode,
                 actions=[
                     (Action.SET_SELECTION_HIGHLIGHT, None),
-                    (Action.CLEAR_TREE_SELECTION, None),
-                    (Action.SHOW_ROOT_OR_EMPTY, None),
                 ],
             )
         return go_global(
+            (Action.APPLY_ISOLATE, None),
             (Action.APPLY_GHOST, None),
             (Action.SET_SELECTION_HIGHLIGHT, None),
             (Action.CLEAR_TREE_SELECTION, None),
@@ -148,7 +147,18 @@ def transition(
     if event.type == EventType.VIEWPORT_PICK:
         result = event.pick_result
         if result is None:
+            # Empty click: in INSTANCE scope only clear topology; otherwise exit to GLOBAL
+            if scope == SelectionScope.INSTANCE and active_node_id is not None:
+                return SelectionTransition(
+                    scope=SelectionScope.INSTANCE,
+                    active_node_id=active_node_id,
+                    visibility_mode=visibility_mode,
+                    actions=[
+                        (Action.SET_SELECTION_HIGHLIGHT, None),
+                    ],
+                )
             return go_global(
+                (Action.APPLY_ISOLATE, None),
                 (Action.APPLY_GHOST, None),
                 (Action.SET_SELECTION_HIGHLIGHT, None),
                 (Action.CLEAR_TREE_SELECTION, None),
@@ -187,14 +197,17 @@ def transition(
             )
 
         if scope == SelectionScope.INSTANCE:
+            # Clicked another instance (ghosted): switch focus, stay in INSTANCE scope.
+            # Topology selection on ghosted is never allowed; we switch instance instead.
             if result.instance_id != active_node_id:
                 if visibility_mode == VisibilityMode.ISOLATED:
                     return noop()
-                return go_global(
+                return go_instance(
+                    result.instance_id,
                     (Action.APPLY_GHOST, None),
                     (Action.SET_SELECTION_HIGHLIGHT, None),
-                    (Action.CLEAR_TREE_SELECTION, None),
-                    (Action.SHOW_ROOT_OR_EMPTY, None),
+                    (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
+                    (Action.SHOW_PICK_RESULT, PickResult(mode=PickMode.INSTANCE, instance_id=result.instance_id)),
                 )
             if result.mode not in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX, PickMode.INSTANCE):
                 return noop()

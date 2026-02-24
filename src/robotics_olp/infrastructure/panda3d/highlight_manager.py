@@ -71,7 +71,7 @@ class HighlightManager:
         self._apply_vertex_marker_shader = apply_vertex_marker_shader
         self._geom_cache: dict[tuple[UUID, str, int], GeomNode] = {}
         self._instance_cache: dict[UUID, ComponentInstance] = {}
-        self._live_highlights: list[NodePath] = []
+        self._live_highlights: dict[int, list[NodePath]] = {}
 
     # -- Public API --------------------------------------------------------
 
@@ -122,13 +122,17 @@ class HighlightManager:
             self._attach_boundary_edges(instance, parent, polylines, is_hover=True)
 
     def clear_highlight(self, parent: NodePath) -> None:
-        """Remove all highlights. Clears both container children and nodes reparented to instances."""
-        for np_ in self._live_highlights:
+        """Remove highlights belonging to *parent* only."""
+        key = id(parent)
+        for np_ in self._live_highlights.pop(key, []):
             if not np_.isEmpty():
                 np_.removeNode()
-        self._live_highlights.clear()
         while parent.getNumChildren() > 0:
             parent.getChild(0).removeNode()
+
+    def _track(self, parent: NodePath, np_: NodePath) -> None:
+        """Register *np_* as belonging to *parent* for targeted cleanup."""
+        self._live_highlights.setdefault(id(parent), []).append(np_)
 
     # -- Colour helpers ----------------------------------------------------
 
@@ -165,7 +169,7 @@ class HighlightManager:
             edge_np.reparentTo(src_np)
             edge_np.show(MAIN_CAMERA_MASK)
             edge_np.hide(PICK_CAMERA_MASK)
-            self._live_highlights.append(edge_np)
+            self._track(parent, edge_np)
         self._apply_edge_shader(edge_np, self._config.highlight_boundary_thickness, color)
         edge_np.setBin("fixed", 100)
         edge_np.setDepthTest(False)
@@ -243,7 +247,7 @@ class HighlightManager:
             face_np.reparentTo(src_np)
             face_np.show(MAIN_CAMERA_MASK)
             face_np.hide(PICK_CAMERA_MASK)
-            self._live_highlights.append(face_np)
+            self._track(parent, face_np)
         self._apply_face_attribs(face_np, self._sel_face)
         polylines = face_boundary_polylines(instance.part.mesh, face_index)
         self._attach_boundary_edges(instance, parent, polylines, is_hover=False)
@@ -279,7 +283,7 @@ class HighlightManager:
             edge_np.reparentTo(src_np)
             edge_np.show(MAIN_CAMERA_MASK)
             edge_np.hide(PICK_CAMERA_MASK)
-            self._live_highlights.append(edge_np)
+            self._track(parent, edge_np)
         self._apply_edge_shader(edge_np, self._config.highlight_line_thickness, color)
         edge_np.setBin("fixed", 100)
         edge_np.setDepthTest(False)
@@ -317,7 +321,7 @@ class HighlightManager:
             vert_np.reparentTo(src_np)
             vert_np.show(MAIN_CAMERA_MASK)
             vert_np.hide(PICK_CAMERA_MASK)
-            self._live_highlights.append(vert_np)
+            self._track(parent, vert_np)
         self._apply_vertex_marker_shader(vert_np, radius_px, color)
         vert_np.setBin("fixed", 100)
         vert_np.setDepthTest(False)

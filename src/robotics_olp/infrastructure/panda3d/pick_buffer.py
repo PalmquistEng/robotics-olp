@@ -165,12 +165,13 @@ class PickBuffer:
     # -- Public API --------------------------------------------------------
 
     def sync_camera_transform(self, pos_x: float, pos_y: float, pos_z: float,
-                              hpr_h: float, hpr_p: float, hpr_r: float) -> None:
+                              target_x: float, target_y: float, target_z: float) -> None:
         """Copy the main camera's world transform to the pick camera.
-        Accepts explicit values to avoid NodePath-relative operations that
+        Uses lookAt(Point3) to avoid NodePath-relative operations that
         trigger 'Tried to invert singular LMatrix4'."""
+        from panda3d.core import LPoint3f
         self._cam_np.setPos(pos_x, pos_y, pos_z)
-        self._cam_np.setHpr(hpr_h, hpr_p, hpr_r)
+        self._cam_np.lookAt(LPoint3f(target_x, target_y, target_z))
 
     def _render_once(self) -> bytes | None:
         """Render one pick frame and return the raw BGRA pixel data."""

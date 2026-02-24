@@ -148,7 +148,7 @@ class ViewerHighlightConfig(StrictBaseModel):
     selection_line: ColorRGBA = (0.88, 1.0, 0.88, 1.0)  # Very light green, opaque (covers dark mesh edges)
     selection_boundary_line: ColorRGBA = (0.35, 0.88, 0.35, 1.0)  # Light green outline
     highlight_line_thickness: float = 6.0  # Single-edge/vertex highlight width in pixels
-    highlight_boundary_thickness: float = 4.0  # Face/instance boundary outline width in pixels
+    highlight_boundary_thickness: float = 3.0  # Face/instance boundary outline width in pixels
     vertex_marker_radius_px: float = 12.0  # Screen-space crosshair arm length in pixels (selected)
     vertex_marker_radius_hover_px: float = 10.0  # Screen-space crosshair arm length (hover)
     vertex_marker_arm_width_px: float = 3.0  # Crosshair arm thickness in pixels
