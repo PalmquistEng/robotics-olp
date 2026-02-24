@@ -23,6 +23,7 @@ from panda3d.core import (
     GraphicsPipe,
     LVecBase2f,
     NodePath,
+    OmniBoundingVolume,
     OrthographicLens,
     PerspectiveLens,
     Shader,
@@ -128,18 +129,25 @@ class OffscreenPandaViewer(ShowBase):
         self._hover_highlight_np: NodePath = self.render.attachNewNode("hover_highlight")
         self._hover_highlight_np.show(MAIN_CAMERA_MASK)
         self._hover_highlight_np.hide(PICK_CAMERA_MASK)
+        self._hover_highlight_np.node().setBounds(OmniBoundingVolume())
+        self._hover_highlight_np.node().setFinal(True)
         self._hover_instance_id: UUID | None = None
 
         self._selection_highlight_np: NodePath = self.render.attachNewNode("selection_highlight")
         self._selection_highlight_np.show(MAIN_CAMERA_MASK)
         self._selection_highlight_np.hide(PICK_CAMERA_MASK)
+        self._selection_highlight_np.node().setBounds(OmniBoundingVolume())
+        self._selection_highlight_np.node().setFinal(True)
         self._selection_instance_id: UUID | None = None
 
         self._assembly_hover_np: NodePath = self.render.attachNewNode("assembly_hover")
         self._assembly_hover_np.show(MAIN_CAMERA_MASK)
         self._assembly_hover_np.hide(PICK_CAMERA_MASK)
+        self._assembly_hover_np.node().setBounds(OmniBoundingVolume())
+        self._assembly_hover_np.node().setFinal(True)
 
         self._assembly: Assembly | None = None
+        self._last_fit_radius: float | None = None  # For dynamic near/far on zoom
 
         self._pick_registry = PickRegistry()
         self._renderer = PandaAssemblyRenderer(config=self._config)
@@ -223,7 +231,10 @@ class OffscreenPandaViewer(ShowBase):
         dr = self._buffer.makeDisplayRegion()
         dr.setCamera(self.cam)
 
-        self.camLens.setAspectRatio(width / max(height, 1))
+        if isinstance(self.camLens, OrthographicLens):
+            self._apply_ortho_film_size()
+        else:
+            self.camLens.setAspectRatio(width / max(height, 1))
         self.render.setShaderInput("u_viewport_size", LVecBase2f(width, height))
 
         self._gizmo.recreate_display_region(self._buffer, width, height)
@@ -292,13 +303,44 @@ class OffscreenPandaViewer(ShowBase):
     def zoom(self, factor: float) -> None:
         """Multiply camera distance by *factor* (< 1 zooms in)."""
         self.cam_distance *= factor
+        if self._last_fit_radius is not None:
+            self._update_lens_near_far(self._last_fit_radius)
         self.update_camera()
 
     # -- View commands (toolbar actions) ------------------------------------
 
+    def _update_lens_near_far(self, radius: float) -> None:
+        """Adapt the near/far planes to the current model size and camera distance.
+
+        Must support models from < 1 mm to > 100 m without Z-fighting or
+        clipping.
+
+        Perspective — depth precision is non-linear (1/z), so keeping the
+        far/near ratio small is critical.  The minimum near is proportional
+        to *radius* so sub-millimetre objects are never clipped.
+
+        Orthographic — depth is linear and unaffected by the far/near ratio,
+        so a wider range is acceptable.  We still compute tight bounds to
+        avoid clipping when zoomed into very small models.
+        """
+        dist = self.cam_distance
+        if self.is_orthographic:
+            near = max(radius * 0.001, (dist - radius) * 0.1)
+            far = (dist + radius) * 2.0
+        else:
+            near = max(radius * 0.001, (dist - radius) * 0.5)
+            far = (dist + radius) * 1.5
+        self.camLens.setNearFar(near, far)
+        self._pick_buffer.update_lens(self.camLens)
+
     def fit_all(self, padding: float = 1.05) -> None:
-        """Move the camera so the entire assembly fits in the viewport."""
-        bounds = self._assembly_container.getTightBounds()
+        """Move the camera so the currently visible geometry fits in the viewport.
+
+        In isolate mode, fits only the visible instances; otherwise fits the whole assembly.
+        """
+        bounds = self._renderer.get_visible_bounds()
+        if not bounds:
+            bounds = self._assembly_container.getTightBounds()
         if not bounds:
             return
 
@@ -312,6 +354,8 @@ class OffscreenPandaViewer(ShowBase):
 
         half_fov = math.radians(self._config.camera.fov) / 2.0
         self.cam_distance = (radius / math.sin(half_fov)) * padding
+        self._last_fit_radius = radius
+        self._update_lens_near_far(radius)
         self.update_camera()
 
     @property
@@ -334,10 +378,13 @@ class OffscreenPandaViewer(ShowBase):
             lens.setFov(c.fov)
             lens.setAspectRatio(self._width / max(self._height, 1))
 
-        lens.setNearFar(c.near, c.far)
         self.cam.node().setLens(lens)
         self.camLens = lens
-        self._pick_buffer.update_lens(lens)
+        if self._last_fit_radius is not None:
+            self._update_lens_near_far(self._last_fit_radius)
+        else:
+            lens.setNearFar(c.near, c.far)
+            self._pick_buffer.update_lens(lens)
         self.update_camera()
 
     _VIEW_PRESETS: dict[str, tuple[float, float]] = {
@@ -391,6 +438,7 @@ class OffscreenPandaViewer(ShowBase):
 
     def load_assembly(self, assembly: Assembly) -> None:
         """Clear existing geometry and render a new assembly."""
+        self._last_fit_radius = None
         self._pick_registry.clear()
         HighlightManager.clear_highlight(self._hover_highlight_np)
         HighlightManager.clear_highlight(self._selection_highlight_np)
@@ -403,6 +451,16 @@ class OffscreenPandaViewer(ShowBase):
         self._renderer.set_pick_registry(self._pick_registry)
         self._renderer.set_viewport_size(float(self._width), float(self._height))
         self._renderer.render_assembly(assembly, self._assembly_container)
+        # WORKAROUND: Panda3D frustum-culling bug with OrthographicLens.
+        # When the ortho film size is large (models ≥ ~10 m), the bounding-
+        # sphere vs. ortho-frustum test produces false negatives and entire
+        # sub-trees are culled even though they are fully inside the view
+        # volume.  Setting OmniBoundingVolume + setFinal bypasses per-node
+        # culling for all assembly geometry.  The GPU still clips against the
+        # near/far planes, so the only cost is a few extra draw calls for
+        # nodes that would have been culled in perspective mode.
+        self._assembly_container.node().setBounds(OmniBoundingVolume())
+        self._assembly_container.node().setFinal(True)
         self._assembly = assembly
         self._highlight.clear_cache()
         self._highlight.set_renderer(self._renderer)

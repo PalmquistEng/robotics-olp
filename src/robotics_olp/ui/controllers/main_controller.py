@@ -65,6 +65,11 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
 
         self._connect_signals()
 
+        # Sync viewer projection to match the UI default (Orthographic checked on startup)
+        checked = self._window.projection_group.checkedAction()
+        if checked:
+            self._viewer.set_orthographic(checked.text() == "Orthographic")
+
     def _connect_signals(self) -> None:
         """Wire window and viewport signals to controller methods."""
         w = self._window

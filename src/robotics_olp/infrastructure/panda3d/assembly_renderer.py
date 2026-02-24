@@ -15,6 +15,7 @@ from panda3d.core import (
     ColorAttrib,
     GeomNode,
     LVecBase2f,
+    LPoint3,
     NodePath,
     Shader,
     TransparencyAttrib,
@@ -258,6 +259,26 @@ class PandaAssemblyRenderer:
         if node is None:
             return
         node.show() if visible else node.hide()
+
+    def get_visible_bounds(self) -> tuple[LPoint3, LPoint3] | None:
+        """Bounds of currently visible geometry. In isolate mode, only visible instances; otherwise all."""
+        all_min: list[float] = []
+        all_max: list[float] = []
+        visible_ids = self._isolated_ids
+        for instance_id, np in self._instance_nodes.items():
+            if visible_ids is not None and instance_id not in visible_ids:
+                continue
+            bounds = np.getTightBounds()
+            if not bounds:
+                continue
+            lo, hi = bounds
+            all_min.extend([lo.getX(), lo.getY(), lo.getZ()])
+            all_max.extend([hi.getX(), hi.getY(), hi.getZ()])
+        if not all_min:
+            return None
+        min_pt = LPoint3(min(all_min[0::3]), min(all_min[1::3]), min(all_min[2::3]))
+        max_pt = LPoint3(max(all_max[0::3]), max(all_max[1::3]), max(all_max[2::3]))
+        return (min_pt, max_pt)
 
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate and show all."""
