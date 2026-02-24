@@ -51,6 +51,7 @@ Tests mirror the source layout where it helps:
 | **Boundary edges** | `infrastructure/panda3d/boundary_edges` | `boundary_polylines` (empty, single triangle, two triangles); `face_boundary_polylines` (out of range, single face loop); `build_boundary_to_brep_map` (match, no match, midpoint disambiguation). |
 | **Part geometry** | `infrastructure/panda3d/part_geometry` | `has_transparency` (default opaque/transparent, face colors, None entries). |
 | **Highlight manager** | `infrastructure/panda3d/highlight_manager` | `build_highlight` (instance cache miss early return; instance selection no overlay); `clear_highlight` (per-parent isolation); `_build_face_geom` (out of range, valid face). |
+| **Picking** | `infrastructure/panda3d/pick_registry`, `pick_buffer` | `PickRegistry.color_to_id` / `id_to_color` roundtrip; `PickBuffer._read_pixel` (bounds, BGRA, Y-flip); `PickBuffer._scan_window` (circular radius, dist_sq, background exclusion). Skips when Panda3D is not installed. |
 
 ---
 

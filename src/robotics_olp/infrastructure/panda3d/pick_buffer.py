@@ -11,6 +11,7 @@ the requested coordinates is read back from RAM.
 
 from __future__ import annotations
 
+import numpy as np
 from panda3d.core import (
     AntialiasAttrib,
     BitMask32,
@@ -210,17 +211,32 @@ class PickBuffer:
     def _scan_window(
         self, data: bytes, x: int, y: int, w: int, h: int, radius: int,
     ) -> list[tuple[tuple[int, int, int], int]]:
-        """Scan a ``(2*radius+1)`` square and return ``[(rgb, dist_sq), ...]`` for non-background hits."""
-        hits: list[tuple[tuple[int, int, int], int]] = []
-        for dy in range(-radius, radius + 1):
-            for dx in range(-radius, radius + 1):
-                dist_sq = dx * dx + dy * dy
-                if dist_sq > radius * radius:
-                    continue
-                px = self._read_pixel(data, x + dx, y + dy, w, h)
-                if px != (0, 0, 0):
-                    hits.append((px, dist_sq))
-        return hits
+        """Scan a circular window and return ``[(rgb, dist_sq), ...]`` for non-background hits."""
+        y0, y1 = max(0, y - radius), min(h, y + radius + 1)
+        x0, x1 = max(0, x - radius), min(w, x + radius + 1)
+        if y0 >= y1 or x0 >= x1:
+            return []
+
+        arr = np.frombuffer(data, dtype=np.uint8).reshape(h, w, 4)
+        buf_y0, buf_y1 = h - y1, h - y0
+        window = np.ascontiguousarray(arr[buf_y0:buf_y1, x0:x1][::-1])
+
+        wy = np.arange(y0 - y, y1 - y)
+        wx = np.arange(x0 - x, x1 - x)
+        dy_grid, dx_grid = np.meshgrid(wy, wx, indexing="ij")
+        dist_sq = (dy_grid * dy_grid + dx_grid * dx_grid).ravel()
+
+        flat = window.reshape(-1, 4)
+        nonzero = (flat[:, 0] != 0) | (flat[:, 1] != 0) | (flat[:, 2] != 0)
+        valid = nonzero & (dist_sq <= radius * radius)
+        if not valid.any():
+            return []
+
+        vp, vd = flat[valid], dist_sq[valid]
+        return [
+            ((int(vp[i, 2]), int(vp[i, 1]), int(vp[i, 0])), int(vd[i]))
+            for i in range(len(vp))
+        ]
 
     def render_and_read_closest(
         self, x: int, y: int, radius: int = 8,

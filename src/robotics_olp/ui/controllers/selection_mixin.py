@@ -128,14 +128,22 @@ class SelectionMixin:
         self._last_hover_time = now
 
         if self._selection_scope == SelectionScope.INSTANCE:
+            # Quick ghosted-instance check: face pick is a single-pixel read
+            # that detects whether we're over a ghosted instance. If so, skip
+            # the expensive vertex/edge/face topology renders (3 GPU passes).
+            face_pre = self._viewer.pick(px, py, PickMode.FACE)
+            if face_pre is not None and face_pre.instance_id != self._active_node_id:
+                self._viewer.set_hover_highlight(None)
+                self._sync_tree_hover_from_viewport(face_pre)
+                self._last_hover_result = face_pre
+                return
+            # Full topology priority (vertex → edge → face) for active instance
             result = self._viewer.pick_topology_priority(px, py)
-            # Fallback: topology may miss gaps; try INSTANCE pick for ghosted instance tree highlight
             if result is None:
                 inst_result = self._viewer.pick(px, py, PickMode.INSTANCE)
                 if inst_result is not None and inst_result.instance_id != self._active_node_id:
                     result = inst_result
             if result is not None and result.instance_id != self._active_node_id:
-                # Ghosted instance: no 3D hover, tree row highlight only, no _last_hover_key update
                 self._viewer.set_hover_highlight(None)
                 self._sync_tree_hover_from_viewport(result)
                 self._last_hover_result = result

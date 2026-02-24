@@ -12,6 +12,8 @@ from math import cos, sin
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+import numpy as np
+
 if TYPE_CHECKING:
     from robotics_olp.domain.model.material import Material
 
@@ -250,12 +252,12 @@ class OffscreenPandaViewer(ShowBase):
         if not ram:
             return None
 
-        return QImage(
-            bytes(ram),
-            self._render_texture.getXSize(),
-            self._render_texture.getYSize(),
-            QImage.Format.Format_ARGB32,
-        ).mirrored()
+        w = self._render_texture.getXSize()
+        h = self._render_texture.getYSize()
+        self._qimage_data = np.frombuffer(
+            bytes(ram), dtype=np.uint8,
+        ).reshape(h, w, 4)[::-1].tobytes()
+        return QImage(self._qimage_data, w, h, w * 4, QImage.Format.Format_ARGB32)
 
     # -- Camera controls (driven by Qt mouse events) -----------------------
 
@@ -627,6 +629,7 @@ class OffscreenPandaViewer(ShowBase):
             has_active_hit = active_instance_id is None or any(
                 r.instance_id == active_instance_id for _, _, r in weighted
             )
+            self._renderer.set_occlusion_hidden(set())
             if has_active_hit:
                 for mode in _TOPOLOGY_MODES:
                     if exclude_ghosted_from_topology:
