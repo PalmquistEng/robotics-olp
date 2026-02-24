@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QMenu
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
+from robotics_olp.domain.model.selection import VisibilityMode
 from robotics_olp.domain.services.material_library import MaterialLibrary
 from robotics_olp.ui.material_dialog import MaterialDialog
 from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
@@ -34,19 +35,58 @@ class MaterialMixin:
         finally:
             self._selecting_from_viewport = False
 
-        menu = QMenu(self._window.widget)
-        can_isolate = (
-            (isinstance(domain_obj, ComponentInstance) and domain_obj.id is not None)
-            or (isinstance(domain_obj, Assembly) and domain_obj.id is not None)
+        is_root = (
+            self._assembly is not None
+            and isinstance(domain_obj, Assembly)
+            and domain_obj.id is not None
+            and self._assembly.id == domain_obj.id
         )
-        if can_isolate:
-            isolate_action = menu.addAction("Isolate")
-        show_all_action = menu.addAction("Show All")
-        menu.addSeparator()
-        assign_action = menu.addAction("Assign Material…")
-        clear_action = menu.addAction("Clear Material Override")
+        show_all_visible = getattr(
+            self, "_visibility_mode", None
+        ) == VisibilityMode.ISOLATED
+
+        menu = QMenu(self._window.widget)
+
+        if is_root:
+            # Root assembly: Show All (if isolated), Assign Material, Clear Material, Zoom All
+            if show_all_visible:
+                show_all_action = menu.addAction("Show All")
+            menu.addSeparator()
+            assign_action = menu.addAction("Assign Material…")
+            clear_action = menu.addAction("Clear Material Override")
+            menu.addSeparator()
+            zoom_all_action = menu.addAction("Zoom All")
+        else:
+            # Instance or subassembly: Isolate, Show All (if isolated), material, zoom
+            can_isolate = (
+                (isinstance(domain_obj, ComponentInstance) and domain_obj.id is not None)
+                or (isinstance(domain_obj, Assembly) and domain_obj.id is not None)
+            )
+            isolate_action = None
+            show_all_action = None
+            if can_isolate:
+                isolate_action = menu.addAction("Isolate")
+            if show_all_visible:
+                show_all_action = menu.addAction("Show All")
+            menu.addSeparator()
+            assign_action = menu.addAction("Assign Material…")
+            clear_action = menu.addAction("Clear Material Override")
+            menu.addSeparator()
+            zoom_action = menu.addAction("Zoom to Selection")
 
         chosen = menu.exec(self._window.assembly_tree.viewport().mapToGlobal(pos))
+
+        if is_root:
+            if show_all_visible and chosen is show_all_action:
+                self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_SHOW_ALL))
+            elif chosen is assign_action:
+                self._assign_material_dialog(domain_obj)
+            elif chosen is clear_action:
+                self._clear_material_override(domain_obj)
+            elif chosen is zoom_all_action:
+                self._viewer.fit_all()
+            return
+
         if can_isolate and chosen is isolate_action:
             if isinstance(domain_obj, ComponentInstance):
                 self._dispatch_selection_event(
@@ -57,12 +97,26 @@ class MaterialMixin:
                     SelectionEvent(type=EventType.TREE_SELECT_ASSEMBLY, assembly=domain_obj),
                 )
             self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_ISOLATE))
-        elif chosen is show_all_action:
+        elif show_all_visible and chosen is show_all_action:
             self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_SHOW_ALL))
         elif chosen is assign_action:
             self._assign_material_dialog(domain_obj)
         elif chosen is clear_action:
             self._clear_material_override(domain_obj)
+        elif chosen is zoom_action:
+            self._zoom_to_selection(domain_obj)
+
+    def _zoom_to_selection(self, domain_obj: ComponentInstance | Assembly) -> None:
+        """Zoom camera to the given instance or subassembly (all instances in subtree)."""
+        if isinstance(domain_obj, ComponentInstance) and domain_obj.id is not None:
+            instance_ids = {domain_obj.id}
+        elif isinstance(domain_obj, Assembly) and domain_obj.id is not None:
+            instance_ids = set(self._instances_in_subtree(domain_obj.id))
+        else:
+            return
+        if not instance_ids:
+            return
+        self._viewer.fit_to_selection(instance_ids)
 
     def _assign_material_dialog(self, target: ComponentInstance | Assembly) -> None:
         current_mat = target.material_override if isinstance(target, (ComponentInstance, Assembly)) else None

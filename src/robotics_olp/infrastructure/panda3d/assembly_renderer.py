@@ -81,6 +81,7 @@ class PandaAssemblyRenderer:
         self._ghosted_ids: set[UUID] = set()
         self._ghosted_pickable: bool = True
         self._occlusion_hidden: set[UUID] = set()
+        self._user_transparency: dict[UUID, float] = {}
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -144,10 +145,15 @@ class PandaAssemblyRenderer:
         mesh_np.setAttrib(ColorAttrib.makeVertex())
 
         self._instance_mesh_needs_transparency[instance.id] = needs_transparency
+        if instance.visual_override and instance.visual_override.transparent:
+            self._user_transparency[instance.id] = float(instance.visual_override.alpha)
+            needs_transparency = True
         if needs_transparency:
             mesh_np.setTransparency(TransparencyAttrib.MAlpha)
         else:
             mesh_np.setTransparency(TransparencyAttrib.MNone)
+        if instance.visual_override and instance.visual_override.transparent:
+            mesh_np.setColorScale(1.0, 1.0, 1.0, instance.visual_override.alpha)
 
         mesh_np.setTwoSided(True)
         mesh_np.setShader(Shader.make(Shader.SL_GLSL, MESH_VERT, MESH_FRAG))
@@ -158,6 +164,8 @@ class PandaAssemblyRenderer:
         mesh_np.setShaderInput("u_base_color_override", Vec3(0, 0, 0))
         mesh_np.setShaderInput("u_use_base_color_override", 0.0)
         mesh_np.setShaderInput("u_env_intensity", 1.0)
+        user_alpha_init = instance.visual_override.alpha if (instance.visual_override and instance.visual_override.transparent) else 1.0
+        mesh_np.setShaderInput("u_user_alpha", user_alpha_init)
 
         if instance.material_override is not None:
             mat = instance.material_override
@@ -283,6 +291,57 @@ class PandaAssemblyRenderer:
         max_pt = LPoint3(max(all_max[0::3]), max(all_max[1::3]), max(all_max[2::3]))
         return (min_pt, max_pt)
 
+    def get_bounds_for_instance_ids(
+        self, instance_ids: set[UUID]
+    ) -> tuple[LPoint3, LPoint3] | None:
+        """Bounds of the given instances (for zoom-to-selection)."""
+        all_min: list[float] = []
+        all_max: list[float] = []
+        for instance_id in instance_ids:
+            np = self._instance_nodes.get(instance_id)
+            if np is None:
+                continue
+            bounds = np.getTightBounds()
+            if not bounds:
+                continue
+            lo, hi = bounds
+            all_min.extend([lo.getX(), lo.getY(), lo.getZ()])
+            all_max.extend([hi.getX(), hi.getY(), hi.getZ()])
+        if not all_min:
+            return None
+        min_pt = LPoint3(min(all_min[0::3]), min(all_min[1::3]), min(all_min[2::3]))
+        max_pt = LPoint3(max(all_max[0::3]), max(all_max[1::3]), max(all_max[2::3]))
+        return (min_pt, max_pt)
+
+    def set_user_transparency(self, instance_id: UUID, alpha: float | None) -> None:
+        """Set or clear per-instance transparency (Make Transparent / Reset). Edges stay opaque."""
+        if alpha is None:
+            self._user_transparency.pop(instance_id, None)
+        else:
+            self._user_transparency[instance_id] = float(alpha)
+        np = self._instance_nodes.get(instance_id)
+        if np is None or np.getNumChildren() == 0:
+            return
+        mesh_np = np.getChild(0)
+        if self._isolated_ids is not None:
+            if instance_id not in self._isolated_ids:
+                return
+        if instance_id in self._ghosted_ids:
+            return
+        needs_transparency = self._instance_mesh_needs_transparency.get(instance_id, False)
+        user_alpha = self._user_transparency.get(instance_id)
+        mesh_np.setTransparency(
+            TransparencyAttrib.MAlpha
+            if (needs_transparency or user_alpha is not None)
+            else TransparencyAttrib.MNone
+        )
+        mesh_np.setColorScale(
+            1.0, 1.0, 1.0, user_alpha if user_alpha is not None else 1.0
+        )
+        mesh_np.setShaderInput(
+            "u_user_alpha",
+            float(user_alpha) if user_alpha is not None else 1.0,
+        )
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate and show all."""
         self._isolated_ids = visible_ids
@@ -297,13 +356,23 @@ class PandaAssemblyRenderer:
                     continue
                 mesh_np = np.getChild(0)
                 needs_transparency = self._instance_mesh_needs_transparency.get(instance_id, False)
+                user_alpha = self._user_transparency.get(instance_id)
                 mesh_np.setTransparency(
-                    TransparencyAttrib.MAlpha if needs_transparency else TransparencyAttrib.MNone
+                    TransparencyAttrib.MAlpha
+                    if (needs_transparency or user_alpha is not None)
+                    else TransparencyAttrib.MNone
                 )
                 mesh_np.setDepthTest(True)
                 mesh_np.setDepthWrite(True)
                 mesh_np.setShaderInput("u_ghost_alpha", 1.0)
                 mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
+                mesh_np.setColorScale(
+                    1.0, 1.0, 1.0, user_alpha if user_alpha is not None else 1.0
+                )
+                mesh_np.setShaderInput(
+                    "u_user_alpha",
+                    float(user_alpha) if user_alpha is not None else 1.0,
+                )
                 if np.getNumChildren() > 1:
                     edge_np = np.getChild(1)
                     edge_np.setShaderInput("u_color", default_edge_color)
@@ -319,13 +388,23 @@ class PandaAssemblyRenderer:
                     needs_transparency = self._instance_mesh_needs_transparency.get(
                         instance_id, False
                     )
+                    user_alpha = self._user_transparency.get(instance_id)
                     mesh_np.setTransparency(
-                        TransparencyAttrib.MAlpha if needs_transparency else TransparencyAttrib.MNone
+                        TransparencyAttrib.MAlpha
+                        if (needs_transparency or user_alpha is not None)
+                        else TransparencyAttrib.MNone
                     )
                     mesh_np.setDepthTest(True)
                     mesh_np.setDepthWrite(True)
                     mesh_np.setShaderInput("u_ghost_alpha", 1.0)
                     mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
+                    mesh_np.setColorScale(
+                        1.0, 1.0, 1.0, user_alpha if user_alpha is not None else 1.0
+                    )
+                    mesh_np.setShaderInput(
+                        "u_user_alpha",
+                        float(user_alpha) if user_alpha is not None else 1.0,
+                    )
                     if np.getNumChildren() > 1:
                         edge_np = np.getChild(1)
                         edge_np.setShaderInput("u_color", default_edge_color)
@@ -361,13 +440,23 @@ class PandaAssemblyRenderer:
                 needs_transparency = self._instance_mesh_needs_transparency.get(
                     instance_id, False
                 )
+                user_alpha = self._user_transparency.get(instance_id)
                 mesh_np.setTransparency(
-                    TransparencyAttrib.MAlpha if needs_transparency else TransparencyAttrib.MNone
+                    TransparencyAttrib.MAlpha
+                    if (needs_transparency or user_alpha is not None)
+                    else TransparencyAttrib.MNone
                 )
                 mesh_np.setDepthTest(True)
                 mesh_np.setDepthWrite(True)
                 mesh_np.setShaderInput("u_ghost_alpha", 1.0)
                 mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
+                mesh_np.setColorScale(
+                    1.0, 1.0, 1.0, user_alpha if user_alpha is not None else 1.0
+                )
+                mesh_np.setShaderInput(
+                    "u_user_alpha",
+                    float(user_alpha) if user_alpha is not None else 1.0,
+                )
             if np.getNumChildren() > 1:
                 edge_np = np.getChild(1)
                 if instance_id in ghosted_ids:

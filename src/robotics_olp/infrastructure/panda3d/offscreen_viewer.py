@@ -389,6 +389,23 @@ class OffscreenPandaViewer(ShowBase):
         self._update_lens_near_far(radius)
         self.update_camera()
 
+    def fit_to_selection(self, instance_ids: set[UUID], padding: float = 1.05) -> None:
+        """Move the camera so the given instances fit in the viewport (Zoom to Selection)."""
+        bounds = self._renderer.get_bounds_for_instance_ids(instance_ids)
+        if not bounds:
+            return
+        min_pt, max_pt = bounds
+        center = (min_pt + max_pt) * 0.5
+        radius = (max_pt - center).length()
+        if radius < 1e-6:
+            return
+        self.cam_target.setPos(center)
+        half_fov = math.radians(self._config.camera.fov) / 2.0
+        self.cam_distance = (radius / math.sin(half_fov)) * padding
+        self._last_fit_radius = radius
+        self._update_lens_near_far(radius)
+        self.update_camera()
+
     @property
     def is_orthographic(self) -> bool:
         return isinstance(self.camLens, OrthographicLens)
@@ -515,6 +532,10 @@ class OffscreenPandaViewer(ShowBase):
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate."""
         self._renderer.set_isolated_instances(visible_ids)
+
+    def set_user_transparency(self, instance_id: UUID, alpha: float | None) -> None:
+        """Set or clear per-instance transparency (Make Transparent / Reset)."""
+        self._renderer.set_user_transparency(instance_id, alpha)
 
     def apply_material_pbr(self, instance_id: UUID, material: Material | None) -> None:
         """Set PBR shader uniforms for *instance_id* from *material*."""

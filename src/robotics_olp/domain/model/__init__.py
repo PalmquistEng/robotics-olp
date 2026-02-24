@@ -16,7 +16,7 @@ from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.mesh_model import FaceTriangleRange, MeshRepresentation
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope
-from robotics_olp.domain.model.visual import VisualProperties
+from robotics_olp.domain.model.visual import VisualOverride, VisualProperties
 
 __all__ = [
     "Assembly",
@@ -35,5 +35,6 @@ __all__ = [
     "MeshRepresentation",
     "FaceTriangleRange",
     "VisualProperties",
+    "VisualOverride",
     "StrictBaseModel",
 ]

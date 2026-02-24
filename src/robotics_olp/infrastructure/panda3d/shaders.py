@@ -76,6 +76,7 @@ uniform float u_roughness;
 uniform vec3  u_base_color_override;
 uniform float u_use_base_color_override;
 uniform float u_env_intensity;
+uniform float u_user_alpha;  /* 1.0 = opaque, 0.25--0.35 = Make Transparent */
 
 in vec3 vNormal;
 in vec3 vPos;
@@ -222,7 +223,13 @@ void main() {
 
     vec3 color = direct + ambient;
 
-    p3d_FragColor = vec4(linear_to_srgb(color), vColor.a);
+    // User transparency (Make Transparent): uniform alpha, flatten lighting for even look
+    float outAlpha = (u_user_alpha >= 0.999) ? vColor.a : u_user_alpha;
+    if (u_user_alpha < 0.999) {
+        // Blend toward albedo to avoid patchy light/dark spots; keep part color
+        color = mix(albedo * 0.9, color, 0.35);
+    }
+    p3d_FragColor = vec4(linear_to_srgb(color), outAlpha);
 }
 """
 

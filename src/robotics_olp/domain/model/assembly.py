@@ -17,7 +17,7 @@ from robotics_olp.domain.model.file_metadata import FileMetadata, ModelSummary
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.core_types import ColorRGBA
-from robotics_olp.domain.model.visual import VisualProperties
+from robotics_olp.domain.model.visual import VisualOverride, VisualProperties
 
 # Row-major 4x4 transform matrix (identity = no transform)
 Transform4x4 = np.ndarray  # shape (4, 4), dtype float64
@@ -49,6 +49,10 @@ class ComponentInstance(StrictBaseModel):
     material_override: Material | None = Field(
         default=None,
         description="Override material at instance level; None = inherit from parent assembly or part",
+    )
+    visual_override: VisualOverride | None = Field(
+        default=None,
+        description="Optional transparency override (e.g. Make Transparent); edges stay opaque.",
     )
     visible: bool = Field(default=True)
 
@@ -96,4 +100,8 @@ class Assembly(StrictBaseModel):
     model_summary: ModelSummary | None = Field(
         default=None,
         description="Aggregate counts (assemblies, parts, instances, faces, edges, vertices)",
+    )
+    visual_override: VisualOverride | None = Field(
+        default=None,
+        description="Optional transparency override applied to all instances in this assembly.",
     )
