@@ -39,7 +39,7 @@ Tests mirror the source layout where it helps:
 
 | Area | Module / function | What is tested |
 |------|-------------------|----------------|
-| **Selection state machine** | `ui/selection_state_machine.transition()` | CLICK_EMPTY → GLOBAL from any state; VIEWPORT_PICK with/without result; GLOBAL/SUBASSEMBLY/INSTANCE scope transitions; subtree membership; INSTANCE scope with FACE/EDGE/VERTEX pick; SUBASSEMBLY with active_node_id None → noop; TREE_SELECT_ASSEMBLY (root vs child); TREE_SELECT_INSTANCE; no-op when event data missing or pick invalid. |
+| **Selection state machine** | `domain/selection/state_machine.transition()` | CLICK_EMPTY → GLOBAL from any state; VIEWPORT_PICK with/without result; GLOBAL/SUBASSEMBLY/INSTANCE scope transitions; subtree membership; INSTANCE scope with FACE/EDGE/VERTEX pick; SUBASSEMBLY with active_node_id None → noop; TREE_SELECT_ASSEMBLY (root vs child); TREE_SELECT_INSTANCE; no-op when event data missing or pick invalid. |
 | **Geometry transform** | `geometry/transform.rigid_safe_4x4()` | Valid rigid matrix passthrough; identity for wrong size, non-finite, singular or non-rigid det. |
 | **STEP header** | `geometry/step_header` | Quoted string extraction (incl. escaped quotes); humanize schema name; FILE_DESCRIPTION parsing; FILE_NAME section; FILE_SCHEMA (AP214/AP242); timestamp parsing; `parse_step_header()` on missing file, minimal STEP file, and FILE_DESCRIPTION-only fallback. |
 | **IGES healing** | `geometry/iges.HealingStats` | `is_watertight` and `topology_label` for default, solid-only, mixed, loose faces; mutable accumulation. |

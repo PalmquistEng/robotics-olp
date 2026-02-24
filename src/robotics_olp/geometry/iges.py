@@ -140,7 +140,7 @@ def _collect_styled_face_colors(label: object) -> dict[int, ColorRGBA]:
     settings = XCAFPrs_IndexedDataMapOfShapeStyle()
     try:
         xcafprs.CollectStyleSettings(label, TopLoc_Location(), settings)
-    except Exception:
+    except RuntimeError:
         return {}
 
     colors: dict[int, ColorRGBA] = {}
@@ -174,7 +174,7 @@ def _face_midpoint_3d(
         v = (surf.FirstVParameter() + surf.LastVParameter()) / 2
         pnt = surf.Value(u, v)
         return (pnt.X(), pnt.Y(), pnt.Z())
-    except Exception:
+    except RuntimeError:
         return None
 
 
@@ -233,7 +233,7 @@ def _try_make_solid(shell: TopoDS_Shape) -> TopoDS_Shape | None:
             solid.Reverse()
 
         return solid
-    except Exception:
+    except RuntimeError:
         return None
 
 

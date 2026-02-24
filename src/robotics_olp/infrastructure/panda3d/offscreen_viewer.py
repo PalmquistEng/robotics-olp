@@ -557,6 +557,88 @@ class OffscreenPandaViewer(ShowBase):
                 return result
         return None
 
+    def pick_all(
+        self,
+        x: int,
+        y: int,
+        radius: int = 8,
+        *,
+        exclude_ghosted_from_topology: bool = False,
+    ) -> list[PickResult]:
+        """Collect all pickable hits under cursor within radius, sorted by depth (closest first).
+
+        Popup contents: ghosted instances + faces/edges/vertices of selected instance.
+        When exclude_ghosted_from_topology is True (INSTANCE scope), ghosted instances are
+        hidden from FACE/EDGE/VERTEX picks so the hit sees through to the selected instance.
+        """
+        mode_order = (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE, PickMode.INSTANCE)
+        mode_priority = {m: i for i, m in enumerate(mode_order)}
+
+        seen: set[tuple[object, ...]] = set()
+        weighted: list[tuple[int, int, PickResult]] = []  # (dist_sq, mode_pri, result)
+
+        cam_pos = self.camera.getPos()
+        tgt = self.cam_target.getPos()
+        self._pick_buffer.sync_camera_transform(
+            cam_pos.getX(), cam_pos.getY(), cam_pos.getZ(),
+            tgt.getX(), tgt.getY(), tgt.getZ(),
+        )
+
+        try:
+            for mode in mode_order:
+                mode_int = {
+                    PickMode.INSTANCE: 0,
+                    PickMode.FACE: 1,
+                    PickMode.EDGE: 2,
+                    PickMode.VERTEX: 3,
+                }[mode]
+                is_topology = mode in (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE)
+                if exclude_ghosted_from_topology:
+                    self._renderer.set_ghosted_pickable(not is_topology)
+
+                if mode == PickMode.INSTANCE:
+                    # Multi-pass occlusion picking: find all overlapping ghosted instances
+                    occlusion_hidden: set[object] = set()
+                    for _ in range(12):  # max overlapping instances
+                        self._renderer.set_occlusion_hidden(occlusion_hidden)
+                        self._assembly_container.setShaderInput("u_pick_mode", mode_int)
+                        hits = self._pick_buffer.render_and_scan_all(x, y, radius=radius)
+                        new_ids: set[object] = set()
+                        for pick_id, dist_sq in hits:
+                            result = self._pick_registry.lookup(pick_id)
+                            if result is None or result.mode != PickMode.INSTANCE:
+                                continue
+                            key = (result.mode, result.instance_id, result.face_index,
+                                   result.edge_index, result.vertex_index)
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            weighted.append((dist_sq, mode_priority[mode], result))
+                            new_ids.add(result.instance_id)
+                        if not new_ids:
+                            break
+                        occlusion_hidden |= new_ids
+                else:
+                    self._assembly_container.setShaderInput("u_pick_mode", mode_int)
+                    hits = self._pick_buffer.render_and_scan_all(x, y, radius=radius)
+                    for pick_id, dist_sq in hits:
+                        result = self._pick_registry.lookup(pick_id)
+                        if result is None:
+                            continue
+                        key = (result.mode, result.instance_id, result.face_index,
+                               result.edge_index, result.vertex_index)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        weighted.append((dist_sq, mode_priority[mode], result))
+        finally:
+            if exclude_ghosted_from_topology:
+                self._renderer.set_ghosted_pickable(True)
+            self._renderer.set_occlusion_hidden(set())
+
+        weighted.sort(key=lambda t: (t[0], t[1]))
+        return [r for _, _, r in weighted]
+
     def resolve_brep_edge_index(
         self, part: PartDefinition, boundary_edge_index: int,
     ) -> int | None:

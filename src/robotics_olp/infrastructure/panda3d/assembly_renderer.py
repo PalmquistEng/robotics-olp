@@ -78,6 +78,9 @@ class PandaAssemblyRenderer:
         self._pick_registry: PickRegistry | None = None
         self._viewport_size: Point2 = (800.0, 600.0)
         self._isolated_ids: set[UUID] | None = None
+        self._ghosted_ids: set[UUID] = set()
+        self._ghosted_pickable: bool = True
+        self._occlusion_hidden: set[UUID] = set()
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -334,6 +337,7 @@ class PandaAssemblyRenderer:
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
         if self._isolated_ids is not None:
             return
+        self._ghosted_ids = ghosted_ids
         H = self.config.highlight
         ghost_alpha = float(H.ghost_alpha)
         ghost_color = Vec4(*H.ghost_color)
@@ -377,6 +381,34 @@ class PandaAssemblyRenderer:
                     edge_np.setShaderInput("u_color", default_edge_color)
                     edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
                     edge_np.show(MAIN_CAMERA_MASK)
+        self._apply_pick_visibility()
+
+    def set_ghosted_pickable(self, pickable: bool) -> None:
+        """Show or hide ghosted instances from the pick camera.
+
+        When False, topology picks (face/edge/vertex) hit only the active instance.
+        Call with True to restore before INSTANCE pick.
+        """
+        self._ghosted_pickable = pickable
+        self._apply_pick_visibility()
+
+    def set_occlusion_hidden(self, instance_ids: set[UUID]) -> None:
+        """Temporarily hide instances from pick for multi-pass occlusion picking.
+
+        Used to find all overlapping instances: pick frontmost, hide it, pick again.
+        """
+        self._occlusion_hidden = instance_ids
+        self._apply_pick_visibility()
+
+    def _apply_pick_visibility(self) -> None:
+        """Apply pick camera visibility from ghosted_pickable and occlusion_hidden."""
+        for instance_id, np in self._instance_nodes.items():
+            if instance_id in self._occlusion_hidden:
+                np.hide(PICK_CAMERA_MASK)
+            elif instance_id in self._ghosted_ids and not self._ghosted_pickable:
+                np.hide(PICK_CAMERA_MASK)
+            else:
+                np.show(PICK_CAMERA_MASK)
 
     def set_pick_registry(self, registry: PickRegistry | None) -> None:
         self._pick_registry = registry

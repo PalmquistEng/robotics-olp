@@ -176,7 +176,7 @@ def _extract_face_props(occ_face) -> dict:
         gp = GProp_GProps()
         brepgprop.SurfaceProperties(occ_face, gp)
         props["area"] = gp.Mass()
-    except Exception:
+    except RuntimeError:
         _log.debug("Failed to extract face properties", exc_info=True)
     return props
 
@@ -197,7 +197,7 @@ def _extract_edge_props(occ_edge) -> dict:
         gp = GProp_GProps()
         brepgprop.LinearProperties(occ_edge, gp)
         props["length"] = gp.Mass()
-    except Exception:
+    except RuntimeError:
         _log.debug("Failed to extract edge properties", exc_info=True)
     return props
 

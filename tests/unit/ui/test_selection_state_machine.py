@@ -62,21 +62,8 @@ class TestTransitionClickEmpty:
         assert t.scope == SelectionScope.GLOBAL
         assert t.active_node_id is None
 
-    def test_from_instance(self, root_assembly_id, instance_id):
-        event = SelectionEvent(type=EventType.CLICK_EMPTY)
-        t = transition(
-            SelectionScope.INSTANCE,
-            instance_id,
-            VisibilityMode.NORMAL,
-            event,
-            root_assembly_id=root_assembly_id,
-            instances_in_subtree=_subtree(instance_id),
-        )
-        assert t.scope == SelectionScope.GLOBAL
-        assert t.active_node_id is None
-
     def test_from_instance_click_empty_clears_topology_only(self, root_assembly_id, instance_id):
-        """CLICK_EMPTY in INSTANCE scope clears topology selection but stays in INSTANCE."""
+        """CLICK_EMPTY in INSTANCE scope clears topology only; stays in INSTANCE; tree selection unchanged."""
         event = SelectionEvent(type=EventType.CLICK_EMPTY)
         t = transition(
             SelectionScope.INSTANCE,

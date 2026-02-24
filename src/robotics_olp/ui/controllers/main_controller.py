@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QFileDialog
 from robotics_olp.config.models import AppConfig
 from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.selection import PickResult
 from robotics_olp.domain.services.material_library import MaterialLibrary
 
 from robotics_olp.ui.controllers.material_mixin import MaterialMixin
@@ -48,6 +49,7 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         self._updating_tree = False
         self._last_hover_key: tuple[object, ...] | None = None
         self._last_hover_pos: tuple[int, int] | None = None
+        self._last_hover_result: PickResult | None = None
         self._last_hover_time: float = 0.0
         self._selection_key: tuple[object, ...] | None = None
         self._selection_scope = None

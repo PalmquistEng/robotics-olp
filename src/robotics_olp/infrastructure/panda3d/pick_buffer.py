@@ -241,6 +241,34 @@ class PickBuffer:
         hits.sort(key=lambda t: t[1])
         return hits[0][0]
 
+    def render_and_scan_all(
+        self, x: int, y: int, radius: int = 8,
+    ) -> list[tuple[int, int]]:
+        """Scan a circular window and return [(pick_id, min_dist_sq), ...] for unique hits.
+
+        Sorted by min_dist_sq ascending (closest first). Pick ID 0 (background) excluded.
+        """
+        data = self._render_once()
+        if data is None:
+            return []
+        w, h = self._texture.getXSize(), self._texture.getYSize()
+        hits = self._scan_window(data, x, y, w, h, radius)
+
+        # Dedupe by pick_id, keep minimum dist_sq
+        from robotics_olp.infrastructure.panda3d.pick_registry import PickRegistry
+
+        by_id: dict[int, int] = {}
+        for rgb, dist_sq in hits:
+            pick_id = PickRegistry.color_to_id(rgb[0], rgb[1], rgb[2])
+            if pick_id == 0:
+                continue
+            if pick_id not in by_id or dist_sq < by_id[pick_id]:
+                by_id[pick_id] = dist_sq
+
+        result = [(pid, d) for pid, d in by_id.items()]
+        result.sort(key=lambda t: t[1])
+        return result
+
     def render_and_read_most_frequent(
         self, x: int, y: int, radius: int = 6,
     ) -> tuple[int, int, int]:

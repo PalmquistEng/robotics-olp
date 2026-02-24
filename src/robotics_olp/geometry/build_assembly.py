@@ -42,7 +42,7 @@ def _get_label_name(label: TDF_Label) -> str | None:
         name = label.GetLabelName()
         if name and name.strip():
             return name
-    except Exception:
+    except RuntimeError:
         pass
     return None
 

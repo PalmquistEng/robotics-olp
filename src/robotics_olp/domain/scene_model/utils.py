@@ -13,7 +13,7 @@ def _as_4x4(tr: np.ndarray) -> list[list[float]]:
     try:
         a = np.asarray(tr, dtype=float).reshape(4, 4)
         return a.tolist()
-    except Exception:
+    except (ValueError, TypeError):
         return [
             [1, 0, 0, 0],
             [0, 1, 0, 0],

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QBrush, QColor
-
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode
@@ -16,6 +15,7 @@ from robotics_olp.domain.selection.state_machine import (
     SelectionEvent,
     transition,
 )
+from robotics_olp.ui.widgets.selection_popup import show_selection_popup
 
 
 class SelectionMixin:
@@ -82,6 +82,7 @@ class SelectionMixin:
                 self._viewer.set_selection_highlight(payload)
             self._viewer.set_hover_highlight(None)
             self._last_hover_key = None
+            self._last_hover_result = None
         elif action == Action.CLEAR_TREE_SELECTION:
             self._set_selected_tree_item(None)
             self._window.assembly_tree.clearSelection()
@@ -137,6 +138,7 @@ class SelectionMixin:
                 # Ghosted instance: no 3D hover, tree row highlight only, no _last_hover_key update
                 self._viewer.set_hover_highlight(None)
                 self._sync_tree_hover_from_viewport(result)
+                self._last_hover_result = result
                 return
         else:
             result = self._viewer.pick(px, py, PickMode.INSTANCE)
@@ -147,13 +149,16 @@ class SelectionMixin:
         if key is not None and key == self._selection_key:
             self._viewer.set_hover_highlight(None)
             self._clear_tree_hover()
+            self._last_hover_result = None
             return
         self._viewer.set_hover_highlight(result)
         self._sync_tree_hover_from_viewport(result)
+        self._last_hover_result = result
 
     def _on_hover_clear(self) -> None:
         self._last_hover_key = None
         self._last_hover_pos = None
+        self._last_hover_result = None
         self._viewer.set_hover_highlight(None)
         self._clear_tree_hover()
 
@@ -184,19 +189,130 @@ class SelectionMixin:
         tree.setProperty("hoverAssemblyId", None)
         tree.viewport().update()
 
+    def _instance_display_name(self, instance_id: object) -> str:
+        """Display name for an instance (for selection popup)."""
+        inst = self._find_instance(instance_id)
+        if inst is None:
+            return "Component"
+        return inst.name or inst.part.metadata.get("name", "Component")
+
+    def _visible_instance_ids(self) -> set[object] | None:
+        """When isolated, return the set of visible instance IDs. Otherwise None (no filter)."""
+        if self._visibility_mode != VisibilityMode.ISOLATED:
+            return None
+        if self._selection_scope == SelectionScope.INSTANCE and self._active_node_id is not None:
+            return {self._active_node_id}
+        if self._selection_scope == SelectionScope.SUBASSEMBLY and self._active_node_id is not None:
+            return self._instances_in_subtree(self._active_node_id)
+        return set()
+
+    def _filter_pick_results_by_scope(self, results: list[PickResult]) -> list[PickResult]:
+        """Filter pick results to those valid for current scope and visibility."""
+        if self._selection_scope == SelectionScope.GLOBAL:
+            filtered = [r for r in results if r.mode == PickMode.INSTANCE]
+        elif self._selection_scope == SelectionScope.SUBASSEMBLY and self._active_node_id:
+            in_subtree = self._instances_in_subtree(self._active_node_id)
+            filtered = [
+                r for r in results
+                if r.mode == PickMode.INSTANCE and r.instance_id in in_subtree
+            ]
+        elif self._selection_scope == SelectionScope.INSTANCE and self._active_node_id is not None:
+            # Popup: ghosted instances + topology of selected instance
+            filtered = [
+                r for r in results
+                if r.mode == PickMode.INSTANCE
+                or (r.mode in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX)
+                    and r.instance_id == self._active_node_id)
+            ]
+        else:
+            filtered = results
+
+        # Isolation mode: only include instances that are visible
+        visible = self._visible_instance_ids()
+        if visible is not None:
+            filtered = [r for r in filtered if r.instance_id in visible]
+        return filtered
+
+    def _resolve_single_when_all_on_active(self, results: list[PickResult]) -> PickResult | None:
+        """When all results are on the active instance, pick topology-priority one (no popup)."""
+        if self._selection_scope != SelectionScope.INSTANCE or self._active_node_id is None:
+            return None
+        if not all(r.instance_id == self._active_node_id for r in results):
+            return None
+        # Topology priority: vertex > edge > face > instance
+        for mode in (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE, PickMode.INSTANCE):
+            for r in results:
+                if r.mode == mode:
+                    return r
+        return None
+
+    _HOVER_CLICK_THRESHOLD_PX = 8
+
     def _on_pick(self, px: int, py: int) -> None:
-        if self._selection_scope == SelectionScope.INSTANCE:
-            result = self._viewer.pick_topology_priority(px, py)
-            # Fallback: topology may miss gaps; try INSTANCE pick for ghosted instance switch
-            if result is None:
-                result = self._viewer.pick(px, py, PickMode.INSTANCE)
-        else:
+        # If geometry is highlighted from hover, select it directly (skip pick)
+        if self._last_hover_result is not None and self._last_hover_pos is not None:
+            hx, hy = self._last_hover_pos
+            if abs(px - hx) <= self._HOVER_CLICK_THRESHOLD_PX and abs(py - hy) <= self._HOVER_CLICK_THRESHOLD_PX:
+                filtered = self._filter_pick_results_by_scope([self._last_hover_result])
+                if filtered:
+                    self._last_hover_result = None
+                    self._dispatch_selection_event(
+                        SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=filtered[0]),
+                    )
+                    return
+
+        # Not in focus mode (GLOBAL/SUBASSEMBLY): single pick, direct select (matches hover highlight)
+        if self._selection_scope != SelectionScope.INSTANCE:
             result = self._viewer.pick(px, py, PickMode.INSTANCE)
-        if result is None:
-            event = SelectionEvent(type=EventType.CLICK_EMPTY)
-        else:
-            event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=result)
-        self._dispatch_selection_event(event)
+            if result is None:
+                self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))
+                return
+            result = self._filter_pick_results_by_scope([result])
+            if not result:
+                self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))
+                return
+            self._dispatch_selection_event(
+                SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=result[0]),
+            )
+            return
+
+        # Focus mode (INSTANCE): pick_all with multi-pass, popup for multiple hits
+        exclude_ghosted = self._active_node_id is not None
+        results = self._viewer.pick_all(
+            px, py, exclude_ghosted_from_topology=exclude_ghosted
+        )
+        results = self._filter_pick_results_by_scope(results)
+        if not results:
+            self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))
+            return
+        if len(results) == 1:
+            self._dispatch_selection_event(
+                SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=results[0]),
+            )
+            return
+        # All on active instance? Direct topology select, no popup
+        direct = self._resolve_single_when_all_on_active(results)
+        if direct is not None:
+            self._dispatch_selection_event(
+                SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=direct),
+            )
+            return
+        # Multiple hits across instances: show Siemens-style selection popup
+        viewport = self._window.viewport
+        dpr = viewport.devicePixelRatioF()
+        logical_x = px / dpr if dpr > 0 else px
+        logical_y = py / dpr if dpr > 0 else py
+        global_pos = viewport.mapToGlobal(QPoint(int(logical_x), int(logical_y)))
+        chosen = show_selection_popup(
+            results,
+            (global_pos.x(), global_pos.y()),
+            self._instance_display_name,
+            on_hover=self._viewer.set_hover_highlight,
+        )
+        if chosen is not None:
+            self._dispatch_selection_event(
+                SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=chosen),
+            )
 
     def _on_tree_selection_changed(self, current, _previous) -> None:  # noqa: ANN001
         """When the user clicks an item in the tree, dispatch to state machine."""

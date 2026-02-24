@@ -21,6 +21,7 @@ class TreeMixin:
         self._viewer.set_assembly_hover_instances(None)
         self._viewer.set_hover_highlight(None)
         self._last_hover_key = None
+        self._last_hover_result = None
 
     def _clear_tree_hover_visual_only(self) -> None:
         """Clear tree hover (yellow row) without touching 3D hover or _last_hover_key."""

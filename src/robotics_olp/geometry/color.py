@@ -108,7 +108,7 @@ def _get_face_colors_from_style_map(
     settings = XCAFPrs_IndexedDataMapOfShapeStyle()
     try:
         xcafprs.CollectStyleSettings(shape_label, TopLoc_Location(), settings)
-    except Exception:
+    except RuntimeError:
         return None
 
     if settings.Size() == 0:

@@ -61,7 +61,7 @@ def _compute_volume_m3(shape: TopoDS_Shape) -> float | None:
         vol_mm3 = gp.Mass()
         if vol_mm3 > 0:
             return vol_mm3 * _MM3_TO_M3
-    except Exception:
+    except RuntimeError:
         _log.debug("Volume computation failed", exc_info=True)
     return None
 
