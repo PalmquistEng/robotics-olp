@@ -45,12 +45,8 @@ class PropertiesMixin:
         if is_root and assembly.file_metadata is not None:
             self._add_file_information_section(assembly.file_metadata)
         self._add_structure_section(assembly)
-        if is_root:
-            self._add_root_physical_section(assembly)
-            self._add_root_geometry_section(assembly)
-        else:
-            self._add_subassembly_physical_section(assembly)
-            self._add_subassembly_geometry_section(assembly)
+        self._add_physical_section(assembly)
+        self._add_geometry_section(assembly)
 
     def _add_file_information_section(self, meta: FileMetadata) -> None:
         """File name, type, schema, authoring system, units, etc."""
@@ -82,8 +78,8 @@ class PropertiesMixin:
         section.add_row("Vertices", f"{summary.vertices:,}")
         self._window.property_panel.add_section(section)
 
-    def _add_root_physical_section(self, assembly: Assembly) -> None:
-        """Total mass and volume for root (when available)."""
+    def _add_physical_section(self, assembly: Assembly) -> None:
+        """Total mass and volume for an assembly (root or sub-assembly)."""
         section = PropertySection("Physical Properties")
         parent_chain = self._get_assembly_parent_chain(assembly)
         mass = compute_assembly_mass(assembly, parent_chain)
@@ -102,8 +98,8 @@ class PropertiesMixin:
             section.add_row("Total Volume", "—")
         self._window.property_panel.add_section(section)
 
-    def _add_root_geometry_section(self, assembly: Assembly) -> None:
-        """Overall bounding box for root."""
+    def _add_geometry_section(self, assembly: Assembly) -> None:
+        """Bounding box for an assembly (root or sub-assembly)."""
         section = PropertySection("Geometric Properties")
         parent_chain = self._get_assembly_parent_chain(assembly)
         bbox = compute_assembly_bbox(assembly, parent_chain)
@@ -116,52 +112,11 @@ class PropertiesMixin:
             section.add_row("Bounding Box", "—")
         self._window.property_panel.add_section(section)
 
-    def _add_subassembly_physical_section(self, assembly: Assembly) -> None:
-        """Total mass and volume for subtree."""
-        section = PropertySection("Physical Properties")
-        parent_chain = self._get_assembly_parent_chain(assembly)
-        mass = compute_assembly_mass(assembly, parent_chain)
-        if mass is not None:
-            if mass < 1.0:
-                section.add_row("Total Mass", self._fmt(mass * 1000, 2, "g"))
-            else:
-                section.add_row("Total Mass", self._fmt(mass, 3, "kg"))
-        else:
-            section.add_row("Total Mass", "—")
-        vol_m3 = compute_assembly_volume(assembly)
-        if vol_m3 is not None:
-            vol_cm3 = vol_m3 * 1e6
-            section.add_row("Total Volume", self._fmt(vol_cm3, 2, "cm³"))
-        else:
-            section.add_row("Total Volume", "—")
-        self._window.property_panel.add_section(section)
-
-    def _add_subassembly_geometry_section(self, assembly: Assembly) -> None:
-        """Bounding box for subtree."""
-        section = PropertySection("Geometric Properties")
-        parent_chain = self._get_assembly_parent_chain(assembly)
-        bbox = compute_assembly_bbox(assembly, parent_chain)
-        if bbox is not None:
-            lo, hi = bbox
-            dx, dy, dz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
-            dim_str = f"{self._fmt(dx)} x {self._fmt(dy)} x {self._fmt(dz)} mm"
-            section.add_row("Bounding Box", dim_str)
-        else:
-            section.add_row("Bounding Box", "—")
-        self._window.property_panel.add_section(section)
-
-    def _show_pick_result(self, result: PickResult | None) -> None:
+    def _show_pick_result(self, result: PickResult) -> None:
+        """Populate property panel for a pick result. Tree sync is handled by SYNC_TREE_TO_INSTANCE."""
         panel = self._window.property_panel
         panel.clear()
 
-        if result is None:
-            self._set_selected_tree_item(None)
-            self._window.assembly_tree.clearSelection()
-            self._window.widget.statusBar().showMessage("No selection", 3000)
-            return
-
-        self._select_tree_instance(result.instance_id)
-        self._set_selected_tree_item(self._instance_items.get(result.instance_id))
         instance = self._find_instance(result.instance_id)
 
         if result.mode == PickMode.INSTANCE:

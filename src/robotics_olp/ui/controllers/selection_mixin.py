@@ -159,7 +159,6 @@ class SelectionMixin:
         self._last_hover_key = None
         self._last_hover_pos = None
         self._last_hover_result = None
-        self._viewer.set_hover_highlight(None)
         self._clear_tree_hover()
 
     def _sync_tree_hover_from_viewport(self, result: PickResult | None) -> None:
@@ -217,10 +216,10 @@ class SelectionMixin:
                 if r.mode == PickMode.INSTANCE and r.instance_id in in_subtree
             ]
         elif self._selection_scope == SelectionScope.INSTANCE and self._active_node_id is not None:
-            # Popup: ghosted instances + topology of selected instance
+            # Popup: ghosted instances (not the active one) + topology of active instance
             filtered = [
                 r for r in results
-                if r.mode == PickMode.INSTANCE
+                if (r.mode == PickMode.INSTANCE and r.instance_id != self._active_node_id)
                 or (r.mode in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX)
                     and r.instance_id == self._active_node_id)
             ]
@@ -279,7 +278,9 @@ class SelectionMixin:
         # Focus mode (INSTANCE): pick_all with multi-pass, popup for multiple hits
         exclude_ghosted = self._active_node_id is not None
         results = self._viewer.pick_all(
-            px, py, exclude_ghosted_from_topology=exclude_ghosted
+            px, py,
+            exclude_ghosted_from_topology=exclude_ghosted,
+            active_instance_id=self._active_node_id,
         )
         results = self._filter_pick_results_by_scope(results)
         if not results:

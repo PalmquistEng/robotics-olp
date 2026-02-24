@@ -80,10 +80,12 @@ class TestFilterPickResultsByScope:
         face_active = PickResult(mode=PickMode.FACE, instance_id=active_id, face_index=0)
         face_ghost = PickResult(mode=PickMode.FACE, instance_id=ghost_id, face_index=0)
         inst_ghost = PickResult(mode=PickMode.INSTANCE, instance_id=ghost_id)
-        filtered = mixin._filter_pick_results_by_scope([face_active, face_ghost, inst_ghost])
+        inst_active = PickResult(mode=PickMode.INSTANCE, instance_id=active_id)
+        filtered = mixin._filter_pick_results_by_scope([face_active, face_ghost, inst_ghost, inst_active])
         assert face_active in filtered
         assert inst_ghost in filtered
         assert face_ghost not in filtered
+        assert inst_active not in filtered, "Active instance INSTANCE-mode result is redundant"
 
     def test_instance_filters_topology_from_ghosted(self):
         active_id = uuid4()
@@ -140,14 +142,14 @@ class TestFilterWithIsolation:
         filtered = mixin._filter_pick_results_by_scope([inst_hidden])
         assert filtered == []
 
-    def test_isolated_keeps_visible_instance(self):
+    def test_isolated_filters_active_instance_mode(self):
         active_id = uuid4()
         mixin = _MinimalSelectionMixin(
             SelectionScope.INSTANCE, active_id, VisibilityMode.ISOLATED, _subtree(active_id)
         )
         inst = PickResult(mode=PickMode.INSTANCE, instance_id=active_id)
         filtered = mixin._filter_pick_results_by_scope([inst])
-        assert filtered == [inst]
+        assert filtered == [], "Active instance INSTANCE-mode result is filtered out"
 
     def test_isolated_keeps_active_topology(self):
         active_id = uuid4()

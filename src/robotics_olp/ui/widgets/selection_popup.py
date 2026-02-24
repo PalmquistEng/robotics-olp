@@ -37,8 +37,6 @@ def show_selection_popup(
     """Show a popup menu of pick results; return the chosen one or None if cancelled."""
     if not results:
         return None
-    if len(results) == 1:
-        return results[0]
 
     menu = QMenu()
     menu.setTitle("Select Object")

@@ -564,18 +564,22 @@ class OffscreenPandaViewer(ShowBase):
         radius: int = 8,
         *,
         exclude_ghosted_from_topology: bool = False,
+        active_instance_id: object | None = None,
     ) -> list[PickResult]:
         """Collect all pickable hits under cursor within radius, sorted by depth (closest first).
 
         Popup contents: ghosted instances + faces/edges/vertices of selected instance.
         When exclude_ghosted_from_topology is True (INSTANCE scope), ghosted instances are
         hidden from FACE/EDGE/VERTEX picks so the hit sees through to the selected instance.
+        When active_instance_id is set, topology modes are skipped if no instance hits
+        land on the active instance (avoids wasted GPU renders).
         """
-        mode_order = (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE, PickMode.INSTANCE)
-        mode_priority = {m: i for i, m in enumerate(mode_order)}
+        _MODE_INT = {PickMode.INSTANCE: 0, PickMode.FACE: 1, PickMode.EDGE: 2, PickMode.VERTEX: 3}
+        _TOPOLOGY_MODES = (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE)
+        mode_priority = {m: i for i, m in enumerate((*_TOPOLOGY_MODES, PickMode.INSTANCE))}
 
         seen: set[tuple[object, ...]] = set()
-        weighted: list[tuple[int, int, PickResult]] = []  # (dist_sq, mode_pri, result)
+        weighted: list[tuple[int, int, PickResult]] = []
 
         cam_pos = self.camera.getPos()
         tgt = self.cam_target.getPos()
@@ -584,53 +588,52 @@ class OffscreenPandaViewer(ShowBase):
             tgt.getX(), tgt.getY(), tgt.getZ(),
         )
 
-        try:
-            for mode in mode_order:
-                mode_int = {
-                    PickMode.INSTANCE: 0,
-                    PickMode.FACE: 1,
-                    PickMode.EDGE: 2,
-                    PickMode.VERTEX: 3,
-                }[mode]
-                is_topology = mode in (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE)
-                if exclude_ghosted_from_topology:
-                    self._renderer.set_ghosted_pickable(not is_topology)
+        def _collect_hits(mode: PickMode, hits: list[tuple[int, int]]) -> None:
+            for pick_id, dist_sq in hits:
+                result = self._pick_registry.lookup(pick_id)
+                if result is None:
+                    continue
+                key = (result.mode, result.instance_id, result.face_index,
+                       result.edge_index, result.vertex_index)
+                if key in seen:
+                    continue
+                seen.add(key)
+                weighted.append((dist_sq, mode_priority[mode], result))
 
-                if mode == PickMode.INSTANCE:
-                    # Multi-pass occlusion picking: find all overlapping ghosted instances
-                    occlusion_hidden: set[object] = set()
-                    for _ in range(12):  # max overlapping instances
-                        self._renderer.set_occlusion_hidden(occlusion_hidden)
-                        self._assembly_container.setShaderInput("u_pick_mode", mode_int)
-                        hits = self._pick_buffer.render_and_scan_all(x, y, radius=radius)
-                        new_ids: set[object] = set()
-                        for pick_id, dist_sq in hits:
-                            result = self._pick_registry.lookup(pick_id)
-                            if result is None or result.mode != PickMode.INSTANCE:
-                                continue
-                            key = (result.mode, result.instance_id, result.face_index,
-                                   result.edge_index, result.vertex_index)
-                            if key in seen:
-                                continue
-                            seen.add(key)
-                            weighted.append((dist_sq, mode_priority[mode], result))
-                            new_ids.add(result.instance_id)
-                        if not new_ids:
-                            break
-                        occlusion_hidden |= new_ids
-                else:
-                    self._assembly_container.setShaderInput("u_pick_mode", mode_int)
+        try:
+            # Instance pass first (multi-pass occlusion for overlapping ghosted instances)
+            occlusion_hidden: set[object] = set()
+            for _ in range(12):
+                self._renderer.set_occlusion_hidden(occlusion_hidden)
+                self._assembly_container.setShaderInput("u_pick_mode", _MODE_INT[PickMode.INSTANCE])
+                hits = self._pick_buffer.render_and_scan_all(x, y, radius=radius)
+                new_ids: set[object] = set()
+                for pick_id, dist_sq in hits:
+                    result = self._pick_registry.lookup(pick_id)
+                    if result is None or result.mode != PickMode.INSTANCE:
+                        continue
+                    key = (result.mode, result.instance_id, result.face_index,
+                           result.edge_index, result.vertex_index)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    weighted.append((dist_sq, mode_priority[PickMode.INSTANCE], result))
+                    new_ids.add(result.instance_id)
+                if not new_ids:
+                    break
+                occlusion_hidden |= new_ids
+
+            # Topology passes: skip if active instance wasn't hit (no topology to show)
+            has_active_hit = active_instance_id is None or any(
+                r.instance_id == active_instance_id for _, _, r in weighted
+            )
+            if has_active_hit:
+                for mode in _TOPOLOGY_MODES:
+                    if exclude_ghosted_from_topology:
+                        self._renderer.set_ghosted_pickable(False)
+                    self._assembly_container.setShaderInput("u_pick_mode", _MODE_INT[mode])
                     hits = self._pick_buffer.render_and_scan_all(x, y, radius=radius)
-                    for pick_id, dist_sq in hits:
-                        result = self._pick_registry.lookup(pick_id)
-                        if result is None:
-                            continue
-                        key = (result.mode, result.instance_id, result.face_index,
-                               result.edge_index, result.vertex_index)
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        weighted.append((dist_sq, mode_priority[mode], result))
+                    _collect_hits(mode, hits)
         finally:
             if exclude_ghosted_from_topology:
                 self._renderer.set_ghosted_pickable(True)

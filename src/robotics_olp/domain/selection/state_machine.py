@@ -124,8 +124,8 @@ def transition(
             actions=[(Action.APPLY_ISOLATE, {inst_id}), *actions],
         )
 
-    # --- CLICK_EMPTY: in INSTANCE scope only clear topology; otherwise exit to GLOBAL ---
-    if event.type == EventType.CLICK_EMPTY:
+    # --- Empty click (CLICK_EMPTY or VIEWPORT_PICK with no result) ---
+    def _handle_empty_click() -> SelectionTransition:
         if scope == SelectionScope.INSTANCE and active_node_id is not None:
             return SelectionTransition(
                 scope=SelectionScope.INSTANCE,
@@ -143,27 +143,14 @@ def transition(
             (Action.SHOW_ROOT_OR_EMPTY, None),
         )
 
+    if event.type == EventType.CLICK_EMPTY:
+        return _handle_empty_click()
+
     # --- VIEWPORT_PICK ---
     if event.type == EventType.VIEWPORT_PICK:
         result = event.pick_result
         if result is None:
-            # Empty click: in INSTANCE scope only clear topology; otherwise exit to GLOBAL
-            if scope == SelectionScope.INSTANCE and active_node_id is not None:
-                return SelectionTransition(
-                    scope=SelectionScope.INSTANCE,
-                    active_node_id=active_node_id,
-                    visibility_mode=visibility_mode,
-                    actions=[
-                        (Action.SET_SELECTION_HIGHLIGHT, None),
-                    ],
-                )
-            return go_global(
-                (Action.APPLY_ISOLATE, None),
-                (Action.APPLY_GHOST, None),
-                (Action.SET_SELECTION_HIGHLIGHT, None),
-                (Action.CLEAR_TREE_SELECTION, None),
-                (Action.SHOW_ROOT_OR_EMPTY, None),
-            )
+            return _handle_empty_click()
 
         if scope == SelectionScope.GLOBAL:
             if result.mode != PickMode.INSTANCE:
