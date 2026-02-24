@@ -2,20 +2,19 @@ name: olp
 channels:
   - conda-forge
 dependencies:
-  - python=3.11
-  - pythonocc-core
-  - pyside6
-  - panda3d
-  - numpy
+  - python=3.11.14
+  - pythonocc-core=7.9.0
+  - pyside6=6.10.2
+  - panda3d=1.10.16
+  - numpy=2.4.2
   - scipy
   - matplotlib
   - pyopengl
-  - rapidjson
-  - svgwrite
+  - orjson>=3.11
+  - svgwrite=1.4.3
   - pip
   - pip:
       - setuptools>=65
-      - pydantic>=2
+      - pydantic>=2.12
       - numba
       - sympy
-      - pytest
