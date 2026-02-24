@@ -29,6 +29,13 @@ class VisibilityMode(Enum):
     ISOLATED = 2  # Only selected scope visible; others hidden
 
 
+class InspectionMode(Enum):
+    """Visualization aid: selected instance drawn transparent (x-ray) when ON."""
+
+    OFF = 0
+    ON = 1
+
+
 class PickMode(Enum):
     INSTANCE = 1
     FACE = 2

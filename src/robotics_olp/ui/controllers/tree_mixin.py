@@ -180,7 +180,7 @@ class TreeMixin:
         return out
 
     def _build_tree(self) -> None:
-        from robotics_olp.domain.model.selection import SelectionScope, VisibilityMode
+        from robotics_olp.domain.model.selection import InspectionMode, SelectionScope, VisibilityMode
 
         if self._assembly is None:
             return
@@ -188,7 +188,9 @@ class TreeMixin:
         self._selection_scope = SelectionScope.GLOBAL
         self._active_node_id = None
         self._visibility_mode = VisibilityMode.NORMAL
+        self._inspection_mode = InspectionMode.OFF
         self._viewer.set_isolated_instances(None)
+        self._viewer.set_inspection_mode(InspectionMode.OFF, None)
         self._tree_selection_item = None
         self._tree_hover_item = None
         self._last_hover_key = None

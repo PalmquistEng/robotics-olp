@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QFileDialog
 from robotics_olp.config.models import AppConfig
 from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
-from robotics_olp.domain.model.selection import PickResult
+from robotics_olp.domain.model.selection import PickResult, InspectionMode
+from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
 from robotics_olp.domain.services.material_library import MaterialLibrary
 
 from robotics_olp.ui.controllers.material_mixin import MaterialMixin
@@ -55,6 +56,7 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         self._selection_scope = None
         self._active_node_id: object | None = None
         self._visibility_mode = None
+        self._inspection_mode = InspectionMode.OFF
         self._tree_hover_item: QStandardItem | None = None
         self._tree_selection_item: QStandardItem | None = None
         self._material_library = MaterialLibrary()
@@ -84,6 +86,7 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         w.action_fit_all.triggered.connect(self._on_fit_all)
         w.projection_group.triggered.connect(self._on_projection_changed)
         w.view_presets_menu.triggered.connect(self._on_view_preset)
+        w.action_inspection_mode.triggered.connect(self._on_inspection_toggled)
 
         w.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         w.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -157,3 +160,6 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         if name:
             self._viewer.set_view_preset(name)
             self._window.widget.statusBar().showMessage(f"View: {action.text()}", 3000)
+
+    def _on_inspection_toggled(self) -> None:
+        self._dispatch_selection_event(SelectionEvent(type=EventType.TOGGLE_INSPECTION))

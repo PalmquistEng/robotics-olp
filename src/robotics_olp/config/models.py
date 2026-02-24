@@ -158,6 +158,7 @@ class ViewerHighlightConfig(StrictBaseModel):
     ghost_edges: bool = True  # When True, dim and thin edges on ghosted instances; when False, ghost faces only
     ghost_edge_color: ColorRGBA = (0.18, 0.18, 0.22, 1.0)  # Dimmed edges on ghosted instances (if ghost_edges)
     ghost_edge_thickness: float = 1.0  # Pixel width for edges on ghosted instances (if ghost_edges)
+    inspection_alpha: float = 0.15  # Face opacity for selected instance in Inspection Mode (0.1–0.25)
 
 
 class ViewerMeshConfig(StrictBaseModel):
@@ -173,8 +174,8 @@ class ViewerBackgroundConfig(StrictBaseModel):
     regardless of camera orientation or zoom.
     """
 
-    sky_color: ColorRGBA = (0.50, 0.70, 0.95, 1.0)   # light blue (top)
-    ground_color: ColorRGBA = (0.88, 0.94, 1.0, 1.0)  # very light blue (bottom)
+    sky_color: ColorRGBA = (0.55, 0.58, 0.62, 1.0)
+    ground_color: ColorRGBA = (0.92, 0.93, 0.96, 1.0)
 
 
 class ViewerConfig(StrictBaseModel):

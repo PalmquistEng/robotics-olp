@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QBrush, QColor
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
-from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode
+from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode, InspectionMode
 from robotics_olp.domain.selection.state_machine import (
     Action,
     EventType,
@@ -34,6 +34,7 @@ class SelectionMixin:
         """Apply ghost state from current scope and active_node_id."""
         if self._visibility_mode == VisibilityMode.ISOLATED:
             return
+        self._viewer.set_inspection_mode(self._inspection_mode, self._active_node_id)
         if self._selection_scope == SelectionScope.GLOBAL:
             self._viewer.set_ghosted_instances(set())
             return
@@ -56,6 +57,7 @@ class SelectionMixin:
             self._selection_scope,
             self._active_node_id,
             self._visibility_mode,
+            self._inspection_mode,
             event,
             root_assembly_id=self._assembly.id if self._assembly else None,
             instances_in_subtree=self._instances_in_subtree,
@@ -63,6 +65,7 @@ class SelectionMixin:
         self._selection_scope = t.scope
         self._active_node_id = t.active_node_id
         self._visibility_mode = t.visibility_mode
+        self._inspection_mode = t.inspection_mode
         for act, payload in t.actions:
             self._execute_action(act, payload)
         self._update_isolate_ui()
@@ -115,6 +118,9 @@ class SelectionMixin:
             self._window.widget.statusBar().showMessage(f"Isolated: {name}", 0)
         elif not isolated:
             self._window.widget.statusBar().clearMessage()
+        action = getattr(self._window, "action_inspection_mode", None)
+        if action is not None:
+            action.setChecked(self._inspection_mode == InspectionMode.ON)
 
     def _on_hover(self, px: int, py: int) -> None:
         pos = (px, py)

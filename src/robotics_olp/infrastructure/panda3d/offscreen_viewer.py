@@ -39,7 +39,7 @@ from PySide6.QtGui import QImage
 from robotics_olp.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.domain.model.selection import InspectionMode, PickMode, PickResult
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.highlight_manager import HighlightManager
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
@@ -532,6 +532,10 @@ class OffscreenPandaViewer(ShowBase):
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate."""
         self._renderer.set_isolated_instances(visible_ids)
+
+    def set_inspection_mode(self, mode: InspectionMode, active_id: UUID | None) -> None:
+        """Set inspection mode: active instance drawn transparent when ON (instance scope only)."""
+        self._renderer.set_inspection_mode(mode, active_id)
 
     def set_user_transparency(self, instance_id: UUID, alpha: float | None) -> None:
         """Set or clear per-instance transparency (Make Transparent / Reset)."""

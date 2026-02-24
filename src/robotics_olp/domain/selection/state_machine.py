@@ -13,7 +13,7 @@ from pydantic import ConfigDict
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.base import StrictBaseModel
-from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode
+from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode, InspectionMode
 
 
 class EventType(Enum):
@@ -23,6 +23,7 @@ class EventType(Enum):
     CLICK_EMPTY = 4
     TREE_ISOLATE = 5
     TREE_SHOW_ALL = 6
+    TOGGLE_INSPECTION = 7
 
 
 class SelectionEvent(StrictBaseModel):
@@ -50,13 +51,14 @@ class Action(Enum):
 
 
 class SelectionTransition(StrictBaseModel):
-    """Result of a state machine transition: scope, active node, visibility mode, and actions."""
+    """Result of a state machine transition: scope, active node, visibility mode, inspection mode, and actions."""
 
     model_config = ConfigDict(frozen=True)
 
     scope: SelectionScope
     active_node_id: object | None
     visibility_mode: VisibilityMode
+    inspection_mode: InspectionMode
     actions: list[tuple[Action, Any]]
 
 
@@ -64,16 +66,18 @@ def transition(
     scope: SelectionScope,
     active_node_id: object | None,
     visibility_mode: VisibilityMode,
+    inspection_mode: InspectionMode,
     event: SelectionEvent,
     *,
     root_assembly_id: object | None,
     instances_in_subtree: Callable[[object], set[object]],
 ) -> SelectionTransition:
-    """Single transition: (scope, active_node_id, visibility_mode) + event -> (new_state, actions)."""
+    """Single transition: (scope, active_node_id, visibility_mode, inspection_mode) + event -> (new_state, actions)."""
 
     def noop() -> SelectionTransition:
         return SelectionTransition(
-            scope=scope, active_node_id=active_node_id, visibility_mode=visibility_mode, actions=[]
+            scope=scope, active_node_id=active_node_id, visibility_mode=visibility_mode,
+            inspection_mode=inspection_mode, actions=[]
         )
 
     def go_global(*actions: tuple[Action, Any]) -> SelectionTransition:
@@ -81,6 +85,7 @@ def transition(
             scope=SelectionScope.GLOBAL,
             active_node_id=None,
             visibility_mode=VisibilityMode.NORMAL,
+            inspection_mode=inspection_mode,
             actions=list(actions),
         )
 
@@ -89,6 +94,7 @@ def transition(
             scope=SelectionScope.SUBASSEMBLY,
             active_node_id=asm_id,
             visibility_mode=VisibilityMode.GHOST,
+            inspection_mode=inspection_mode,
             actions=list(actions),
         )
 
@@ -97,6 +103,7 @@ def transition(
             scope=SelectionScope.INSTANCE,
             active_node_id=inst_id,
             visibility_mode=VisibilityMode.GHOST,
+            inspection_mode=inspection_mode,
             actions=list(actions),
         )
 
@@ -113,6 +120,7 @@ def transition(
             scope=SelectionScope.SUBASSEMBLY,
             active_node_id=asm_id,
             visibility_mode=VisibilityMode.ISOLATED,
+            inspection_mode=inspection_mode,
             actions=[(Action.APPLY_ISOLATE, visible), *actions],
         )
 
@@ -121,6 +129,7 @@ def transition(
             scope=SelectionScope.INSTANCE,
             active_node_id=inst_id,
             visibility_mode=VisibilityMode.ISOLATED,
+            inspection_mode=inspection_mode,
             actions=[(Action.APPLY_ISOLATE, {inst_id}), *actions],
         )
 
@@ -131,6 +140,7 @@ def transition(
                 scope=SelectionScope.INSTANCE,
                 active_node_id=active_node_id,
                 visibility_mode=visibility_mode,
+                inspection_mode=inspection_mode,
                 actions=[
                     (Action.SET_SELECTION_HIGHLIGHT, None),
                 ],
@@ -202,6 +212,7 @@ def transition(
                 scope=SelectionScope.INSTANCE,
                 active_node_id=active_node_id,
                 visibility_mode=visibility_mode,
+                inspection_mode=inspection_mode,
                 actions=[
                     (Action.SET_SELECTION_HIGHLIGHT, result),
                     (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
@@ -218,6 +229,7 @@ def transition(
             scope=scope,
             active_node_id=active_node_id,
             visibility_mode=VisibilityMode.ISOLATED,
+            inspection_mode=inspection_mode,
             actions=[(Action.APPLY_ISOLATE, visible)],
         )
 
@@ -243,6 +255,7 @@ def transition(
                     scope=scope,
                     active_node_id=active_node_id,
                     visibility_mode=visibility_mode,
+                    inspection_mode=inspection_mode,
                     actions=[
                         (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
                         props_action,
@@ -296,6 +309,17 @@ def transition(
             (Action.SET_SELECTION_HIGHLIGHT, result),
             (Action.SYNC_TREE_TO_INSTANCE, inst.id),
             (Action.SHOW_PICK_RESULT, result),
+        )
+
+    # --- TOGGLE_INSPECTION ---
+    if event.type == EventType.TOGGLE_INSPECTION:
+        new_mode = InspectionMode.ON if inspection_mode == InspectionMode.OFF else InspectionMode.OFF
+        return SelectionTransition(
+            scope=scope,
+            active_node_id=active_node_id,
+            visibility_mode=visibility_mode,
+            inspection_mode=new_mode,
+            actions=[(Action.APPLY_GHOST, None)],
         )
 
     return noop()

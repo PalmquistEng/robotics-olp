@@ -27,6 +27,7 @@ from robotics_olp.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
+from robotics_olp.domain.model.selection import InspectionMode
 from robotics_olp.core_types import Point2, Point3
 from robotics_olp.infrastructure.panda3d.boundary_edges import (
     boundary_polylines,
@@ -82,6 +83,8 @@ class PandaAssemblyRenderer:
         self._ghosted_pickable: bool = True
         self._occlusion_hidden: set[UUID] = set()
         self._user_transparency: dict[UUID, float] = {}
+        self._inspection_mode: InspectionMode = InspectionMode.OFF
+        self._active_node_id: UUID | None = None
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -413,8 +416,50 @@ class PandaAssemblyRenderer:
                 else:
                     np.hide(BOTH_CAMERA_MASK)
 
+    def set_inspection_mode(self, mode: InspectionMode, active_id: UUID | None) -> None:
+        """Set inspection mode and active instance; re-apply non-isolated rendering."""
+        self._inspection_mode = mode
+        self._active_node_id = active_id
+        if self._isolated_ids is not None:
+            return
+        self.set_ghosted_instances(self._ghosted_ids)
+
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
         if self._isolated_ids is not None:
+            return
+        if self._inspection_mode == InspectionMode.ON and self._active_node_id is not None:
+            alpha = float(self.config.highlight.inspection_alpha)
+            default_edge_color = Vec4(*self.config.edges.color)
+            default_edge_thickness = float(self.config.edges.thickness)
+            for instance_id, np in self._instance_nodes.items():
+                if np.getNumChildren() == 0:
+                    continue
+                mesh_np = np.getChild(0)
+                if instance_id == self._active_node_id:
+                    np.show(BOTH_CAMERA_MASK)
+                    mesh_np.setTransparency(TransparencyAttrib.MAlpha)
+                    mesh_np.setDepthTest(True)
+                    mesh_np.setDepthWrite(False)
+                    mesh_np.setShaderInput("u_ghost_alpha", 1.0)
+                    mesh_np.setShaderInput("u_ghost_color", Vec4(0.48, 0.48, 0.5, 1.0).getXyz())
+                    mesh_np.setColorScale(1.0, 1.0, 1.0, alpha)
+                    mesh_np.setShaderInput("u_user_alpha", alpha)
+                else:
+                    np.show(BOTH_CAMERA_MASK)
+                    mesh_np.setTransparency(TransparencyAttrib.MNone)
+                    mesh_np.setDepthTest(True)
+                    mesh_np.setDepthWrite(True)
+                    mesh_np.setShaderInput("u_ghost_alpha", 1.0)
+                    mesh_np.setShaderInput("u_ghost_color", Vec4(0.48, 0.48, 0.5, 1.0).getXyz())
+                    mesh_np.setColorScale(1.0, 1.0, 1.0, 1.0)
+                    mesh_np.setShaderInput("u_user_alpha", 1.0)
+                if np.getNumChildren() > 1:
+                    edge_np = np.getChild(1)
+                    edge_np.setShaderInput("u_color", default_edge_color)
+                    edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
+                    edge_np.show(MAIN_CAMERA_MASK)
+            self._ghosted_ids = ghosted_ids
+            self._apply_pick_visibility()
             return
         self._ghosted_ids = ghosted_ids
         H = self.config.highlight

@@ -46,6 +46,7 @@ class MainWindow:
         self.action_fit_all, self.projection_group, self.view_presets_button = (
             self._build_view_tools()
         )
+        self.action_inspection_mode = self._add_inspection_toggle()
 
         self.viewport = self._replace_viewport_placeholder()
 
@@ -121,6 +122,17 @@ class MainWindow:
         self.view_presets_menu = view_menu
 
         return fit_action, proj_group, view_button
+
+    def _add_inspection_toggle(self) -> QAction:
+        """Add checkable Inspection Mode toolbar button."""
+        toolbar: QToolBar = self._window.findChild(QToolBar, "mainToolBar")  # type: ignore[assignment]
+        toolbar.addSeparator()
+        action = QAction("Inspection Mode", self._window)
+        action.setCheckable(True)
+        action.setChecked(False)
+        action.setToolTip("Make selected instance transparent to inspect it in context")
+        toolbar.addAction(action)
+        return action
 
     def _replace_viewport_placeholder(self) -> PandaViewport:
         """Swap the plain QWidget placeholder from the .ui file with a
