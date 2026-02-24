@@ -243,7 +243,7 @@ class PropertiesMixin:
         if vertex_index < len(brep.vertices):
             v = brep.vertices[vertex_index]
             x, y, z = v.position
-            section.add_row("Coordinates", f"({x:.3f}, {y:.3f}, {z:.3f})")
+            section.add_row("Coordinates", f"({self._fmt(x, 3)}, {self._fmt(y, 3)}, {self._fmt(z, 3)})")
         else:
             section.add_row("Vertex", f"#{vertex_index}")
         self._window.property_panel.add_section(section)
