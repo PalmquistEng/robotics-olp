@@ -104,16 +104,22 @@ def _load_iges_as_assembly(file_path: str | Path, config: CadConfig) -> Assembly
     if not stats.is_watertight:
         _log.warning("IGES model is not watertight: %s", stats.topology_label)
 
+    _TOPOLOGY_LABELS = {"solid": "Solid", "open shell": "Open shell", "face": "Face"}
     nodes: list[ComponentInstance | Assembly] = []
     single_body = len(bodies) == 1
+    counters: dict[str, int] = {}
 
-    for i, (body, colors, topology) in enumerate(
-        zip(bodies, body_face_colors, body_topologies), start=1
-    ):
-        name = path.stem if single_body else f"Part {i}"
+    for body, colors, topology in zip(bodies, body_face_colors, body_topologies):
+        counters[topology] = counters.get(topology, 0) + 1
+
+    counters.clear()
+    for body, colors, topology in zip(bodies, body_face_colors, body_topologies):
+        counters[topology] = counters.get(topology, 0) + 1
+        label = _TOPOLOGY_LABELS.get(topology, "Part")
+        name = path.stem if single_body else f"{label} {counters[topology]}"
         part = build_part_from_shape(body, name=name, face_colors=colors)
         part.metadata["topology"] = topology
-        part.metadata["watertight"] = "Yes" if stats.is_watertight else "No"
+        part.metadata["watertight"] = "Yes" if topology == "solid" else "No"
         nodes.append(ComponentInstance(name=name, part=part))
 
     assembly = Assembly(name=path.stem, nodes=nodes)

@@ -36,6 +36,7 @@ from OCC.Core.GProp import GProp_GProps
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.IGESCAFControl import IGESCAFControl_Reader
 from OCC.Core.Quantity import Quantity_ColorRGBA, Quantity_TOC_sRGB
+from OCC.Core.BRepCheck import BRepCheck_Shell, BRepCheck_NoError
 from OCC.Core.ShapeFix import ShapeFix_Shape
 from OCC.Core.TDF import TDF_LabelSequence
 from OCC.Core.TDocStd import TDocStd_Document
@@ -56,7 +57,7 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-_DEFAULT_SEWING_TOLERANCE = 1e-3
+_DEFAULT_SEWING_TOLERANCE = 0.01
 
 
 class HealingStats(StrictBaseModel):
@@ -210,13 +211,26 @@ def _map_colors_by_midpoint(
 # Healing: ShapeFix + solid building
 # ---------------------------------------------------------------------------
 
+def _is_shell_closed(shell: TopoDS_Shape) -> bool:
+    """Check if a shell is topologically closed (every edge shared by exactly two faces)."""
+    try:
+        checker = BRepCheck_Shell(topods.Shell(shell))
+        return checker.Closed() == BRepCheck_NoError
+    except RuntimeError:
+        return False
+
+
 def _try_make_solid(shell: TopoDS_Shape) -> TopoDS_Shape | None:
     """Try to build a correctly oriented solid from a shell.
 
+    Only attempts solid building if the shell is topologically closed.
     Returns the solid (with guaranteed outward normals via positive volume)
     or None if the shell is open or degenerate.
     """
     try:
+        if not _is_shell_closed(shell):
+            return None
+
         maker = BRepBuilderAPI_MakeSolid(topods.Shell(shell))
         if not maker.IsDone():
             return None
@@ -393,11 +407,16 @@ def load_iges_healed_bodies(
     aag, face_index = build_aag(all_compound, proximity_tolerance=sewing_tolerance)
     clusters = connected_components(aag)
 
+    cluster_sizes = sorted((len(c) for c in clusters), reverse=True)
     _log.info(
-        "IGES: %d free shapes, %d faces → %d connected clusters",
+        "IGES: %d free shapes, %d faces → %d connected clusters "
+        "(sizes: %s, tolerance=%.4f)",
         n_free_shapes,
         aag.face_count,
         len(clusters),
+        ", ".join(str(s) for s in cluster_sizes[:10])
+        + (" …" if len(cluster_sizes) > 10 else ""),
+        sewing_tolerance,
     )
 
     # Phase 3: Per-cluster sewing + healing
@@ -431,6 +450,14 @@ def load_iges_healed_bodies(
 
         # Heal: ShapeFix + solid building
         healed_compound, bodies, cluster_stats = _heal_shape(sewn)
+
+        _log.debug(
+            "Cluster (%d faces) → %d solids, %d open shells, %d loose faces",
+            len(cluster_fids),
+            cluster_stats.n_solids,
+            cluster_stats.n_open_shells,
+            cluster_stats.n_loose_faces,
+        )
 
         stats.n_solids += cluster_stats.n_solids
         stats.n_open_shells += cluster_stats.n_open_shells

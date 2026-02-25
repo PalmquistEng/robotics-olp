@@ -217,6 +217,32 @@ def build_aag(
 # Geometric proximity pass (for loose IGES surfaces)
 # ---------------------------------------------------------------------------
 
+_EDGE_SAMPLES = 5  # sample count along each boundary edge for proximity
+
+
+def _sample_edge_points(edge: TopoDS_Shape, n_samples: int = _EDGE_SAMPLES) -> list[Point3]:
+    """Sample *n_samples* evenly spaced 3-D points along a boundary edge.
+
+    Includes both endpoints and interior points so that curves with matching
+    geometry are detected even when their topological vertices differ.
+    """
+    pts: list[Point3] = []
+    try:
+        curve = BRepAdaptor_Curve(topods.Edge(edge))
+        u0 = curve.FirstParameter()
+        u1 = curve.LastParameter()
+        if abs(u1 - u0) < 1e-12:
+            pnt = curve.Value(u0)
+            return [(pnt.X(), pnt.Y(), pnt.Z())]
+        for i in range(n_samples):
+            u = u0 + (u1 - u0) * i / max(n_samples - 1, 1)
+            pnt = curve.Value(u)
+            pts.append((pnt.X(), pnt.Y(), pnt.Z()))
+    except RuntimeError:
+        pass
+    return pts
+
+
 def _add_proximity_edges(
     face_map: TopTools_IndexedMapOfShape,
     n: int,
@@ -227,30 +253,44 @@ def _add_proximity_edges(
     existing_pairs: set[tuple[int, int]],
     tolerance: float,
 ) -> None:
-    """Augment adjacency with edges from coincident boundary vertices.
+    """Augment adjacency with edges from coincident boundary curves.
 
-    For each face, extract boundary vertices via ``TopExp_Explorer(VERTEX)``.
+    For each face, sample points along boundary EDGES (not just vertices).
+    This catches IGES loose surfaces that have coincident boundary curves
+    but no shared topology and whose vertex positions don't coincide.
+
     A spatial hash (grid cell size = tolerance) narrows down candidate pairs.
-    Each candidate pair is then verified with a true Euclidean distance check
-    to avoid false connections in dense vertex zones (e.g. cube corners where
-    many faces meet).
+    Each candidate pair is verified with a true Euclidean distance check.
     """
     inv_tol = 1.0 / tolerance
     tol_sq = tolerance * tolerance
 
-    # Collect vertex positions per face and populate the spatial hash grid.
-    face_verts: list[list[Point3]] = [[] for _ in range(n)]
+    face_pts: list[list[Point3]] = [[] for _ in range(n)]
     grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
 
     for i in range(1, n + 1):
         fid = i - 1
         face = topods.Face(face_map(i))
         seen_cells: set[tuple[int, int, int]] = set()
+
+        exp = TopExp_Explorer(face, TopAbs_EDGE)
+        while exp.More():
+            for x, y, z in _sample_edge_points(exp.Current()):
+                face_pts[fid].append((x, y, z))
+                cell = (int(math.floor(x * inv_tol)),
+                        int(math.floor(y * inv_tol)),
+                        int(math.floor(z * inv_tol)))
+                if cell not in seen_cells:
+                    seen_cells.add(cell)
+                    grid[cell].append(fid)
+            exp.Next()
+
+        # Also include vertices as a fallback for degenerate edges
         exp = TopExp_Explorer(face, TopAbs_VERTEX)
         while exp.More():
             pnt = BRep_Tool.Pnt(topods.Vertex(exp.Current()))
             x, y, z = pnt.X(), pnt.Y(), pnt.Z()
-            face_verts[fid].append((x, y, z))
+            face_pts[fid].append((x, y, z))
             cell = (int(math.floor(x * inv_tol)),
                     int(math.floor(y * inv_tol)),
                     int(math.floor(z * inv_tol)))
@@ -260,7 +300,6 @@ def _add_proximity_edges(
             exp.Next()
 
     # Build candidate pairs from 3x3x3 neighbourhoods, then verify distance.
-    # Iterate a snapshot of keys; the grid dict is not mutated.
     for (cx, cy, cz) in list(grid.keys()):
         neighbourhood_fids: list[int] = grid[(cx, cy, cz)][:]
         for dx in (-1, 0, 1):
@@ -276,7 +315,6 @@ def _add_proximity_edges(
         if len(neighbourhood_fids) < 2:
             continue
 
-        # Deduplicate (a face can appear from multiple neighbour cells)
         unique_fids = sorted(set(neighbourhood_fids))
         if len(unique_fids) < 2:
             continue
@@ -288,7 +326,7 @@ def _add_proximity_edges(
                 if pair in existing_pairs:
                     continue
 
-                if not _verts_within_tolerance(face_verts[fa], face_verts[fb], tol_sq):
+                if not _points_within_tolerance(face_pts[fa], face_pts[fb], tol_sq):
                     continue
 
                 existing_pairs.add(pair)
@@ -301,14 +339,14 @@ def _add_proximity_edges(
                 adj_length[fb].append(0.0)
 
 
-def _verts_within_tolerance(
-    verts_a: list[Point3],
-    verts_b: list[Point3],
+def _points_within_tolerance(
+    pts_a: list[Point3],
+    pts_b: list[Point3],
     tol_sq: float,
 ) -> bool:
-    """Return True if any vertex pair from the two faces is within tolerance."""
-    for ax, ay, az in verts_a:
-        for bx, by, bz in verts_b:
+    """Return True if any point pair from the two faces is within tolerance."""
+    for ax, ay, az in pts_a:
+        for bx, by, bz in pts_b:
             dx, dy, dz = ax - bx, ay - by, az - bz
             if dx * dx + dy * dy + dz * dz <= tol_sq:
                 return True
