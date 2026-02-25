@@ -233,14 +233,17 @@ def transition(
             actions=[(Action.APPLY_ISOLATE, visible)],
         )
 
-    # --- TREE_SHOW_ALL: exit isolate and go global ---
+    # --- TREE_SHOW_ALL: clear isolate, restore ghost for current scope; do not change scope ---
     if event.type == EventType.TREE_SHOW_ALL:
-        return go_global(
-            (Action.APPLY_ISOLATE, None),
-            (Action.APPLY_GHOST, None),
-            (Action.SET_SELECTION_HIGHLIGHT, None),
-            (Action.CLEAR_TREE_SELECTION, None),
-            (Action.SHOW_ROOT_OR_EMPTY, None),
+        return SelectionTransition(
+            scope=scope,
+            active_node_id=active_node_id,
+            visibility_mode=VisibilityMode.NORMAL,
+            inspection_mode=inspection_mode,
+            actions=[
+                (Action.APPLY_ISOLATE, None),
+                (Action.APPLY_GHOST, None),
+            ],
         )
 
     # --- TREE_SELECT_ASSEMBLY ---

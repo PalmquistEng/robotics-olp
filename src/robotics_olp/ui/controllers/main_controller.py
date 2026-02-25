@@ -93,6 +93,7 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         tree = w.assembly_tree
         tree.setRootIsDecorated(True)
         tree.setIndentation(20)
+        tree.setHeaderHidden(True)
         tree.setAnimated(True)
         tree.setUniformRowHeights(True)
         tree.setExpandsOnDoubleClick(True)
@@ -111,9 +112,9 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
             "  border: none;"
             "  show-decoration-selected: 0;"
             "}"
-            "QTreeView::item { padding: 2px 6px; }"
-            "QTreeView::item:selected { background-color: #2d6a4f; color: white; }"
-            "QTreeView::item:hover { background-color: #e8e8e8; }"
+            "QTreeView::item { padding: 2px 6px; background: transparent; }"
+            "QTreeView::item:selected { background: transparent; color: inherit; }"
+            "QTreeView::item:hover { background: transparent; }"
         )
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:

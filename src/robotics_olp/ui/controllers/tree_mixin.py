@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QBrush, QColor, QIcon, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QAbstractItemView
+from PySide6.QtGui import QIcon, QStandardItem, QStandardItemModel
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult
@@ -27,9 +27,6 @@ ICON_PART = _load_icon("part")
 class TreeMixin:
     """Mixin providing assembly tree building, hover, selection, and visibility."""
 
-    _TREE_GREEN = QColor(45, 106, 79)   # match stylesheet #2d6a4f
-    _TREE_WHITE = QColor(255, 255, 255)
-
     def _item_for_index(self, index) -> QStandardItem | None:
         """Return the item for the row at index (single column)."""
         if not index.isValid() or self._tree_model is None:
@@ -45,28 +42,16 @@ class TreeMixin:
 
     def _clear_tree_hover_visual_only(self) -> None:
         """Clear tree hover (yellow row) without touching 3D hover or _last_hover_key."""
-        if self._tree_hover_item is not None:
-            if self._tree_hover_item is self._tree_selection_item:
-                self._tree_hover_item.setBackground(QBrush(self._TREE_GREEN))
-                self._tree_hover_item.setForeground(QBrush(self._TREE_WHITE))
-            else:
-                self._tree_hover_item.setBackground(QBrush())
-                self._tree_hover_item.setForeground(QBrush())
-            self._tree_hover_item = None
+        self._tree_hover_item = None
         self._window.assembly_tree.setProperty("hoverInstanceId", None)
         self._window.assembly_tree.setProperty("hoverAssemblyId", None)
         self._window.assembly_tree.viewport().update()
 
     def _set_selected_tree_item(self, item: QStandardItem | None) -> None:
-        """Set the tree row that shows selection (green background, white text)."""
-        if self._tree_selection_item is not None and self._tree_selection_item is not self._tree_hover_item:
-            self._tree_selection_item.setBackground(QBrush())
-            self._tree_selection_item.setForeground(QBrush())
+        """Set the tree row that shows selection highlight (driven by delegate via dynamic properties)."""
         self._tree_selection_item = item
         tree = self._window.assembly_tree
         if item is not None:
-            item.setBackground(QBrush(self._TREE_GREEN))
-            item.setForeground(QBrush(self._TREE_WHITE))
             domain = item.data(Qt.ItemDataRole.UserRole)
             if isinstance(domain, ComponentInstance):
                 tree.setProperty("selectedInstanceId", domain.id)
@@ -102,16 +87,7 @@ class TreeMixin:
             return
         if self._tree_hover_item is item:
             return
-        if self._tree_hover_item is not None:
-            if self._tree_hover_item is self._tree_selection_item:
-                self._tree_hover_item.setBackground(QBrush(self._TREE_GREEN))
-                self._tree_hover_item.setForeground(QBrush(self._TREE_WHITE))
-            else:
-                self._tree_hover_item.setBackground(QBrush())
-                self._tree_hover_item.setForeground(QBrush())
         self._tree_hover_item = item
-        item.setBackground(QBrush(QColor("yellow")))
-        item.setForeground(QBrush(QColor(0, 0, 0)))
         if isinstance(domain_obj, Assembly):
             tree.setProperty("hoverInstanceId", None)
             tree.setProperty("hoverAssemblyId", domain_obj.id)
@@ -231,6 +207,9 @@ class TreeMixin:
 
         self._tree_model = model
         self._window.assembly_tree.setModel(model)
+        self._window.assembly_tree.header().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch,
+        )
         self._window.assembly_tree.expandAll()
         self._window.assembly_tree.selectionModel().currentChanged.connect(
             self._on_tree_selection_changed,

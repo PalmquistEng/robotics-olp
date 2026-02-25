@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import Qt, QPoint
-from PySide6.QtGui import QBrush, QColor
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode, InspectionMode
@@ -188,16 +187,7 @@ class SelectionMixin:
         if item is self._tree_selection_item:
             self._clear_tree_hover_visual_only()
             return
-        if self._tree_hover_item is not None:
-            if self._tree_hover_item is self._tree_selection_item:
-                self._tree_hover_item.setBackground(QBrush(self._TREE_GREEN))
-                self._tree_hover_item.setForeground(QBrush(self._TREE_WHITE))
-            else:
-                self._tree_hover_item.setBackground(QBrush())
-                self._tree_hover_item.setForeground(QBrush())
         self._tree_hover_item = item
-        item.setBackground(QBrush(QColor("yellow")))
-        item.setForeground(QBrush(QColor(0, 0, 0)))
         tree.setProperty("hoverInstanceId", result.instance_id)
         tree.setProperty("hoverAssemblyId", None)
         tree.viewport().update()

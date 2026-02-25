@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 
+_ASSEMBLY_ICON_SIZE = 24
+
 
 class TreeDelegate(QStyledItemDelegate):
     """Paints tree rows without default selection highlight; lets branch lines draw by style."""
@@ -25,11 +27,8 @@ class TreeDelegate(QStyledItemDelegate):
         opt = QStyleOptionViewItem(option)
         opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
         domain_obj = index.data(Qt.ItemDataRole.UserRole)
-        # Larger icon for root and assembly only; part keeps default size
         if isinstance(domain_obj, Assembly):
-            opt.decorationSize = QSize(24, 24)
-        elif isinstance(domain_obj, ComponentInstance):
-            opt.decorationSize = QSize(16, 16)
+            opt.decorationSize = QSize(_ASSEMBLY_ICON_SIZE, _ASSEMBLY_ICON_SIZE)
         selected_inst_id = self._tree.property("selectedInstanceId")
         selected_asm_id = self._tree.property("selectedAssemblyId")
         hover_inst_id = self._tree.property("hoverInstanceId")
