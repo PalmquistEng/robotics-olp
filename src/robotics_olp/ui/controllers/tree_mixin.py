@@ -2,19 +2,39 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QBrush, QColor, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QBrush, QColor, QIcon, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult
 
+_ICONS_DIR = Path(__file__).resolve().parent.parent / "icons"
+
+
+def _load_icon(name: str) -> QIcon:
+    path = _ICONS_DIR / f"{name}.svg"
+    return QIcon(str(path)) if path.exists() else QIcon()
+
+
+ICON_ROOT = _load_icon("root")
+ICON_ASSEMBLY = _load_icon("assembly")
+ICON_PART = _load_icon("part")
+
 
 class TreeMixin:
     """Mixin providing assembly tree building, hover, selection, and visibility."""
 
-    _TREE_GREEN = QColor(0, 128, 0)
+    _TREE_GREEN = QColor(45, 106, 79)   # match stylesheet #2d6a4f
     _TREE_WHITE = QColor(255, 255, 255)
+
+    def _item_for_index(self, index) -> QStandardItem | None:
+        """Return the item for the row at index (single column)."""
+        if not index.isValid() or self._tree_model is None:
+            return None
+        return self._tree_model.itemFromIndex(index)
 
     def _clear_tree_hover(self) -> None:
         self._clear_tree_hover_visual_only()
@@ -65,10 +85,7 @@ class TreeMixin:
     def _on_tree_hover(self, viewport_pos: QPoint) -> None:
         tree = self._window.assembly_tree
         index = tree.indexAt(viewport_pos)
-        if not index.isValid() or self._tree_model is None:
-            self._clear_tree_hover()
-            return
-        item = self._tree_model.itemFromIndex(index)
+        item = self._item_for_index(index)
         if item is None:
             self._clear_tree_hover()
             return
@@ -227,14 +244,22 @@ class TreeMixin:
     ) -> None:
         if isinstance(node, Assembly):
             asm_name = node.name or "Assembly"
-            assembly_item = QStandardItem(asm_name)
-            assembly_item.setCheckable(True)
-            assembly_item.setCheckState(Qt.CheckState.Checked)
-            assembly_item.setData(node, Qt.ItemDataRole.UserRole)
-            parent_item.appendRow(assembly_item)
-            self._assembly_items[node.id] = assembly_item
+            item = QStandardItem(asm_name)
+            item.setCheckable(True)
+            item.setCheckState(Qt.CheckState.Checked)
+            item.setEditable(False)
+            item.setData(node, Qt.ItemDataRole.UserRole)
+            if self._assembly is not None and node.id == self._assembly.id:
+                item.setIcon(ICON_ROOT)
+            else:
+                item.setIcon(ICON_ASSEMBLY)
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+            parent_item.appendRow(item)
+            self._assembly_items[node.id] = item
             for child in node.nodes:
-                self._populate_node(child, assembly_item)
+                self._populate_node(child, item)
         else:
             name = node.name or node.part.metadata.get("name", "Component")
             item = QStandardItem(name)
@@ -242,17 +267,19 @@ class TreeMixin:
             item.setCheckState(
                 Qt.CheckState.Checked if node.visible else Qt.CheckState.Unchecked,
             )
+            item.setEditable(False)
             item.setData(node, Qt.ItemDataRole.UserRole)
+            item.setIcon(ICON_PART)
             parent_item.appendRow(item)
             self._instance_items[node.id] = item
 
     def _on_item_changed(self, item: QStandardItem) -> None:
-        if self._updating_tree:
+        if self._updating_tree or self._tree_model is None:
             return
-
-        domain_obj = item.data(Qt.ItemDataRole.UserRole)
         visible = item.checkState() == Qt.CheckState.Checked
-
+        domain_obj = item.data(Qt.ItemDataRole.UserRole)
+        if domain_obj is None:
+            return
         if isinstance(domain_obj, ComponentInstance):
             domain_obj.visible = visible
             self._viewer.update_visibility(domain_obj.id, visible)

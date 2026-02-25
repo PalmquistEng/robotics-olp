@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QAction, QMouseEvent, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QStyleFactory
 
 from robotics_olp.config.models import AppConfig
 from robotics_olp.app.services.model_loader import load_model
@@ -91,15 +91,29 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         w.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         w.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         tree = w.assembly_tree
+        tree.setRootIsDecorated(True)
+        tree.setIndentation(20)
+        tree.setAnimated(True)
+        tree.setUniformRowHeights(True)
+        tree.setExpandsOnDoubleClick(True)
+        fusion = QStyleFactory.create("Fusion")
+        if fusion is not None:
+            tree.setStyle(fusion)
         tree.setMouseTracking(True)
         tree.viewport().setMouseTracking(True)
         tree.installEventFilter(self)
         tree.viewport().installEventFilter(self)
         tree.setItemDelegate(TreeDelegate(tree))
         tree.setStyleSheet(
-            "QTreeView { show-decoration-selected: 0; }\n"
-            "QTreeView::branch:selected { background-color: transparent; }\n"
-            "QTreeView::branch:has-children:selected { background-color: transparent; }"
+            "QTreeView {"
+            "  background-color: #ffffff;"
+            "  color: #333333;"
+            "  border: none;"
+            "  show-decoration-selected: 0;"
+            "}"
+            "QTreeView::item { padding: 2px 6px; }"
+            "QTreeView::item:selected { background-color: #2d6a4f; color: white; }"
+            "QTreeView::item:hover { background-color: #e8e8e8; }"
         )
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:

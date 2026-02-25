@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="0 0 24 24"
+     fill="none"
+     stroke="currentColor"
+     stroke-width="1"
+     stroke-linecap="round"
+     stroke-linejoin="round">
+
+  <!-- Top cube -->
+  <path d="M12 2 8 4 12 6 16 4 12 2z"/>
+  <path d="M8 4v4l4 2 4-2V4"/>
+  <path d="M12 6v4"/>
+
+  <!-- Bottom left cube -->
+  <path d="M4 10 8 12 12 10 8 8 4 10z"/>
+  <path d="M4 10v4l4 2v-4"/>
+  <path d="M12 10v4l-4 2"/>
+
+  <!-- Bottom right cube -->
+  <path d="M12 10 16 12 20 10 16 8 12 10z"/>
+  <path d="M20 10v4l-4 2v-4"/>
+  <path d="M12 10v4l4 2"/>
+
+</svg>

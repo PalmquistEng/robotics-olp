@@ -333,7 +333,7 @@ class SelectionMixin:
         """When the user clicks an item in the tree, dispatch to state machine."""
         if self._selecting_from_viewport or self._tree_model is None:
             return
-        item = self._tree_model.itemFromIndex(current)
+        item = self._item_for_index(current)
         if item is None:
             self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))
             return

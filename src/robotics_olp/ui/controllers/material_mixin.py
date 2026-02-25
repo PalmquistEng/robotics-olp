@@ -18,9 +18,7 @@ class MaterialMixin:
 
     def _on_tree_context_menu(self, pos) -> None:  # noqa: ANN001
         index = self._window.assembly_tree.indexAt(pos)
-        if not index.isValid() or self._tree_model is None:
-            return
-        item = self._tree_model.itemFromIndex(index)
+        item = self._item_for_index(index)
         if item is None:
             return
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
