@@ -27,7 +27,7 @@ from robotics_olp.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.selection import InspectionMode
+from robotics_olp.domain.model.selection import InspectionMode, ViewMode
 from robotics_olp.core_types import Point2, Point3
 from robotics_olp.infrastructure.panda3d.boundary_edges import (
     boundary_polylines,
@@ -85,6 +85,7 @@ class PandaAssemblyRenderer:
         self._user_transparency: dict[UUID, float] = {}
         self._inspection_mode: InspectionMode = InspectionMode.OFF
         self._active_node_id: UUID | None = None
+        self._view_mode: ViewMode = ViewMode.SHADED_WITH_EDGES
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -197,9 +198,6 @@ class PandaAssemblyRenderer:
             else:
                 instance_np.setShaderInput("u_face_id_offset", 0)
 
-        if not instance.visible:
-            mesh_np.hide()
-
         E = self.config.edges
         if edges_geom is not None:
             edge_np = instance_np.attachNewNode(edges_geom)
@@ -213,10 +211,8 @@ class PandaAssemblyRenderer:
             edge_np.setDepthWrite(False)
             edge_np.setDepthOffset(E.depth_offset)
             edge_np.setBin(E.bin_name, E.bin_sort)
-            edge_np.show(MAIN_CAMERA_MASK)
             edge_np.hide(PICK_CAMERA_MASK)
-            if not instance.visible:
-                edge_np.hide()
+        self._apply_view_mode_to_instance(instance_np, instance.visible)
 
         if reg is not None:
             self._build_edge_pick_geom(
@@ -224,6 +220,36 @@ class PandaAssemblyRenderer:
                 self.get_boundary_polylines(instance.part),
             )
             self._build_vertex_pick_geom(instance, instance_np)
+
+    def _apply_view_mode_to_instance(
+        self,
+        instance_np: NodePath,
+        instance_visible: bool,
+        *,
+        mesh_visible_from_state: bool = True,
+        edge_visible_from_state: bool = True,
+    ) -> None:
+        """Apply view mode to mesh and edge visibility. Combines with ghost/isolate state."""
+        if instance_np.getNumChildren() == 0:
+            return
+        mesh_np = instance_np.getChild(0)
+        show_mesh = (
+            instance_visible
+            and mesh_visible_from_state
+            and self._view_mode != ViewMode.WIREFRAME
+        )
+        mesh_np.show() if show_mesh else mesh_np.hide()
+        if instance_np.getNumChildren() > 1:
+            edge_np = instance_np.getChild(1)
+            show_edge = (
+                instance_visible
+                and edge_visible_from_state
+                and self._view_mode != ViewMode.SHADED
+            )
+            if show_edge:
+                edge_np.show(MAIN_CAMERA_MASK)
+            else:
+                edge_np.hide(MAIN_CAMERA_MASK)
 
     def _build_edge_pick_geom(
         self,
@@ -380,7 +406,7 @@ class PandaAssemblyRenderer:
                     edge_np = np.getChild(1)
                     edge_np.setShaderInput("u_color", default_edge_color)
                     edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
-                    edge_np.show(MAIN_CAMERA_MASK)
+                self._apply_view_mode_to_instance(np, True)
             else:
                 visible = instance_id in visible_ids
                 if visible:
@@ -412,7 +438,7 @@ class PandaAssemblyRenderer:
                         edge_np = np.getChild(1)
                         edge_np.setShaderInput("u_color", default_edge_color)
                         edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
-                        edge_np.show(MAIN_CAMERA_MASK)
+                    self._apply_view_mode_to_instance(np, True)
                 else:
                     np.hide(BOTH_CAMERA_MASK)
 
@@ -457,7 +483,7 @@ class PandaAssemblyRenderer:
                     edge_np = np.getChild(1)
                     edge_np.setShaderInput("u_color", default_edge_color)
                     edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
-                    edge_np.show(MAIN_CAMERA_MASK)
+                self._apply_view_mode_to_instance(np, True, edge_visible_from_state=True)
             self._ghosted_ids = ghosted_ids
             self._apply_pick_visibility()
             return
@@ -505,16 +531,18 @@ class PandaAssemblyRenderer:
             if np.getNumChildren() > 1:
                 edge_np = np.getChild(1)
                 if instance_id in ghosted_ids:
-                    if H.ghost_edges:
-                        edge_np.setShaderInput("u_color", ghost_edge_color)
-                        edge_np.setShaderInput("u_thickness_px", ghost_edge_thickness)
-                        edge_np.show(MAIN_CAMERA_MASK)
-                    else:
-                        edge_np.hide(MAIN_CAMERA_MASK)
+                    edge_np.setShaderInput("u_color", ghost_edge_color)
+                    edge_np.setShaderInput("u_thickness_px", ghost_edge_thickness)
+                    edge_visible = H.ghost_edges
                 else:
                     edge_np.setShaderInput("u_color", default_edge_color)
                     edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
-                    edge_np.show(MAIN_CAMERA_MASK)
+                    edge_visible = True
+                self._apply_view_mode_to_instance(
+                    np, True, edge_visible_from_state=edge_visible,
+                )
+            else:
+                self._apply_view_mode_to_instance(np, True)
         self._apply_pick_visibility()
 
     def set_ghosted_pickable(self, pickable: bool) -> None:
@@ -546,6 +574,14 @@ class PandaAssemblyRenderer:
 
     def set_pick_registry(self, registry: PickRegistry | None) -> None:
         self._pick_registry = registry
+
+    def set_view_mode(self, mode: ViewMode) -> None:
+        """Set display mode (shaded / shaded+edges / wireframe). Re-applies visibility."""
+        self._view_mode = mode
+        if self._isolated_ids is not None:
+            self.set_isolated_instances(self._isolated_ids)
+        else:
+            self.set_ghosted_instances(self._ghosted_ids)
 
     def get_boundary_polylines(self, part: PartDefinition) -> list[list[Point3]]:
         if part.id not in self._part_geom_cache:

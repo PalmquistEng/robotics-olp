@@ -36,6 +36,14 @@ class InspectionMode(Enum):
     ON = 1
 
 
+class ViewMode(Enum):
+    """Display mode: mesh vs edge visibility. Orthogonal to ghost, isolate, inspection."""
+
+    SHADED = 0  # Mesh visible, edges hidden
+    SHADED_WITH_EDGES = 1  # Mesh visible, edges visible (default)
+    WIREFRAME = 2  # Mesh hidden, edges visible
+
+
 class PickMode(Enum):
     INSTANCE = 1
     FACE = 2

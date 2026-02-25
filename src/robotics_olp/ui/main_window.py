@@ -46,6 +46,7 @@ class MainWindow:
         self.action_fit_all, self.projection_group, self.view_presets_button = (
             self._build_view_tools()
         )
+        self.view_mode_group, self.view_mode_button = self._add_view_mode_dropdown()
         self.action_inspection_mode = self._add_inspection_toggle()
 
         self.viewport = self._replace_viewport_placeholder()
@@ -122,6 +123,48 @@ class MainWindow:
         self.view_presets_menu = view_menu
 
         return fit_action, proj_group, view_button
+
+    def _add_view_mode_dropdown(
+        self,
+    ) -> tuple[QActionGroup, QToolButton]:
+        """Add View Mode dropdown: Shaded, Shaded with Edges, Wireframe."""
+        from robotics_olp.domain.model.selection import ViewMode
+
+        toolbar: QToolBar = self._window.findChild(QToolBar, "mainToolBar")  # type: ignore[assignment]
+        toolbar.addSeparator()
+
+        view_mode_group = QActionGroup(self._window)
+        view_mode_group.setExclusive(True)
+
+        view_mode_menu = QMenu(self._window)
+        mode_actions: dict[ViewMode, QAction] = {}
+        for mode, label in [
+            (ViewMode.SHADED, "Shaded"),
+            (ViewMode.SHADED_WITH_EDGES, "Shaded with Edges"),
+            (ViewMode.WIREFRAME, "Wireframe"),
+        ]:
+            action = QAction(label, self._window)
+            action.setCheckable(True)
+            action.setChecked(mode == ViewMode.SHADED_WITH_EDGES)
+            action.setData(mode)
+            view_mode_group.addAction(action)
+            view_mode_menu.addAction(action)
+            mode_actions[mode] = action
+
+        view_mode_button = QToolButton()
+        view_mode_button.setText("Shaded with Edges")
+        view_mode_button.setMenu(view_mode_menu)
+        view_mode_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        view_mode_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        view_mode_button.setMinimumWidth(140)
+        view_mode_button.setToolTip("Display mode: mesh and edge visibility")
+        view_mode_group.triggered.connect(
+            lambda a: view_mode_button.setText(a.text())
+        )
+        toolbar.addWidget(view_mode_button)
+
+        self.view_mode_actions = mode_actions
+        return view_mode_group, view_mode_button
 
     def _add_inspection_toggle(self) -> QAction:
         """Add checkable Inspection Mode toolbar button."""
