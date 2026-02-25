@@ -20,13 +20,14 @@ from robotics_olp.ui.controllers.properties_mixin import PropertiesMixin
 from robotics_olp.ui.controllers.selection_mixin import SelectionMixin
 from robotics_olp.ui.controllers.tree_delegate import TreeDelegate
 from robotics_olp.ui.controllers.tree_mixin import TreeMixin
+from robotics_olp.ui.controllers.viewport_context_mixin import ViewportContextMenuMixin
 
 if TYPE_CHECKING:
     from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
     from robotics_olp.ui.main_window import MainWindow
 
 
-class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, MaterialMixin):
+class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, MaterialMixin, ViewportContextMenuMixin):
     """Connects MainWindow signals to the app layer and OffscreenPandaViewer."""
 
     def __init__(
@@ -82,6 +83,7 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         w.viewport.pick_requested.connect(self._on_pick)
         w.viewport.hover_requested.connect(self._on_hover)
         w.viewport.hover_cleared.connect(self._on_hover_clear)
+        w.viewport.right_click_requested.connect(self._on_viewport_right_click)
 
         w.action_fit_all.triggered.connect(self._on_fit_all)
         w.projection_group.triggered.connect(self._on_projection_changed)

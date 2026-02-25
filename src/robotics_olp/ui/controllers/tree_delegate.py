@@ -51,8 +51,12 @@ class TreeDelegate(QStyledItemDelegate):
         green = QColor(45, 106, 79)
         if is_hover_row:
             painter.fillRect(option.rect, QColor(255, 255, 0))
-            opt.palette.setColor(QPalette.ColorGroup.Normal, QPalette.ColorRole.Text, QColor(0, 0, 0))
+            for group in (QPalette.ColorGroup.Normal, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
+                opt.palette.setColor(group, QPalette.ColorRole.Text, QColor(0, 0, 0))
+                opt.palette.setColor(group, QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
         elif is_selected_row:
             painter.fillRect(option.rect, green)
-            opt.palette.setColor(QPalette.ColorGroup.Normal, QPalette.ColorRole.Text, white)
+            for group in (QPalette.ColorGroup.Normal, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
+                opt.palette.setColor(group, QPalette.ColorRole.Text, white)
+                opt.palette.setColor(group, QPalette.ColorRole.HighlightedText, white)
         super().paint(painter, opt, index)

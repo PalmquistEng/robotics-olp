@@ -48,7 +48,7 @@ class TreeMixin:
         self._window.assembly_tree.viewport().update()
 
     def _set_selected_tree_item(self, item: QStandardItem | None) -> None:
-        """Set the tree row that shows selection highlight (driven by delegate via dynamic properties)."""
+        """Set the tree row that shows selection (delegate handles all visuals via properties)."""
         self._tree_selection_item = item
         tree = self._window.assembly_tree
         if item is not None:

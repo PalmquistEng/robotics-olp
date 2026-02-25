@@ -21,6 +21,7 @@ class PandaViewport(QWidget):
     pick_requested = Signal(int, int)
     hover_requested = Signal(int, int)
     hover_cleared = Signal()
+    right_click_requested = Signal(int, int)
 
     _ZOOM_IN_FACTOR = 0.9
     _ZOOM_OUT_FACTOR = 1.1
@@ -119,6 +120,18 @@ class PandaViewport(QWidget):
                 px = int(rx * dpr)
                 py = int(ry * dpr)
                 self.pick_requested.emit(px, py)
+        elif (
+            event.button() == Qt.MouseButton.RightButton
+            and self._press_pos is not None
+        ):
+            rx, ry = event.position().x(), event.position().y()
+            dx = abs(rx - self._press_pos[0])
+            dy = abs(ry - self._press_pos[1])
+            if dx <= _CLICK_THRESHOLD_PX and dy <= _CLICK_THRESHOLD_PX:
+                dpr = self.devicePixelRatioF()
+                px = int(rx * dpr)
+                py = int(ry * dpr)
+                self.right_click_requested.emit(px, py)
 
         self._drag_action = None
         self._last_pos = None
