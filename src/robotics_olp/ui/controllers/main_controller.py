@@ -11,7 +11,12 @@ from PySide6.QtWidgets import QFileDialog, QStyleFactory
 from robotics_olp.config.models import AppConfig
 from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
-from robotics_olp.domain.model.selection import PickResult, InspectionMode, ViewMode
+from robotics_olp.domain.model.selection import (
+    InspectionMode,
+    PickResult,
+    ViewMode,
+    VisibilityMode,
+)
 from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
 from robotics_olp.domain.services.material_library import MaterialLibrary
 
@@ -184,6 +189,13 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         mode = action.data()
         if isinstance(mode, ViewMode):
             self._view_mode = mode
+            if mode == ViewMode.HLR:
+                self._visibility_mode = VisibilityMode.NORMAL
+                self._inspection_mode = InspectionMode.OFF
+                self._viewer.set_isolated_instances(None)
+                self._viewer.set_ghosted_instances(set())
+                self._viewer.set_inspection_mode(InspectionMode.OFF, None)
+                self._update_isolate_ui()
             self._viewer.set_view_mode(mode)
             self._window.widget.statusBar().showMessage(
                 f"View mode: {action.text()}", 3000

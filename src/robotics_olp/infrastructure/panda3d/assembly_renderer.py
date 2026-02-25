@@ -13,6 +13,8 @@ from uuid import UUID
 
 from panda3d.core import (
     ColorAttrib,
+    ColorWriteAttrib,
+    CullBinAttrib,
     GeomNode,
     LVecBase2f,
     LPoint3,
@@ -233,6 +235,12 @@ class PandaAssemblyRenderer:
         if instance_np.getNumChildren() == 0:
             return
         mesh_np = instance_np.getChild(0)
+        if self._view_mode == ViewMode.HLR:
+            self._apply_hlr_to_instance(instance_np, instance_visible)
+            return
+        # Restore color write and bin when not in HLR (mesh may have been depth-only)
+        mesh_np.clearAttrib(ColorWriteAttrib.getClassType())
+        mesh_np.clearAttrib(CullBinAttrib.getClassType())
         show_mesh = (
             instance_visible
             and mesh_visible_from_state
@@ -241,6 +249,12 @@ class PandaAssemblyRenderer:
         mesh_np.show() if show_mesh else mesh_np.hide()
         if instance_np.getNumChildren() > 1:
             edge_np = instance_np.getChild(1)
+            E = self.config.edges
+            edge_np.setBin(E.bin_name, E.bin_sort)
+            edge_np.setDepthOffset(E.depth_offset)
+            # Shaded with Edges: depth test on so only visible edges show
+            # Wireframe: depth test off so all edges visible (see-through)
+            edge_np.setDepthTest(self._view_mode == ViewMode.SHADED_WITH_EDGES)
             show_edge = (
                 instance_visible
                 and edge_visible_from_state
@@ -250,6 +264,47 @@ class PandaAssemblyRenderer:
                 edge_np.show(MAIN_CAMERA_MASK)
             else:
                 edge_np.hide(MAIN_CAMERA_MASK)
+
+    def _apply_hlr_to_all(self) -> None:
+        """Apply HLR rendering to all instances. Ignores ghost; respects isolate."""
+        for instance_id, np in self._instance_nodes.items():
+            if self._isolated_ids is not None and instance_id not in self._isolated_ids:
+                np.hide(BOTH_CAMERA_MASK)
+                continue
+            np.show(BOTH_CAMERA_MASK)
+            self._apply_hlr_to_instance(np, True)
+        self._apply_pick_visibility()
+
+    def _apply_hlr_to_instance(self, instance_np: NodePath, instance_visible: bool) -> None:
+        """HLR mode: mesh writes depth only (invisible), edges depth-tested for hidden line removal."""
+        if instance_np.getNumChildren() == 0:
+            return
+        mesh_np = instance_np.getChild(0)
+        if not instance_visible:
+            mesh_np.hide()
+            if instance_np.getNumChildren() > 1:
+                instance_np.getChild(1).hide(MAIN_CAMERA_MASK)
+            return
+        # Mesh: depth-only (no color write), fills depth buffer for edge clipping
+        mesh_np.show()
+        mesh_np.setAttrib(ColorWriteAttrib.make(ColorWriteAttrib.C_off))
+        mesh_np.setTransparency(TransparencyAttrib.MNone)
+        mesh_np.setDepthTest(True)
+        mesh_np.setDepthWrite(True)
+        # Fixed bin sort 0: all meshes drawn first to fill depth buffer
+        mesh_np.setBin("fixed", 0)
+        if instance_np.getNumChildren() > 1:
+            edge_np = instance_np.getChild(1)
+            H = self.config.hlr
+            edge_np.setShaderInput("u_color", Vec4(*H.edge_color))
+            edge_np.setShaderInput("u_thickness_px", H.edge_thickness)
+            edge_np.setTransparency(TransparencyAttrib.MNone)
+            edge_np.setDepthTest(True)
+            edge_np.setDepthWrite(False)
+            # Fixed bin sort 10: all edges drawn after meshes (deterministic order)
+            edge_np.setBin("fixed", 10)
+            edge_np.setDepthOffset(1)
+            edge_np.show(MAIN_CAMERA_MASK)
 
     def _build_edge_pick_geom(
         self,
@@ -298,7 +353,13 @@ class PandaAssemblyRenderer:
         node = self._instance_nodes.get(instance_id)
         if node is None:
             return
-        node.show() if visible else node.hide()
+        if visible:
+            node.show()
+            if self._view_mode == ViewMode.HLR:
+                if self._isolated_ids is None or instance_id in self._isolated_ids:
+                    self._apply_hlr_to_instance(node, True)
+        else:
+            node.hide()
 
     def get_visible_bounds(self) -> tuple[LPoint3, LPoint3] | None:
         """Bounds of currently visible geometry. In isolate mode, only visible instances; otherwise all."""
@@ -374,6 +435,9 @@ class PandaAssemblyRenderer:
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate and show all."""
         self._isolated_ids = visible_ids
+        if self._view_mode == ViewMode.HLR:
+            self._apply_hlr_to_all()
+            return
         H = self.config.highlight
         ghost_color = Vec4(*H.ghost_color)
         default_edge_color = Vec4(*self.config.edges.color)
@@ -451,6 +515,9 @@ class PandaAssemblyRenderer:
         self.set_ghosted_instances(self._ghosted_ids)
 
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
+        if self._view_mode == ViewMode.HLR:
+            self._apply_hlr_to_all()
+            return
         if self._isolated_ids is not None:
             return
         if self._inspection_mode == InspectionMode.ON and self._active_node_id is not None:
@@ -575,10 +642,19 @@ class PandaAssemblyRenderer:
     def set_pick_registry(self, registry: PickRegistry | None) -> None:
         self._pick_registry = registry
 
+    def get_view_mode(self) -> ViewMode:
+        return self._view_mode
+
     def set_view_mode(self, mode: ViewMode) -> None:
-        """Set display mode (shaded / shaded+edges / wireframe). Re-applies visibility."""
+        """Set display mode (shaded / shaded+edges / wireframe / HLR). Re-applies visibility."""
         self._view_mode = mode
-        if self._isolated_ids is not None:
+        if mode == ViewMode.HLR:
+            self._isolated_ids = None
+            self._ghosted_ids = set()
+            self._inspection_mode = InspectionMode.OFF
+            self._active_node_id = None
+            self._apply_hlr_to_all()
+        elif self._isolated_ids is not None:
             self.set_isolated_instances(self._isolated_ids)
         else:
             self.set_ghosted_instances(self._ghosted_ids)

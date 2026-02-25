@@ -134,6 +134,13 @@ class ViewerEdgesConfig(StrictBaseModel):
     bin_sort: int = 20  # Sort key within the bin
 
 
+class ViewerHLRConfig(StrictBaseModel):
+    """Hidden Line Removed mode — technical drawing style."""
+
+    edge_color: ColorRGBA = (0.27, 0.27, 0.27, 1.0)  # #444444 medium gray
+    edge_thickness: float = 3.0  # Line thickness in pixels
+
+
 class ViewerHighlightConfig(StrictBaseModel):
     """Colors and rendering for hover and selection highlights.
 
@@ -190,6 +197,7 @@ class ViewerConfig(StrictBaseModel):
     origin_axes: ViewerOriginAxesConfig = Field(default_factory=ViewerOriginAxesConfig)
     gizmo: ViewerGizmoConfig = Field(default_factory=ViewerGizmoConfig)
     edges: ViewerEdgesConfig = Field(default_factory=ViewerEdgesConfig)
+    hlr: ViewerHLRConfig = Field(default_factory=ViewerHLRConfig)
     highlight: ViewerHighlightConfig = Field(default_factory=ViewerHighlightConfig)
     mesh: ViewerMeshConfig = Field(default_factory=ViewerMeshConfig)
     background: ViewerBackgroundConfig = Field(default_factory=ViewerBackgroundConfig)

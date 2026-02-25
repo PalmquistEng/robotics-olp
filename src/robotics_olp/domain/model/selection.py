@@ -41,7 +41,8 @@ class ViewMode(Enum):
 
     SHADED = 0  # Mesh visible, edges hidden
     SHADED_WITH_EDGES = 1  # Mesh visible, edges visible (default)
-    WIREFRAME = 2  # Mesh hidden, edges visible
+    WIREFRAME = 2  # Mesh hidden, edges visible (see-through)
+    HLR = 3  # Hidden line removed: depth-only mesh, visible edges only
 
 
 class PickMode(Enum):

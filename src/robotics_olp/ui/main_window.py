@@ -142,6 +142,7 @@ class MainWindow:
             (ViewMode.SHADED, "Shaded"),
             (ViewMode.SHADED_WITH_EDGES, "Shaded with Edges"),
             (ViewMode.WIREFRAME, "Wireframe"),
+            (ViewMode.HLR, "Hidden Line Removed"),
         ]:
             action = QAction(label, self._window)
             action.setCheckable(True)
@@ -156,7 +157,7 @@ class MainWindow:
         view_mode_button.setMenu(view_mode_menu)
         view_mode_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         view_mode_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        view_mode_button.setMinimumWidth(140)
+        view_mode_button.setMinimumWidth(160)
         view_mode_button.setToolTip("Display mode: mesh and edge visibility")
         view_mode_group.triggered.connect(
             lambda a: view_mode_button.setText(a.text())

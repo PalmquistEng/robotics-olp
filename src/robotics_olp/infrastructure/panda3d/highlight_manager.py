@@ -26,7 +26,7 @@ from robotics_olp.config.models import ViewerHighlightConfig
 from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.assembly import ComponentInstance
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
-from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.domain.model.selection import PickMode, PickResult, ViewMode
 from robotics_olp.infrastructure.panda3d.assembly_renderer import (
     PandaAssemblyRenderer,
     build_edge_geom,
@@ -172,9 +172,10 @@ class HighlightManager:
             self._track(parent, edge_np)
         self._apply_edge_shader(edge_np, self._config.highlight_boundary_thickness, color)
         edge_np.setBin("fixed", 100)
-        edge_np.setDepthTest(False)
         edge_np.setDepthWrite(False)
         edge_np.setDepthOffset(0)
+        # HLR: depth test on so highlight respects hidden line removal
+        edge_np.setDepthTest(self._renderer.get_view_mode() == ViewMode.HLR)
 
     # -- Instance ----------------------------------------------------------
 
@@ -232,6 +233,11 @@ class HighlightManager:
             polylines = face_boundary_polylines(instance.part.mesh, face_index)
             self._attach_boundary_edges(instance, parent, polylines, is_hover=True)
             return
+        # HLR mode: edge highlight only, no face overlay
+        if self._renderer.get_view_mode() == ViewMode.HLR:
+            polylines = face_boundary_polylines(instance.part.mesh, face_index)
+            self._attach_boundary_edges(instance, parent, polylines, is_hover=False)
+            return
 
         cache_key = (instance.part.id, "face", face_index)
         node = self._geom_cache.get(cache_key)
@@ -286,9 +292,10 @@ class HighlightManager:
             self._track(parent, edge_np)
         self._apply_edge_shader(edge_np, self._config.highlight_line_thickness, color)
         edge_np.setBin("fixed", 100)
-        edge_np.setDepthTest(False)
         edge_np.setDepthWrite(False)
         edge_np.setDepthOffset(0)
+        # HLR: depth test on so highlight respects hidden line removal
+        edge_np.setDepthTest(self._renderer.get_view_mode() == ViewMode.HLR)
 
     # -- Vertex ------------------------------------------------------------
 
@@ -324,9 +331,10 @@ class HighlightManager:
             self._track(parent, vert_np)
         self._apply_vertex_marker_shader(vert_np, radius_px, color)
         vert_np.setBin("fixed", 100)
-        vert_np.setDepthTest(False)
         vert_np.setDepthWrite(False)
         vert_np.setDepthOffset(0)
+        # HLR: depth test on so vertex marker respects hidden line removal
+        vert_np.setDepthTest(self._renderer.get_view_mode() == ViewMode.HLR)
 
     # -- Shared attrib helper ----------------------------------------------
 
