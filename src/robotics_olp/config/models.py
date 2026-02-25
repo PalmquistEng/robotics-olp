@@ -23,7 +23,7 @@ class ViewerGraphicsConfig(StrictBaseModel):
 class ViewerCameraConfig(StrictBaseModel):
     """Camera projection and initial orbit position."""
 
-    fov: float = 36.0  # Vertical field of view in degrees
+    fov: float = 36.0  # Horizontal field of view in degrees (Panda3D setFov semantics)
     near: float = 1.0  # Near clipping plane distance
     far: float = 500_000.0  # Far clipping plane distance
     initial_pos: Point3 = (200.0, -300.0, 200.0)

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="0 0 24 24"
+     fill="none"
+     stroke="currentColor"
+     stroke-width="2"
+     stroke-linecap="round"
+     stroke-linejoin="round">
+
+  <!-- top face outline -->
+  <path d="M12 2 3 7l9 5 9-5-9-5z"/>
+
+  <!-- left + right + bottom edges -->
+  <path d="M3 7v10l9 5 9-5V7"/>
+
+  <!-- vertical center edge -->
+  <path d="M12 12v10"/>
+
+  <!-- filled front face -->
+  <path d="M3 7v10l9 5V12L3 7z"
+        fill="currentColor"
+        stroke="none"/>
+</svg>

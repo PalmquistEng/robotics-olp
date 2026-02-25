@@ -262,9 +262,16 @@ class OffscreenPandaViewer(ShowBase):
     # -- Camera controls (driven by Qt mouse events) -----------------------
 
     def _ortho_film_height(self) -> float:
-        """Compute ortho film height that matches what the perspective camera sees at cam_distance."""
-        half_fov = math.radians(self._config.camera.fov) / 2.0
-        return 2.0 * self.cam_distance * math.tan(half_fov)
+        """Compute ortho film height matching the perspective vertical extent at cam_distance.
+
+        ``config.camera.fov`` is the *horizontal* FOV (Panda3D ``setFov``
+        semantics).  The vertical extent at distance *d* is
+        ``2 * d * tan(hfov/2) / aspect``, which is what we need for the
+        ortho film *height*.
+        """
+        half_hfov = math.radians(self._config.camera.fov) / 2.0
+        aspect = self._width / max(self._height, 1)
+        return 2.0 * self.cam_distance * math.tan(half_hfov) / aspect
 
     def _apply_ortho_film_size(self) -> None:
         if isinstance(self.camLens, OrthographicLens):
@@ -411,20 +418,30 @@ class OffscreenPandaViewer(ShowBase):
         return isinstance(self.camLens, OrthographicLens)
 
     def set_orthographic(self, enabled: bool) -> None:
-        """Switch between perspective and orthographic projection."""
+        """Switch between perspective and orthographic projection.
+
+        Matches the visible vertical extent so objects stay the same
+        screen size and position after the switch.
+        """
         if enabled == self.is_orthographic:
             return
 
         c = self._config.camera
+        aspect = self._width / max(self._height, 1)
+
         if enabled:
             lens = OrthographicLens()
-            aspect = self._width / max(self._height, 1)
             film_h = self._ortho_film_height()
             lens.setFilmSize(film_h * aspect, film_h)
         else:
+            film_h = self.camLens.getFilmSize()[1]
+
             lens = PerspectiveLens()
             lens.setFov(c.fov)
-            lens.setAspectRatio(self._width / max(self._height, 1))
+            lens.setAspectRatio(aspect)
+
+            vfov_rad = math.radians(lens.getVfov())
+            self.cam_distance = film_h / (2.0 * math.tan(vfov_rad / 2.0))
 
         self.cam.node().setLens(lens)
         self.camLens = lens

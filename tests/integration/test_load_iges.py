@@ -29,9 +29,10 @@ class TestLoadIgesFromResources:
         path = test_resources_dir / "iges_files" / "Xcelite L4G Pliers.iges"
         if not path.exists():
             pytest.skip(f"Test model not found: {path}")
-        bodies, body_face_colors, stats = load_iges_healed_bodies(path)
+        bodies, body_face_colors, body_topologies, stats = load_iges_healed_bodies(path)
         assert len(bodies) >= 1
         assert len(body_face_colors) == len(bodies)
+        assert len(body_topologies) == len(bodies)
         assert stats is not None
         assert hasattr(stats, "n_solids")
         assert hasattr(stats, "is_watertight")

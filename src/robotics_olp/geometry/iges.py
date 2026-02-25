@@ -39,7 +39,7 @@ from OCC.Core.Quantity import Quantity_ColorRGBA, Quantity_TOC_sRGB
 from OCC.Core.ShapeFix import ShapeFix_Shape
 from OCC.Core.TDF import TDF_LabelSequence
 from OCC.Core.TDocStd import TDocStd_Document
-from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_SHELL
+from OCC.Core.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopoDS import TopoDS_Compound, TopoDS_Shape, topods
@@ -237,6 +237,22 @@ def _try_make_solid(shell: TopoDS_Shape) -> TopoDS_Shape | None:
         return None
 
 
+def _body_topology_type(shape: TopoDS_Shape) -> str:
+    """Return 'solid', 'open shell', or 'face' for the given body."""
+    st = shape.ShapeType()
+    if st == TopAbs_SOLID:
+        return "solid"
+    if st == TopAbs_SHELL:
+        return "open shell"
+    if st == TopAbs_FACE:
+        return "face"
+    if st == TopAbs_COMPOUND:
+        exp = TopExp_Explorer(shape, TopAbs_FACE)
+        if exp.More():
+            return "face"
+    return "unknown"
+
+
 def _heal_shape(
     sewn: TopoDS_Shape,
 ) -> tuple[TopoDS_Shape, list[TopoDS_Shape], HealingStats]:
@@ -314,14 +330,15 @@ def load_iges_healed_bodies(
     file_path: str | Path,
     *,
     sewing_tolerance: float = _DEFAULT_SEWING_TOLERANCE,
-) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], HealingStats]:
+) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], list[str], HealingStats]:
     """Load an IGES file, sew per-cluster, heal, and return individual bodies.
 
-    Returns ``(bodies, body_face_colors, stats)`` where:
+    Returns ``(bodies, body_face_colors, body_topologies, stats)`` where:
       - *bodies* is a list of individual solids, open shells, and (if any)
         a compound of loose faces
       - *body_face_colors[i]* is aligned with
         ``TopExp_Explorer(bodies[i], TopAbs_FACE)`` order
+      - *body_topologies[i]* is "solid", "open shell", or "face" for bodies[i]
       - *stats* has topology counts (solids, open shells, loose faces)
 
     If the healing pipeline produces a single body, the caller should treat
@@ -439,9 +456,10 @@ def load_iges_healed_bodies(
     # Phase 4: Mesh all bodies in one pass (deflection from bbox)
     mesh_shape(result_compound)
 
-    # Phase 5: Map colors per body
+    # Phase 5: Map colors per body and compute per-body topology
     body_face_colors = [
         _map_colors_by_midpoint(body, pre_heal_data) for body in all_bodies
     ]
+    body_topologies = [_body_topology_type(body) for body in all_bodies]
 
-    return all_bodies, body_face_colors, stats
+    return all_bodies, body_face_colors, body_topologies, stats

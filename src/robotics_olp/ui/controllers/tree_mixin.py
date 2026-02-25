@@ -22,6 +22,7 @@ def _load_icon(name: str) -> QIcon:
 ICON_ROOT = _load_icon("root")
 ICON_ASSEMBLY = _load_icon("assembly")
 ICON_PART = _load_icon("part")
+ICON_FACE = _load_icon("face")
 
 
 class TreeMixin:
@@ -240,7 +241,13 @@ class TreeMixin:
             for child in node.nodes:
                 self._populate_node(child, item)
         else:
-            name = node.name or node.part.metadata.get("name", "Component")
+            topology = node.part.metadata.get("topology", "")
+            if topology == "face":
+                name = "Face"
+                icon = ICON_FACE
+            else:
+                name = node.name or node.part.metadata.get("name", "Component")
+                icon = ICON_PART
             item = QStandardItem(name)
             item.setCheckable(True)
             item.setCheckState(
@@ -248,7 +255,7 @@ class TreeMixin:
             )
             item.setEditable(False)
             item.setData(node, Qt.ItemDataRole.UserRole)
-            item.setIcon(ICON_PART)
+            item.setIcon(icon)
             parent_item.appendRow(item)
             self._instance_items[node.id] = item
 

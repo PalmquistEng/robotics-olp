@@ -96,7 +96,7 @@ def _load_iges_as_assembly(file_path: str | Path, config: CadConfig) -> Assembly
     """
     path = Path(file_path)
 
-    bodies, body_face_colors, stats = load_iges_healed_bodies(file_path)
+    bodies, body_face_colors, body_topologies, stats = load_iges_healed_bodies(file_path)
 
     if not bodies:
         raise ValueError(f"No geometry found in IGES file: {file_path}")
@@ -107,10 +107,12 @@ def _load_iges_as_assembly(file_path: str | Path, config: CadConfig) -> Assembly
     nodes: list[ComponentInstance | Assembly] = []
     single_body = len(bodies) == 1
 
-    for i, (body, colors) in enumerate(zip(bodies, body_face_colors), start=1):
+    for i, (body, colors, topology) in enumerate(
+        zip(bodies, body_face_colors, body_topologies), start=1
+    ):
         name = path.stem if single_body else f"Part {i}"
         part = build_part_from_shape(body, name=name, face_colors=colors)
-        part.metadata["topology"] = stats.topology_label
+        part.metadata["topology"] = topology
         part.metadata["watertight"] = "Yes" if stats.is_watertight else "No"
         nodes.append(ComponentInstance(name=name, part=part))
 

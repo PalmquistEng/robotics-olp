@@ -27,7 +27,8 @@ class TreeDelegate(QStyledItemDelegate):
         opt = QStyleOptionViewItem(option)
         opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
         domain_obj = index.data(Qt.ItemDataRole.UserRole)
-        if isinstance(domain_obj, Assembly):
+        is_root_row = not index.parent().isValid()
+        if isinstance(domain_obj, Assembly) or is_root_row:
             opt.decorationSize = QSize(_ASSEMBLY_ICON_SIZE, _ASSEMBLY_ICON_SIZE)
         selected_inst_id = self._tree.property("selectedInstanceId")
         selected_asm_id = self._tree.property("selectedAssemblyId")
