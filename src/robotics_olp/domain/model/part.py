@@ -10,12 +10,21 @@ from uuid import uuid4
 
 from pydantic import Field, UUID4
 
+from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.brep_model import BRepModel
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
-from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.visual import VisualProperties
+
+
+class PartMetadata(StrictBaseModel):
+    """Typed metadata for a part (body type, watertight, name, topology)."""
+
+    body_type: str | None = Field(default=None, description="Solid, Shell, Face, …")
+    watertight: str | None = Field(default=None, description="Yes or No")
+    name: str | None = Field(default=None, description="Part name")
+    topology: str | None = Field(default=None, description="solid, open shell, face")
 
 
 class PartDefinition(StrictBaseModel):
@@ -50,4 +59,4 @@ class PartDefinition(StrictBaseModel):
         default=None,
         description="Part volume in m³, computed once from OCC at build time",
     )
-    metadata: dict[str, str] = Field(default_factory=dict, description="Name, material, etc.")
+    metadata: PartMetadata = Field(default_factory=PartMetadata, description="Body type, watertight, name, topology")

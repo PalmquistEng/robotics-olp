@@ -38,6 +38,8 @@ from PySide6.QtGui import QImage
 
 from robotics_olp.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.poi import POIGeometryCache, POIEntry
+from robotics_olp.domain.services.poi_cache import get_or_build_pois
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.selection import InspectionMode, PickMode, PickResult, ViewMode
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
@@ -150,6 +152,7 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_hover_np.node().setFinal(True)
 
         self._assembly: Assembly | None = None
+        self._poi_cache: POIGeometryCache = POIGeometryCache()
         self._last_fit_radius: float | None = None  # For dynamic near/far on zoom
 
         self._pick_registry = PickRegistry()
@@ -527,6 +530,7 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_container.node().setBounds(OmniBoundingVolume())
         self._assembly_container.node().setFinal(True)
         self._assembly = assembly
+        self._poi_cache.clear()
         self._highlight.clear_cache()
         self._highlight.set_renderer(self._renderer)
         self._cache_instances(assembly)
@@ -722,6 +726,20 @@ class OffscreenPandaViewer(ShowBase):
         self._selection_instance_id = result.instance_id if result else None
         if result is not None:
             self._highlight.build_highlight(result, self._selection_highlight_np, is_hover=False)
+
+    # -- POI cache (lazy, per-part) ----------------------------------------
+
+    def get_pois_for_instance(self, instance_id: UUID) -> list[POIEntry]:
+        """
+        Get POI entries for an instance, building on demand if not yet cached.
+
+        Returns entries in part-local space. Use entry.to_world(instance.transform)
+        for world-space position.
+        """
+        instance = self._highlight.instance_cache.get(instance_id)
+        if instance is None:
+            return []
+        return get_or_build_pois(self._poi_cache, instance.part)
 
     # -- Instance cache (for highlight lookup) -----------------------------
 

@@ -153,176 +153,174 @@ def transition(
             (Action.SHOW_ROOT_OR_EMPTY, None),
         )
 
-    if event.type == EventType.CLICK_EMPTY:
-        return _handle_empty_click()
-
-    # --- VIEWPORT_PICK ---
-    if event.type == EventType.VIEWPORT_PICK:
-        result = event.pick_result
-        if result is None:
+    match event.type:
+        case EventType.CLICK_EMPTY:
             return _handle_empty_click()
 
-        if scope == SelectionScope.GLOBAL:
-            if result.mode != PickMode.INSTANCE:
-                return noop()
-            return go_instance(
-                result.instance_id,
-                (Action.APPLY_GHOST, None),
-                (Action.SET_SELECTION_HIGHLIGHT, result),
-                (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
-                (Action.SHOW_PICK_RESULT, result),
-            )
+        case EventType.VIEWPORT_PICK:
+            result = event.pick_result
+            if result is None:
+                return _handle_empty_click()
 
-        if scope == SelectionScope.SUBASSEMBLY:
-            if result.mode != PickMode.INSTANCE:
-                return noop()
-            if active_node_id is None or result.instance_id not in instances_in_subtree(active_node_id):
-                return noop()
-            if visibility_mode == VisibilityMode.ISOLATED:
-                return go_instance_isolated(
-                    result.instance_id,
-                    (Action.SET_SELECTION_HIGHLIGHT, result),
-                    (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
-                    (Action.SHOW_PICK_RESULT, result),
-                )
-            return go_instance(
-                result.instance_id,
-                (Action.APPLY_GHOST, None),
-                (Action.SET_SELECTION_HIGHLIGHT, result),
-                (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
-                (Action.SHOW_PICK_RESULT, result),
-            )
-
-        if scope == SelectionScope.INSTANCE:
-            # Clicked another instance (ghosted): switch focus, stay in INSTANCE scope.
-            # Topology selection on ghosted is never allowed; we switch instance instead.
-            if result.instance_id != active_node_id:
-                if visibility_mode == VisibilityMode.ISOLATED:
+            if scope == SelectionScope.GLOBAL:
+                if result.mode != PickMode.INSTANCE:
                     return noop()
                 return go_instance(
                     result.instance_id,
                     (Action.APPLY_GHOST, None),
-                    (Action.SET_SELECTION_HIGHLIGHT, None),
-                    (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
-                    (Action.SHOW_PICK_RESULT, PickResult(mode=PickMode.INSTANCE, instance_id=result.instance_id)),
-                )
-            if result.mode not in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX, PickMode.INSTANCE):
-                return noop()
-            return SelectionTransition(
-                scope=SelectionScope.INSTANCE,
-                active_node_id=active_node_id,
-                visibility_mode=visibility_mode,
-                inspection_mode=inspection_mode,
-                actions=[
                     (Action.SET_SELECTION_HIGHLIGHT, result),
                     (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
                     (Action.SHOW_PICK_RESULT, result),
-                ],
-            )
+                )
 
-    # --- TREE_ISOLATE: only when we have an active node (instance or subassembly) ---
-    if event.type == EventType.TREE_ISOLATE:
-        visible = _visible_ids_for_isolate()
-        if visible is None:
-            return noop()
-        return SelectionTransition(
-            scope=scope,
-            active_node_id=active_node_id,
-            visibility_mode=VisibilityMode.ISOLATED,
-            inspection_mode=inspection_mode,
-            actions=[(Action.APPLY_ISOLATE, visible)],
-        )
+            if scope == SelectionScope.SUBASSEMBLY:
+                if result.mode != PickMode.INSTANCE:
+                    return noop()
+                if active_node_id is None or result.instance_id not in instances_in_subtree(active_node_id):
+                    return noop()
+                if visibility_mode == VisibilityMode.ISOLATED:
+                    return go_instance_isolated(
+                        result.instance_id,
+                        (Action.SET_SELECTION_HIGHLIGHT, result),
+                        (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
+                        (Action.SHOW_PICK_RESULT, result),
+                    )
+                return go_instance(
+                    result.instance_id,
+                    (Action.APPLY_GHOST, None),
+                    (Action.SET_SELECTION_HIGHLIGHT, result),
+                    (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
+                    (Action.SHOW_PICK_RESULT, result),
+                )
 
-    # --- TREE_SHOW_ALL: clear isolate, restore ghost for current scope; do not change scope ---
-    if event.type == EventType.TREE_SHOW_ALL:
-        return SelectionTransition(
-            scope=scope,
-            active_node_id=active_node_id,
-            visibility_mode=VisibilityMode.NORMAL,
-            inspection_mode=inspection_mode,
-            actions=[
-                (Action.APPLY_ISOLATE, None),
-                (Action.APPLY_GHOST, None),
-            ],
-        )
-
-    # --- TREE_SELECT_ASSEMBLY ---
-    if event.type == EventType.TREE_SELECT_ASSEMBLY:
-        asm = event.assembly
-        if asm is None:
-            return noop()
-        props_action = (Action.SHOW_FILE_METADATA, asm)
-        if asm.id == root_assembly_id:
-            if scope == SelectionScope.GLOBAL:
+            if scope == SelectionScope.INSTANCE:
+                # Clicked another instance (ghosted): switch focus, stay in INSTANCE scope.
+                # Topology selection on ghosted is never allowed; we switch instance instead.
+                if result.instance_id != active_node_id:
+                    if visibility_mode == VisibilityMode.ISOLATED:
+                        return noop()
+                    return go_instance(
+                        result.instance_id,
+                        (Action.APPLY_GHOST, None),
+                        (Action.SET_SELECTION_HIGHLIGHT, None),
+                        (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
+                        (Action.SHOW_PICK_RESULT, PickResult(mode=PickMode.INSTANCE, instance_id=result.instance_id)),
+                    )
+                if result.mode not in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX, PickMode.INSTANCE):
+                    return noop()
                 return SelectionTransition(
-                    scope=scope,
+                    scope=SelectionScope.INSTANCE,
                     active_node_id=active_node_id,
                     visibility_mode=visibility_mode,
                     inspection_mode=inspection_mode,
                     actions=[
-                        (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
-                        props_action,
+                        (Action.SET_SELECTION_HIGHLIGHT, result),
+                        (Action.SYNC_TREE_TO_INSTANCE, result.instance_id),
+                        (Action.SHOW_PICK_RESULT, result),
                     ],
                 )
+
+            return noop()
+
+        case EventType.TREE_ISOLATE:
+            visible = _visible_ids_for_isolate()
+            if visible is None:
+                return noop()
+            return SelectionTransition(
+                scope=scope,
+                active_node_id=active_node_id,
+                visibility_mode=VisibilityMode.ISOLATED,
+                inspection_mode=inspection_mode,
+                actions=[(Action.APPLY_ISOLATE, visible)],
+            )
+
+        case EventType.TREE_SHOW_ALL:
+            return SelectionTransition(
+                scope=scope,
+                active_node_id=active_node_id,
+                visibility_mode=VisibilityMode.NORMAL,
+                inspection_mode=inspection_mode,
+                actions=[
+                    (Action.APPLY_ISOLATE, None),
+                    (Action.APPLY_GHOST, None),
+                ],
+            )
+
+        case EventType.TREE_SELECT_ASSEMBLY:
+            asm = event.assembly
+            if asm is None:
+                return noop()
+            props_action = (Action.SHOW_FILE_METADATA, asm)
+            if asm.id == root_assembly_id:
+                if scope == SelectionScope.GLOBAL:
+                    return SelectionTransition(
+                        scope=scope,
+                        active_node_id=active_node_id,
+                        visibility_mode=visibility_mode,
+                        inspection_mode=inspection_mode,
+                        actions=[
+                            (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
+                            props_action,
+                        ],
+                    )
+                if visibility_mode == VisibilityMode.ISOLATED:
+                    # Stay in isolate mode; isolate the whole assembly (root = all instances)
+                    return go_subassembly_isolated(
+                        asm.id,
+                        (Action.SET_SELECTION_HIGHLIGHT, None),
+                        (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
+                        props_action,
+                    )
+                return go_global(
+                    (Action.APPLY_GHOST, None),
+                    (Action.SET_SELECTION_HIGHLIGHT, None),
+                    (Action.CLEAR_TREE_SELECTION, None),
+                    props_action,
+                )
             if visibility_mode == VisibilityMode.ISOLATED:
-                # Stay in isolate mode; isolate the whole assembly (root = all instances)
                 return go_subassembly_isolated(
                     asm.id,
                     (Action.SET_SELECTION_HIGHLIGHT, None),
                     (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
                     props_action,
                 )
-            return go_global(
-                (Action.APPLY_GHOST, None),
-                (Action.SET_SELECTION_HIGHLIGHT, None),
-                (Action.CLEAR_TREE_SELECTION, None),
-                props_action,
-            )
-        if visibility_mode == VisibilityMode.ISOLATED:
-            return go_subassembly_isolated(
+            return go_subassembly(
                 asm.id,
+                (Action.APPLY_GHOST, None),
                 (Action.SET_SELECTION_HIGHLIGHT, None),
                 (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
                 props_action,
             )
-        return go_subassembly(
-            asm.id,
-            (Action.APPLY_GHOST, None),
-            (Action.SET_SELECTION_HIGHLIGHT, None),
-            (Action.SYNC_TREE_TO_ASSEMBLY, asm.id),
-            props_action,
-        )
 
-    # --- TREE_SELECT_INSTANCE ---
-    if event.type == EventType.TREE_SELECT_INSTANCE:
-        inst = event.instance
-        if inst is None:
-            return noop()
-        result = PickResult(mode=PickMode.INSTANCE, instance_id=inst.id)
-        if visibility_mode == VisibilityMode.ISOLATED:
-            return go_instance_isolated(
+        case EventType.TREE_SELECT_INSTANCE:
+            inst = event.instance
+            if inst is None:
+                return noop()
+            result = PickResult(mode=PickMode.INSTANCE, instance_id=inst.id)
+            if visibility_mode == VisibilityMode.ISOLATED:
+                return go_instance_isolated(
+                    inst.id,
+                    (Action.SET_SELECTION_HIGHLIGHT, result),
+                    (Action.SYNC_TREE_TO_INSTANCE, inst.id),
+                    (Action.SHOW_PICK_RESULT, result),
+                )
+            return go_instance(
                 inst.id,
+                (Action.APPLY_GHOST, None),
                 (Action.SET_SELECTION_HIGHLIGHT, result),
                 (Action.SYNC_TREE_TO_INSTANCE, inst.id),
                 (Action.SHOW_PICK_RESULT, result),
             )
-        return go_instance(
-            inst.id,
-            (Action.APPLY_GHOST, None),
-            (Action.SET_SELECTION_HIGHLIGHT, result),
-            (Action.SYNC_TREE_TO_INSTANCE, inst.id),
-            (Action.SHOW_PICK_RESULT, result),
-        )
 
-    # --- TOGGLE_INSPECTION ---
-    if event.type == EventType.TOGGLE_INSPECTION:
-        new_mode = InspectionMode.ON if inspection_mode == InspectionMode.OFF else InspectionMode.OFF
-        return SelectionTransition(
-            scope=scope,
-            active_node_id=active_node_id,
-            visibility_mode=visibility_mode,
-            inspection_mode=new_mode,
-            actions=[(Action.APPLY_GHOST, None)],
-        )
+        case EventType.TOGGLE_INSPECTION:
+            new_mode = InspectionMode.ON if inspection_mode == InspectionMode.OFF else InspectionMode.OFF
+            return SelectionTransition(
+                scope=scope,
+                active_node_id=active_node_id,
+                visibility_mode=visibility_mode,
+                inspection_mode=new_mode,
+                actions=[(Action.APPLY_GHOST, None)],
+            )
 
-    return noop()
+        case _:
+            return noop()

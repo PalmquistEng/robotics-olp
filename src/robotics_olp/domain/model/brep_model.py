@@ -7,10 +7,66 @@ No OCC types in domain. Entity IDs are int, matching OCC exploration order
 
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import Field
 
-from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.core_types import Point3
+from robotics_olp.domain.model.base import StrictBaseModel
+
+
+class CurveType(str, Enum):
+    """Curve type for B-Rep edges."""
+
+    LINE = "Line"
+    CIRCLE = "Circle"
+    ELLIPSE = "Ellipse"
+    HYPERBOLA = "Hyperbola"
+    PARABOLA = "Parabola"
+    BEZIER = "Bezier"
+    BSPLINE = "BSpline"
+    OFFSET = "Offset"
+    UNKNOWN = "Unknown"
+
+
+class SurfaceType(str, Enum):
+    """Surface type for B-Rep faces."""
+
+    PLANE = "Plane"
+    CYLINDER = "Cylinder"
+    CONE = "Cone"
+    SPHERE = "Sphere"
+    TORUS = "Torus"
+    BEZIER = "Bezier"
+    BSPLINE = "BSpline"
+    REVOLUTION = "Revolution"
+    EXTRUSION = "Extrusion"
+    OFFSET = "Offset"
+    OTHER = "Other"
+
+
+class FaceExtractResult(StrictBaseModel):
+    """Typed result of face property extraction from OCC."""
+
+    surface_type: SurfaceType = Field(default=SurfaceType.OTHER)
+    area: float | None = Field(default=None)
+    radius: float | None = Field(default=None)
+    centroid: Point3 | None = Field(default=None)
+    plane_normal: Point3 | None = Field(default=None)
+    axis: Point3 | None = Field(default=None)
+    centerline: tuple[Point3, Point3] | None = Field(default=None)
+
+
+class EdgeExtractResult(StrictBaseModel):
+    """Typed result of edge property extraction from OCC."""
+
+    curve_type: CurveType = Field(default=CurveType.UNKNOWN)
+    length: float | None = Field(default=None)
+    radius: float | None = Field(default=None)
+    mid_point: Point3 | None = Field(default=None)
+    circle_center: Point3 | None = Field(default=None)
+    circle_normal: Point3 | None = Field(default=None)
+    direction: Point3 | None = Field(default=None)
 
 
 class Vertex(StrictBaseModel):
@@ -24,16 +80,31 @@ class Edge(StrictBaseModel):
         default_factory=list,
         description="Discretized edge curve as ordered 3D points",
     )
-    curve_type: str = Field(default="Unknown", description="Curve type: Line, Circle, Ellipse, BSpline, …")
+    curve_type: CurveType = Field(default=CurveType.UNKNOWN, description="Curve type")
     length: float | None = Field(default=None, description="Arc length in model units (mm)")
+
+    # analytic data
     radius: float | None = Field(default=None, description="Radius for circular/elliptical edges")
+    mid_point: Point3 | None = Field(default=None, description="Parametric midpoint in part-local space")
+    circle_center: Point3 | None = Field(default=None, description="Center of circle/ellipse; only for circular edges")
+    circle_normal: Point3 | None = Field(default=None, description="Plane normal; only for circular edges")
+    direction: Point3 | None = Field(default=None, description="Direction vector; only for linear edges")
 
 
 class Face(StrictBaseModel):
     occ_index: int = Field(..., description="OCC exploration index for extraction alignment")
-    surface_type: str = Field(default="Unknown", description="Surface type: Plane, Cylinder, Sphere, Cone, …")
+    surface_type: SurfaceType = Field(default=SurfaceType.OTHER, description="Surface type")
     area: float | None = Field(default=None, description="Surface area in model units² (mm²)")
+
+    # analytic data
     radius: float | None = Field(default=None, description="Radius for cylindrical/spherical/conical faces")
+    centroid: Point3 | None = Field(default=None, description="Surface centroid in part-local space")
+    plane_normal: Point3 | None = Field(default=None, description="Normal; only for planar faces")
+    axis: Point3 | None = Field(default=None, description="Axis direction; only for cylindrical faces")
+    centerline: tuple[Point3, Point3] | None = Field(
+        default=None,
+        description="(point, direction) centerline; only for cylindrical faces",
+    )
 
 
 class BRepModel(StrictBaseModel):

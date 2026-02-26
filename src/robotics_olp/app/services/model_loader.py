@@ -75,16 +75,16 @@ def _attach_step_metadata(assembly: Assembly, path: Path) -> None:
     file_size = path.stat().st_size if path.exists() else None
 
     file_metadata = FileMetadata(
-        file_name=header.get("file_name") or path.name,
+        file_name=header.file_name or path.name,
         file_path=str(path.resolve()) if path.exists() else None,
         file_size_bytes=file_size,
-        step_schema=header.get("schema"),
-        authoring_system=header.get("authoring_system"),
-        preprocessor_version=header.get("preprocessor_version"),
-        export_date=header.get("export_date"),
-        author=header.get("author"),
-        organization=header.get("organization"),
-        units=header.get("units") or "mm",
+        step_schema=header.file_schema,
+        authoring_system=header.authoring_system,
+        preprocessor_version=header.preprocessor_version,
+        export_date=header.export_date,
+        author=header.author,
+        organization=header.organization,
+        units="mm",
     )
     assembly.file_metadata = file_metadata
     assembly.model_summary = compute_model_summary(assembly)
@@ -141,8 +141,13 @@ def _load_iges_as_assembly(
         label = _TOPOLOGY_LABELS.get(topology, "Part")
         name = path.stem if single_body else f"{label} {counters[topology]}"
         part = build_part_from_shape(body, name=name, face_colors=colors)
-        part.metadata["topology"] = topology
-        part.metadata["watertight"] = "Yes" if topology in _WATERTIGHT else "No"
+        part = part.model_copy(
+            update={
+                "metadata": part.metadata.model_copy(
+                    update={"topology": topology, "watertight": "Yes" if topology in _WATERTIGHT else "No"}
+                )
+            }
+        )
         nodes.append(ComponentInstance(name=name, part=part))
 
     assembly = Assembly(name=path.stem, nodes=nodes)

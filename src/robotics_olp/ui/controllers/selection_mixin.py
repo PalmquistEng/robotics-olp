@@ -71,37 +71,38 @@ class SelectionMixin:
 
     def _execute_action(self, action: Action, payload: object) -> None:
         """Execute one action returned by the state machine."""
-        if action == Action.APPLY_GHOST:
-            self._apply_ghost_for_scope()
-        elif action == Action.APPLY_ISOLATE:
-            visible_ids = payload if payload is None else set(payload)
-            self._viewer.set_isolated_instances(visible_ids)
-        elif action == Action.SET_SELECTION_HIGHLIGHT:
-            self._selection_key = self._pick_key(payload) if payload is not None else None
-            if payload is not None and isinstance(payload, PickResult) and payload.mode == PickMode.INSTANCE:
-                self._viewer.set_selection_highlight(None)
-            else:
-                self._viewer.set_selection_highlight(payload)
-            self._viewer.set_hover_highlight(None)
-            self._last_hover_key = None
-            self._last_hover_result = None
-        elif action == Action.CLEAR_TREE_SELECTION:
-            self._set_selected_tree_item(None)
-            self._window.assembly_tree.clearSelection()
-        elif action == Action.SYNC_TREE_TO_INSTANCE:
-            self._select_tree_instance(payload)
-            self._set_selected_tree_item(self._instance_items.get(payload))
-        elif action == Action.SYNC_TREE_TO_ASSEMBLY:
-            self._select_tree_assembly(payload)
-            self._set_selected_tree_item(self._assembly_items.get(payload))
-        elif action == Action.SHOW_PICK_RESULT:
-            self._show_pick_result(payload)
-        elif action == Action.SHOW_ROOT_OR_EMPTY:
-            self._show_root_or_empty()
-        elif action == Action.SHOW_FILE_METADATA:
-            self._show_file_metadata(payload)
-        elif action == Action.CLEAR_PROPERTIES:
-            self._window.property_panel.clear()
+        match action:
+            case Action.APPLY_GHOST:
+                self._apply_ghost_for_scope()
+            case Action.APPLY_ISOLATE:
+                visible_ids = payload if payload is None else set(payload)
+                self._viewer.set_isolated_instances(visible_ids)
+            case Action.SET_SELECTION_HIGHLIGHT:
+                self._selection_key = self._pick_key(payload) if payload is not None else None
+                if payload is not None and isinstance(payload, PickResult) and payload.mode == PickMode.INSTANCE:
+                    self._viewer.set_selection_highlight(None)
+                else:
+                    self._viewer.set_selection_highlight(payload)
+                self._viewer.set_hover_highlight(None)
+                self._last_hover_key = None
+                self._last_hover_result = None
+            case Action.CLEAR_TREE_SELECTION:
+                self._set_selected_tree_item(None)
+                self._window.assembly_tree.clearSelection()
+            case Action.SYNC_TREE_TO_INSTANCE:
+                self._select_tree_instance(payload)
+                self._set_selected_tree_item(self._instance_items.get(payload))
+            case Action.SYNC_TREE_TO_ASSEMBLY:
+                self._select_tree_assembly(payload)
+                self._set_selected_tree_item(self._assembly_items.get(payload))
+            case Action.SHOW_PICK_RESULT:
+                self._show_pick_result(payload)
+            case Action.SHOW_ROOT_OR_EMPTY:
+                self._show_root_or_empty()
+            case Action.SHOW_FILE_METADATA:
+                self._show_file_metadata(payload)
+            case Action.CLEAR_PROPERTIES:
+                self._window.property_panel.clear()
 
     def _update_isolate_ui(self) -> None:
         """Update tree dimming and status bar when isolate state changes."""
@@ -197,7 +198,7 @@ class SelectionMixin:
         inst = self._find_instance(instance_id)
         if inst is None:
             return "Component"
-        return inst.name or inst.part.metadata.get("name", "Component")
+        return inst.name or inst.part.metadata.name or "Component"
 
     def _visible_instance_ids(self) -> set[object] | None:
         """When isolated, return the set of visible instance IDs. Otherwise None (no filter)."""

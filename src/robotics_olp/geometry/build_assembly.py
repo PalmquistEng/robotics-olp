@@ -265,7 +265,9 @@ def _process_simple_shape_label(
         )
         definition_name = _get_label_name(label)
         if definition_name:
-            part_def.metadata["name"] = definition_name
+            part_def = part_def.model_copy(
+                update={"metadata": part_def.metadata.model_copy(update={"name": definition_name})}
+            )
         cache[cache_key] = part_def
 
     part = cache[cache_key]

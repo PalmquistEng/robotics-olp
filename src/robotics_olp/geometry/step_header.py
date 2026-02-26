@@ -11,6 +11,33 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import Field
+
+from robotics_olp.domain.model.base import StrictBaseModel
+
+
+class StepFileNameSection(StrictBaseModel):
+    """Parsed FILE_NAME section from STEP header."""
+
+    name: str | None = Field(default=None)
+    time_stamp: str | None = Field(default=None)
+    author: str | None = Field(default=None)
+    organization: str | None = Field(default=None)
+    preprocessor_version: str | None = Field(default=None)
+    originating_system: str | None = Field(default=None)
+
+
+class StepHeaderResult(StrictBaseModel):
+    """Typed result of STEP file header parsing."""
+
+    file_name: str = Field(default="", description="File name from header or path")
+    file_schema: str | None = Field(default=None, description="STEP schema, e.g. AP214, AP242")
+    authoring_system: str | None = Field(default=None)
+    preprocessor_version: str | None = Field(default=None)
+    export_date: datetime | None = Field(default=None)
+    author: str | None = Field(default=None)
+    organization: str | None = Field(default=None)
+
 
 def _read_header_lines(path: Path, max_lines: int = 200) -> str:
     """Read the first lines of a STEP file as text."""
@@ -34,32 +61,21 @@ def _extract_quoted_strings(text: str) -> list[str]:
     return [s.replace("''", "'") for s in raw]
 
 
-def _parse_file_name_section(header_text: str) -> dict[str, str | None]:
-    """Parse FILE_NAME(...) section. Returns dict with keys from STEP spec."""
+def _parse_file_name_section(header_text: str) -> StepFileNameSection:
+    """Parse FILE_NAME(...) section."""
+    result = StepFileNameSection()
     match = re.search(r"FILE_NAME\s*\((.*?)\)\s*;", header_text, re.DOTALL)
     if not match:
-        return {}
+        return result
 
     body = match.group(1)
     strings = _extract_quoted_strings(body)
-
-    # STEP FILE_NAME order: name, time_stamp, author, organization,
-    # preprocessor_version, originating_system, authorization
-    result: dict[str, str | None] = {
-        "name": None,
-        "time_stamp": None,
-        "author": None,
-        "organization": None,
-        "preprocessor_version": None,
-        "originating_system": None,
-    }
     keys = ["name", "time_stamp", "author", "organization", "preprocessor_version", "originating_system"]
+    updates: dict[str, str | None] = {}
     for i, key in enumerate(keys):
-        if i < len(strings):
-            val = strings[i].strip()
-            if val:
-                result[key] = val
-    return result
+        val = (strings[i] if i < len(strings) else "").strip()
+        updates[key] = val if val else None
+    return result.model_copy(update=updates)
 
 
 def _parse_file_description(header_text: str) -> str | None:
@@ -120,30 +136,24 @@ def _parse_timestamp(ts: str | None) -> datetime | None:
     return None
 
 
-def parse_step_header(file_path: str | Path) -> dict:
-    """Parse STEP file header and return metadata dict.
-
-    Returns dict with: file_name, schema, authoring_system, export_date, author,
-    organization, preprocessor_version. Values are None when not found.
-    """
+def parse_step_header(file_path: str | Path) -> StepHeaderResult:
+    """Parse STEP file header and return typed metadata."""
     path = Path(file_path)
     if not path.exists():
-        return {}
+        return StepHeaderResult(file_name=path.name)
 
     text = _read_header_lines(path)
     file_name_data = _parse_file_name_section(text)
     schema = _parse_file_schema(text) or _parse_file_description(text)
-
-    ts = file_name_data.get("time_stamp")
+    ts = file_name_data.time_stamp
     export_date = _parse_timestamp(ts) if isinstance(ts, str) else None
 
-    return {
-        "file_name": file_name_data.get("name") or path.name,
-        "schema": schema,
-        "authoring_system": file_name_data.get("originating_system")
-        or file_name_data.get("preprocessor_version"),
-        "preprocessor_version": file_name_data.get("preprocessor_version"),
-        "export_date": export_date,
-        "author": file_name_data.get("author"),
-        "organization": file_name_data.get("organization"),
-    }
+    return StepHeaderResult(
+        file_name=file_name_data.name or path.name,
+        file_schema=schema,
+        authoring_system=file_name_data.originating_system or file_name_data.preprocessor_version,
+        preprocessor_version=file_name_data.preprocessor_version,
+        export_date=export_date,
+        author=file_name_data.author,
+        organization=file_name_data.organization,
+    )

@@ -9,12 +9,32 @@ Material is domain data — not tied to rendering.  It drives:
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import uuid4
 
-from pydantic import Field, UUID4
+from pydantic import BeforeValidator, Field, UUID4
 
 from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.base import StrictBaseModel
+
+
+def _coerce_color(v: ColorRGBA | list[float] | None) -> ColorRGBA | None:
+    """Convert JSON list to tuple for ColorRGBA; Pydantic strict mode does not coerce list→tuple."""
+    if v is None:
+        return None
+    if isinstance(v, list):
+        return tuple(v)  # type: ignore[return-value]
+    return v
+
+
+class MaterialJsonEntry(StrictBaseModel):
+    """Typed structure for material JSON entries."""
+
+    category: str = Field(default="Uncategorized")
+    density: float = Field(..., gt=0)
+    color: Annotated[ColorRGBA | None, BeforeValidator(_coerce_color)] = Field(default=None)
+    metallic: float = Field(default=0.0, ge=0.0, le=1.0)
+    roughness: float = Field(default=0.5, ge=0.0, le=1.0)
 
 
 class Material(StrictBaseModel):

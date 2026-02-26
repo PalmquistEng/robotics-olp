@@ -242,14 +242,14 @@ class TreeMixin:
             for child in node.nodes:
                 self._populate_node(child, item)
         else:
-            topology = node.part.metadata.get("topology", "")
+            topology = node.part.metadata.topology or ""
             if topology == "face":
                 icon = ICON_FACE
             elif topology == "open shell":
                 icon = ICON_SHELL
             else:
                 icon = ICON_PART
-            name = node.name or node.part.metadata.get("name", "Component")
+            name = node.name or node.part.metadata.name or "Component"
             item = QStandardItem(name)
             item.setCheckable(True)
             item.setCheckState(

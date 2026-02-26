@@ -12,7 +12,7 @@ import logging
 from collections.abc import Iterator
 from pathlib import Path
 
-from robotics_olp.domain.model.material import Material
+from robotics_olp.domain.model.material import Material, MaterialJsonEntry
 
 _log = logging.getLogger(__name__)
 
@@ -86,31 +86,37 @@ class MaterialLibrary:
             return
         with path.open() as f:
             data = json.load(f)
-        for name, props in data.items():
-            density = props.get("density")
-            if density is None:
-                _log.warning("Skipping material %r: no density", name)
+        for name, raw in data.items():
+            try:
+                entry = MaterialJsonEntry.model_validate(raw)
+            except Exception as e:
+                _log.warning("Skipping material %r: %s", name, e)
                 continue
-            color = tuple(props["color"]) if "color" in props else None
-            category = props.get("category", "Uncategorized")
-            metallic = float(props.get("metallic", 0.0))
-            roughness = float(props.get("roughness", 0.5))
             self._materials[name] = Material(
-                name=name, category=category, density=density, color=color,
-                metallic=metallic, roughness=roughness,
+                name=name,
+                category=entry.category,
+                density=entry.density,
+                color=entry.color,
+                metallic=entry.metallic,
+                roughness=entry.roughness,
             )
         _log.info("Loaded %d materials from %s", len(data), path)
 
     def save_json(self, path: str | Path) -> None:
         """Save all materials to a JSON file."""
-        data = {}
+        data: dict[str, dict] = {}
         for mat in self._materials.values():
-            entry: dict = {"category": mat.category, "density": mat.density}
-            if mat.color is not None:
-                entry["color"] = list(mat.color)
-            entry["metallic"] = mat.metallic
-            entry["roughness"] = mat.roughness
-            data[mat.name] = entry
+            entry = MaterialJsonEntry(
+                category=mat.category,
+                density=mat.density,
+                color=mat.color,
+                metallic=mat.metallic,
+                roughness=mat.roughness,
+            )
+            raw = entry.model_dump()
+            if raw["color"] is not None:
+                raw["color"] = list(raw["color"])
+            data[mat.name] = raw
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w") as f:

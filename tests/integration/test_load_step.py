@@ -41,8 +41,7 @@ class TestLoadStepFromResources:
             pytest.skip(f"Test model not found: {path}")
         header = parse_step_header(path)
         assert header is not None
-        assert "file_name" in header
-        assert header.get("file_name") or path.name
+        assert header.file_name or path.name
 
     def test_load_netzsch_stp_via_load_model(self, test_resources_dir):
         path = test_resources_dir / "step_files" / "Netzsch NM053BY 230,400V_ 1,25Kw.stp"

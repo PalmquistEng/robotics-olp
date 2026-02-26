@@ -85,24 +85,25 @@ class MaterialMixin:
                 self._viewer.fit_all()
             return
 
-        if can_isolate and chosen is isolate_action:
-            if isinstance(domain_obj, ComponentInstance):
-                self._dispatch_selection_event(
-                    SelectionEvent(type=EventType.TREE_SELECT_INSTANCE, instance=domain_obj),
-                )
-            else:
-                self._dispatch_selection_event(
-                    SelectionEvent(type=EventType.TREE_SELECT_ASSEMBLY, assembly=domain_obj),
-                )
-            self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_ISOLATE))
-        elif show_all_visible and chosen is show_all_action:
-            self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_SHOW_ALL))
-        elif chosen is assign_action:
-            self._assign_material_dialog(domain_obj)
-        elif chosen is clear_action:
-            self._clear_material_override(domain_obj)
-        elif chosen is zoom_action:
-            self._zoom_to_selection(domain_obj)
+        match chosen:
+            case _ if can_isolate and chosen is isolate_action:
+                if isinstance(domain_obj, ComponentInstance):
+                    self._dispatch_selection_event(
+                        SelectionEvent(type=EventType.TREE_SELECT_INSTANCE, instance=domain_obj),
+                    )
+                else:
+                    self._dispatch_selection_event(
+                        SelectionEvent(type=EventType.TREE_SELECT_ASSEMBLY, assembly=domain_obj),
+                    )
+                self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_ISOLATE))
+            case _ if show_all_visible and chosen is show_all_action:
+                self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_SHOW_ALL))
+            case _ if chosen is assign_action:
+                self._assign_material_dialog(domain_obj)
+            case _ if chosen is clear_action:
+                self._clear_material_override(domain_obj)
+            case _ if chosen is zoom_action:
+                self._zoom_to_selection(domain_obj)
 
     def _zoom_to_selection(self, domain_obj: ComponentInstance | Assembly) -> None:
         """Zoom camera to the given instance or subassembly (all instances in subtree)."""

@@ -34,41 +34,51 @@ from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VE
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopoDS import TopoDS_Shape, topods
+from OCC.Core.gp import gp_Pnt, gp_Vec
 
 from robotics_olp.core_types import Point3
-from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
+from robotics_olp.domain.model.brep_model import (
+    BRepModel,
+    CurveType,
+    Edge,
+    EdgeExtractResult,
+    Face,
+    FaceExtractResult,
+    SurfaceType,
+    Vertex,
+)
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.scene_model import EdgeData, MeshData
 from robotics_olp.geometry.brep.tessellate import _compute_normals_from_triangles, tessellate
 
 _log = logging.getLogger(__name__)
 
-# -- Surface / curve type name tables ----------------------------------------
+# -- OCC type to domain enum ------------------------------------------------
 
-_SURFACE_TYPE_NAMES: dict[int, str] = {
-    GeomAbs_Plane: "Plane",
-    GeomAbs_Cylinder: "Cylinder",
-    GeomAbs_Cone: "Cone",
-    GeomAbs_Sphere: "Sphere",
-    GeomAbs_Torus: "Torus",
-    GeomAbs_BezierSurface: "Bezier",
-    GeomAbs_BSplineSurface: "BSpline",
-    GeomAbs_SurfaceOfRevolution: "Revolution",
-    GeomAbs_SurfaceOfExtrusion: "Extrusion",
-    GeomAbs_OffsetSurface: "Offset",
-    GeomAbs_OtherSurface: "Other",
+_OCC_TO_SURFACE_TYPE: dict[int, SurfaceType] = {
+    GeomAbs_Plane: SurfaceType.PLANE,
+    GeomAbs_Cylinder: SurfaceType.CYLINDER,
+    GeomAbs_Cone: SurfaceType.CONE,
+    GeomAbs_Sphere: SurfaceType.SPHERE,
+    GeomAbs_Torus: SurfaceType.TORUS,
+    GeomAbs_BezierSurface: SurfaceType.BEZIER,
+    GeomAbs_BSplineSurface: SurfaceType.BSPLINE,
+    GeomAbs_SurfaceOfRevolution: SurfaceType.REVOLUTION,
+    GeomAbs_SurfaceOfExtrusion: SurfaceType.EXTRUSION,
+    GeomAbs_OffsetSurface: SurfaceType.OFFSET,
+    GeomAbs_OtherSurface: SurfaceType.OTHER,
 }
 
-_CURVE_TYPE_NAMES: dict[int, str] = {
-    GeomAbs_Line: "Line",
-    GeomAbs_Circle: "Circle",
-    GeomAbs_Ellipse: "Ellipse",
-    GeomAbs_Hyperbola: "Hyperbola",
-    GeomAbs_Parabola: "Parabola",
-    GeomAbs_BezierCurve: "Bezier",
-    GeomAbs_BSplineCurve: "BSpline",
-    GeomAbs_OffsetCurve: "Offset",
-    GeomAbs_OtherCurve: "Other",
+_OCC_TO_CURVE_TYPE: dict[int, CurveType] = {
+    GeomAbs_Line: CurveType.LINE,
+    GeomAbs_Circle: CurveType.CIRCLE,
+    GeomAbs_Ellipse: CurveType.ELLIPSE,
+    GeomAbs_Hyperbola: CurveType.HYPERBOLA,
+    GeomAbs_Parabola: CurveType.PARABOLA,
+    GeomAbs_BezierCurve: CurveType.BEZIER,
+    GeomAbs_BSplineCurve: CurveType.BSPLINE,
+    GeomAbs_OffsetCurve: CurveType.OFFSET,
+    GeomAbs_OtherCurve: CurveType.UNKNOWN,
 }
 
 
@@ -155,51 +165,139 @@ def _discretize_edge(occ_edge: "TopoDS_Shape", n_samples: int) -> list[Point3]:
     return pts
 
 
-def _extract_face_props(occ_face) -> dict:
-    """Compute surface type, area, and radius for one OCC face."""
-    props: dict = {}
+def _point_from_gp(p: gp_Pnt) -> Point3:
+    """Convert gp_Pnt to Point3 tuple."""
+    return (p.X(), p.Y(), p.Z())
+
+
+def _vec_from_gp(v: gp_Vec) -> Point3:
+    """Convert gp_Vec to Point3 tuple (direction)."""
+    return (v.X(), v.Y(), v.Z())
+
+
+def _extract_face_props(occ_face) -> FaceExtractResult:
+    """Compute surface type, area, radius, and POI (centroid, normal, axis) for one OCC face."""
+    surface_type = SurfaceType.OTHER
+    area: float | None = None
+    radius: float | None = None
+    centroid: Point3 | None = None
+    plane_normal: Point3 | None = None
+    axis: Point3 | None = None
+    centerline: tuple[Point3, Point3] | None = None
     try:
+        trsf = occ_face.Location().Transformation()
         adaptor = BRepAdaptor_Surface(occ_face)
         stype = adaptor.GetType()
-        props["surface_type"] = _SURFACE_TYPE_NAMES.get(stype, "Other")
+        surface_type = _OCC_TO_SURFACE_TYPE.get(stype, SurfaceType.OTHER)
 
         if stype in (GeomAbs_Cylinder,):
-            props["radius"] = adaptor.Cylinder().Radius()
+            radius = adaptor.Cylinder().Radius()
         elif stype == GeomAbs_Sphere:
-            props["radius"] = adaptor.Sphere().Radius()
+            radius = adaptor.Sphere().Radius()
         elif stype == GeomAbs_Cone:
-            # Half-angle reference radius at the apex
-            props["radius"] = adaptor.Cone().RefRadius()
+            radius = adaptor.Cone().RefRadius()
         elif stype == GeomAbs_Torus:
-            props["radius"] = adaptor.Torus().MajorRadius()
+            radius = adaptor.Torus().MajorRadius()
 
         gp = GProp_GProps()
         brepgprop.SurfaceProperties(occ_face, gp)
-        props["area"] = gp.Mass()
+        area = gp.Mass()
+
+        c = gp.CentreOfMass()
+        c_tr = c.Transformed(trsf)
+        centroid = _point_from_gp(c_tr)
+
+        if stype == GeomAbs_Plane:
+            pln = adaptor.Plane()
+            ax = pln.Axis()
+            d = ax.Direction()
+            v = gp_Vec(d.X(), d.Y(), d.Z())
+            v.Transform(trsf)
+            plane_normal = _vec_from_gp(v)
+        elif stype == GeomAbs_Cylinder:
+            cyl = adaptor.Cylinder()
+            ax = cyl.Axis()
+            loc = ax.Location().Transformed(trsf)
+            d = ax.Direction()
+            v = gp_Vec(d.X(), d.Y(), d.Z())
+            v.Transform(trsf)
+            axis = _vec_from_gp(v)
+            centerline = (_point_from_gp(loc), _vec_from_gp(v))
     except RuntimeError:
         _log.debug("Failed to extract face properties", exc_info=True)
-    return props
+    return FaceExtractResult(
+        surface_type=surface_type,
+        area=area,
+        radius=radius,
+        centroid=centroid,
+        plane_normal=plane_normal,
+        axis=axis,
+        centerline=centerline,
+    )
 
 
-def _extract_edge_props(occ_edge) -> dict:
-    """Compute curve type, length, and radius for one OCC edge."""
-    props: dict = {}
+def _extract_edge_props(occ_edge) -> EdgeExtractResult:
+    """Compute curve type, length, radius, and POI (midpoint, center, direction) for one OCC edge."""
+    curve_type = CurveType.UNKNOWN
+    length: float | None = None
+    radius: float | None = None
+    mid_point: Point3 | None = None
+    circle_center: Point3 | None = None
+    circle_normal: Point3 | None = None
+    direction: Point3 | None = None
     try:
+        trsf = occ_edge.Location().Transformation()
         adaptor = BRepAdaptor_Curve(topods.Edge(occ_edge))
         ctype = adaptor.GetType()
-        props["curve_type"] = _CURVE_TYPE_NAMES.get(ctype, "Other")
+        first, last = adaptor.FirstParameter(), adaptor.LastParameter()
+
+        curve_type = _OCC_TO_CURVE_TYPE.get(ctype, CurveType.UNKNOWN)
 
         if ctype == GeomAbs_Circle:
-            props["radius"] = adaptor.Circle().Radius()
+            radius = adaptor.Circle().Radius()
         elif ctype == GeomAbs_Ellipse:
-            props["radius"] = adaptor.Ellipse().MajorRadius()
+            radius = adaptor.Ellipse().MajorRadius()
 
         gp = GProp_GProps()
         brepgprop.LinearProperties(occ_edge, gp)
-        props["length"] = gp.Mass()
+        length = gp.Mass()
+
+        mid_param = (first + last) / 2
+        p_mid = adaptor.Value(mid_param).Transformed(trsf)
+        mid_point = _point_from_gp(p_mid)
+
+        if ctype == GeomAbs_Circle:
+            circ = adaptor.Circle()
+            center = circ.Location().Transformed(trsf)
+            circle_center = _point_from_gp(center)
+            axis_dir = circ.Axis().Direction()
+            circle_normal = _vec_from_gp(axis_dir)
+        elif ctype == GeomAbs_Ellipse:
+            ell = adaptor.Ellipse()
+            center = ell.Location().Transformed(trsf)
+            circle_center = _point_from_gp(center)
+            axis_dir = ell.Axis().Direction()
+            circle_normal = _vec_from_gp(axis_dir)
+        elif ctype == GeomAbs_Line:
+            p0 = adaptor.Value(first).Transformed(trsf)
+            p1 = adaptor.Value(last).Transformed(trsf)
+            dx = p1.X() - p0.X()
+            dy = p1.Y() - p0.Y()
+            dz = p1.Z() - p0.Z()
+            mag = (dx * dx + dy * dy + dz * dz) ** 0.5
+            if mag > 1e-12:
+                direction = (dx / mag, dy / mag, dz / mag)
     except RuntimeError:
         _log.debug("Failed to extract edge properties", exc_info=True)
-    return props
+    return EdgeExtractResult(
+        curve_type=curve_type,
+        length=length,
+        radius=radius,
+        mid_point=mid_point,
+        circle_center=circle_center,
+        circle_normal=circle_normal,
+        direction=direction,
+    )
 
 
 def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
@@ -226,9 +324,13 @@ def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
         fp = _extract_face_props(occ_face)
         faces_brep.append(Face(
             occ_index=face_idx,
-            surface_type=fp.get("surface_type", "Unknown"),
-            area=fp.get("area"),
-            radius=fp.get("radius"),
+            surface_type=fp.surface_type,
+            area=fp.area,
+            radius=fp.radius,
+            centroid=fp.centroid,
+            plane_normal=fp.plane_normal,
+            axis=fp.axis,
+            centerline=fp.centerline,
         ))
         face_idx += 1
         face_exp.Next()
@@ -242,9 +344,13 @@ def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
         edges_brep.append(Edge(
             occ_index=edge_idx,
             polyline=polyline,
-            curve_type=ep.get("curve_type", "Unknown"),
-            length=ep.get("length"),
-            radius=ep.get("radius"),
+            curve_type=ep.curve_type,
+            length=ep.length,
+            radius=ep.radius,
+            mid_point=ep.mid_point,
+            circle_center=ep.circle_center,
+            circle_normal=ep.circle_normal,
+            direction=ep.direction,
         ))
         edge_idx += 1
         edge_exp.Next()

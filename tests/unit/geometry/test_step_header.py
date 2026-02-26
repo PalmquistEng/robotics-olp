@@ -56,15 +56,15 @@ class TestParseFileNameSection:
     def test_typical(self):
         text = "FILE_NAME ( 'model.stp', '2026-02-20T07:32:15', 'Author', 'Org', 'Pre', 'SolidWorks', 'Auth' );"
         out = _parse_file_name_section(text)
-        assert out["name"] == "model.stp"
-        assert out["time_stamp"] == "2026-02-20T07:32:15"
-        assert out["author"] == "Author"
-        assert out["organization"] == "Org"
-        assert out["originating_system"] == "SolidWorks"
+        assert out.name == "model.stp"
+        assert out.time_stamp == "2026-02-20T07:32:15"
+        assert out.author == "Author"
+        assert out.organization == "Org"
+        assert out.originating_system == "SolidWorks"
 
     def test_no_match_empty(self):
         out = _parse_file_name_section("FILE_DESCRIPTION ();")
-        assert out == {}
+        assert out.name is None
 
 
 class TestParseFileDescription:
@@ -115,12 +115,12 @@ class TestParseTimestamp:
 
 
 class TestParseStepHeader:
-    """parse_step_header returns dict; requires real path."""
+    """parse_step_header returns StepHeaderResult; requires real path."""
 
-    def test_missing_file_returns_empty(self, tmp_path):
+    def test_missing_file_returns_defaults(self, tmp_path):
         path = tmp_path / "nonexistent.stp"
         out = parse_step_header(path)
-        assert out == {}
+        assert out.file_name == "nonexistent.stp"
 
     def test_minimal_step_file(self, tmp_path):
         path = tmp_path / "minimal.stp"
@@ -133,9 +133,9 @@ class TestParseStepHeader:
             "ENDSEC;\n"
         )
         out = parse_step_header(path)
-        assert out["file_name"] == "minimal.stp"
-        assert "AP214" in (out.get("schema") or "")
-        assert out.get("export_date") == datetime(2026, 2, 18, 12, 0, 0)
+        assert out.file_name == "minimal.stp"
+        assert "AP214" in (out.file_schema or "")
+        assert out.export_date == datetime(2026, 2, 18, 12, 0, 0)
 
     def test_fallback_to_file_description_when_no_schema(self, tmp_path):
         """When FILE_SCHEMA is missing, schema comes from FILE_DESCRIPTION."""
@@ -148,4 +148,4 @@ class TestParseStepHeader:
             "ENDSEC;\n"
         )
         out = parse_step_header(path)
-        assert out.get("schema") == "STEP AP242"
+        assert out.file_schema == "STEP AP242"
