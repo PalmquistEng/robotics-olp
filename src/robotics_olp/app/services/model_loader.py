@@ -89,9 +89,8 @@ def _attach_step_metadata(assembly: Assembly, path: Path) -> None:
     assembly.file_metadata = file_metadata
     assembly.model_summary = compute_model_summary(assembly)
 
-    # Propagate to first child when it's the top assembly (single top-level node)
+    # Propagate model_summary to first child when it's the top assembly (single top-level node)
     if len(assembly.nodes) == 1 and isinstance(assembly.nodes[0], Assembly):
-        assembly.nodes[0].file_metadata = file_metadata
         assembly.nodes[0].model_summary = assembly.model_summary
 
 

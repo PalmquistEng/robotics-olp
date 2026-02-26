@@ -37,7 +37,11 @@ class PropertiesMixin:
         """Populate property panel for root or sub-assembly selection."""
         panel = self._window.property_panel
         panel.clear()
-        is_root = assembly.file_metadata is not None
+        is_root = (
+            self._assembly is not None
+            and assembly is self._assembly
+            and self._assembly.file_metadata is not None
+        )
         self._build_file_properties(assembly, is_root=is_root)
 
     def _build_file_properties(self, assembly: Assembly, *, is_root: bool) -> None:
