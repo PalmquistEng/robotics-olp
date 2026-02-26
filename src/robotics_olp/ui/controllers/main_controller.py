@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QAction, QMouseEvent, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QFileDialog, QStyleFactory
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QStyleFactory
 
 from robotics_olp.config.models import AppConfig
 from robotics_olp.app.services.model_loader import load_model
@@ -159,7 +159,43 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         if not path:
             return
 
-        self._assembly = load_model(path, config=self._config.cad)
+        def _ask_heal_iges(topo: object) -> bool:
+            from robotics_olp.geometry.iges import IGESTopologyStats
+            if not isinstance(topo, IGESTopologyStats):
+                return False
+            parts: list[str] = []
+            if topo.n_solids:
+                parts.append(f"{topo.n_solids} solid(s)\n")
+            if topo.n_open_shells:
+                parts.append(f"{topo.n_open_shells} open shell(s)\n")
+            if topo.n_loose_faces:
+                parts.append(f"{topo.n_loose_faces} unconnected face(s)\n")
+            summary = ", ".join(parts)
+            text = (
+                f"This IGES file contains: \n{summary}\n"
+                "Healing may be attempted (sewing + solid building). "
+                "Results depend on the geometry.\n\n"
+                "Do you want to heal the model?"
+            )
+            result = QMessageBox.question(
+                self._window.widget,
+                "IGES Import",
+                text,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            return result == QMessageBox.StandardButton.Yes
+
+        try:
+            self._assembly = load_model(
+                path, config=self._config.cad, heal_prompt=_ask_heal_iges,
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self._window.widget, "Import Error", str(exc),
+            )
+            return
+
         self._build_tree()
         self._viewer.load_assembly(self._assembly)
         self._viewer.fit_all()

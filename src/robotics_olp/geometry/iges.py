@@ -43,7 +43,7 @@ from OCC.Core.TDocStd import TDocStd_Document
 from OCC.Core.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
-from OCC.Core.TopoDS import TopoDS_Compound, TopoDS_Shape, topods
+from OCC.Core.TopoDS import TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, topods
 from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
 from OCC.Core.XCAFPrs import XCAFPrs_IndexedDataMapOfShapeStyle, xcafprs
 
@@ -78,6 +78,18 @@ class HealingStats(StrictBaseModel):
         if self.n_solids > 0:
             return "mixed (solid + open shell)"
         return "open shell"
+
+
+class IGESTopologyStats(StrictBaseModel):
+    """Pre-healing topology analysis of IGES free shapes (no modification)."""
+
+    n_solids: int = 0
+    n_open_shells: int = 0
+    n_loose_faces: int = 0
+
+    @property
+    def needs_healing(self) -> bool:
+        return self.n_open_shells > 0 or self.n_loose_faces > 0
 
 
 def _resolve_path(file_path: str | Path) -> Path:
@@ -123,6 +135,115 @@ def load_iges_xcaf(
         raise ValueError(f"XCAF document has no shapes after transfer: {path}")
 
     return doc, shape_tool, color_tool
+
+
+# ---------------------------------------------------------------------------
+# Topology analysis (fast, no modification)
+# ---------------------------------------------------------------------------
+
+def _accumulate_topology(shape: TopoDS_Shape, stats: IGESTopologyStats) -> None:
+    """Recursively count topology types in shape; mutates stats."""
+    st = shape.ShapeType()
+    if st == TopAbs_SOLID:
+        stats.n_solids += 1
+    elif st == TopAbs_FACE:
+        stats.n_loose_faces += 1
+    elif st == TopAbs_SHELL:
+        if _is_shell_closed(shape):
+            stats.n_solids += 1
+        else:
+            stats.n_open_shells += 1
+    elif st == TopAbs_COMPOUND:
+        it = TopoDS_Iterator(shape)
+        while it.More():
+            _accumulate_topology(it.Value(), stats)
+            it.Next()
+
+
+def analyze_iges_topology(shape_tool: "XCAFDoc_ShapeTool") -> IGESTopologyStats:
+    """Fast topology analysis of IGES free shapes (no modification, no healing)."""
+    stats = IGESTopologyStats()
+    labels = TDF_LabelSequence()
+    shape_tool.GetFreeShapes(labels)
+    for i in range(1, labels.Length() + 1):
+        shape = shape_tool.GetShape(labels.Value(i))
+        if shape.IsNull():
+            continue
+        _accumulate_topology(shape, stats)
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Raw import (no healing)
+# ---------------------------------------------------------------------------
+
+def _decompose_into_bodies(shape: TopoDS_Shape) -> list[TopoDS_Shape]:
+    """Recursively expand compounds into individual solids, shells, and faces."""
+    st = shape.ShapeType()
+    if st in (TopAbs_SOLID, TopAbs_SHELL, TopAbs_FACE):
+        return [shape]
+    if st == TopAbs_COMPOUND:
+        bodies: list[TopoDS_Shape] = []
+        it = TopoDS_Iterator(shape)
+        while it.More():
+            bodies.extend(_decompose_into_bodies(it.Value()))
+            it.Next()
+        return bodies
+    return []
+
+
+def load_iges_raw_bodies(
+    doc: TDocStd_Document,
+    shape_tool: "XCAFDoc_ShapeTool",
+    color_tool: "XCAFDoc_ColorTool",
+    file_path: str | Path,
+) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], list[str], HealingStats]:
+    """Load IGES bodies without healing. Compounds are decomposed into individual bodies."""
+    labels = TDF_LabelSequence()
+    shape_tool.GetFreeShapes(labels)
+
+    styled_colors: dict[int, ColorRGBA] = {}
+    raw_shapes: list[TopoDS_Shape] = []
+    for i in range(1, labels.Length() + 1):
+        label = labels.Value(i)
+        shape = shape_tool.GetShape(label)
+        if shape.IsNull():
+            continue
+        styled_colors.update(_collect_styled_face_colors(label))
+        raw_shapes.append(shape)
+
+    all_bodies: list[TopoDS_Shape] = []
+    for shape in raw_shapes:
+        all_bodies.extend(_decompose_into_bodies(shape))
+
+    result_bodies: list[TopoDS_Shape] = []
+    body_face_colors: list[list[ColorRGBA | None]] = []
+    body_topologies: list[str] = []
+    stats = HealingStats()
+
+    for body in all_bodies:
+        if not TopExp_Explorer(body, TopAbs_FACE).More():
+            continue
+        mesh_shape(body)
+        face_colors: list[ColorRGBA | None] = []
+        exp = TopExp_Explorer(body, TopAbs_FACE)
+        while exp.More():
+            face = topods.Face(exp.Current())
+            key = hash(face.Located(TopLoc_Location()))
+            face_colors.append(styled_colors.get(key))
+            exp.Next()
+        result_bodies.append(body)
+        body_face_colors.append(face_colors)
+        topo = _body_topology_type(body)
+        body_topologies.append(topo)
+        if topo == "solid":
+            stats.n_solids += 1
+        elif topo == "open shell":
+            stats.n_open_shells += 1
+        else:
+            stats.n_loose_faces += 1
+
+    return result_bodies, body_face_colors, body_topologies, stats
 
 
 # ---------------------------------------------------------------------------
