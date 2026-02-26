@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 
 _ASSEMBLY_ICON_SIZE = 24
+_ASSEMBLY_ROOT_ICON_SIZE = 30
 
 
 class TreeDelegate(QStyledItemDelegate):
@@ -28,7 +29,9 @@ class TreeDelegate(QStyledItemDelegate):
         opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
         domain_obj = index.data(Qt.ItemDataRole.UserRole)
         is_root_row = not index.parent().isValid()
-        if isinstance(domain_obj, Assembly) or is_root_row:
+        if is_root_row:
+            opt.decorationSize = QSize(_ASSEMBLY_ROOT_ICON_SIZE, _ASSEMBLY_ROOT_ICON_SIZE)
+        elif isinstance(domain_obj, Assembly):
             opt.decorationSize = QSize(_ASSEMBLY_ICON_SIZE, _ASSEMBLY_ICON_SIZE)
         selected_inst_id = self._tree.property("selectedInstanceId")
         selected_asm_id = self._tree.property("selectedAssemblyId")

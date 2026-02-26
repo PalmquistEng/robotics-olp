@@ -250,10 +250,10 @@ class PandaAssemblyRenderer:
         if instance_np.getNumChildren() > 1:
             edge_np = instance_np.getChild(1)
             E = self.config.edges
+            # Restore edge state that HLR may have changed
             edge_np.setBin(E.bin_name, E.bin_sort)
             edge_np.setDepthOffset(E.depth_offset)
-            # Shaded with Edges: depth test on so only visible edges show
-            # Wireframe: depth test off so all edges visible (see-through)
+            edge_np.setTransparency(TransparencyAttrib.MAlpha)
             edge_np.setDepthTest(self._view_mode == ViewMode.SHADED_WITH_EDGES)
             show_edge = (
                 instance_visible
