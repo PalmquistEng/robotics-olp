@@ -29,6 +29,15 @@ class CurveType(str, Enum):
     UNKNOWN = "Unknown"
 
 
+class BodyTopology(str, Enum):
+    """Body-level topology: solid, open shell, or loose faces."""
+
+    SOLID = "solid"
+    OPEN_SHELL = "open shell"
+    FACE = "face"
+    UNKNOWN = "unknown"
+
+
 class SurfaceType(str, Enum):
     """Surface type for B-Rep faces."""
 

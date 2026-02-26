@@ -49,6 +49,7 @@ from OCC.Core.XCAFPrs import XCAFPrs_IndexedDataMapOfShapeStyle, xcafprs
 
 from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.base import StrictBaseModel
+from robotics_olp.domain.model.brep_model import BodyTopology
 from robotics_olp.geometry.aag import build_aag, connected_components
 from robotics_olp.geometry.tessellation import mesh_shape
 
@@ -197,7 +198,7 @@ def load_iges_raw_bodies(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
     file_path: str | Path,
-) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], list[str], HealingStats]:
+) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], list[BodyTopology], HealingStats]:
     """Load IGES bodies without healing. Compounds are decomposed into individual bodies."""
     labels = TDF_LabelSequence()
     shape_tool.GetFreeShapes(labels)
@@ -218,7 +219,7 @@ def load_iges_raw_bodies(
 
     result_bodies: list[TopoDS_Shape] = []
     body_face_colors: list[list[ColorRGBA | None]] = []
-    body_topologies: list[str] = []
+    body_topologies: list[BodyTopology] = []
     stats = HealingStats()
 
     for body in all_bodies:
@@ -236,9 +237,9 @@ def load_iges_raw_bodies(
         body_face_colors.append(face_colors)
         topo = _body_topology_type(body)
         body_topologies.append(topo)
-        if topo == "solid":
+        if topo == BodyTopology.SOLID:
             stats.n_solids += 1
-        elif topo == "open shell":
+        elif topo == BodyTopology.OPEN_SHELL:
             stats.n_open_shells += 1
         else:
             stats.n_loose_faces += 1
@@ -372,20 +373,20 @@ def _try_make_solid(shell: TopoDS_Shape) -> TopoDS_Shape | None:
         return None
 
 
-def _body_topology_type(shape: TopoDS_Shape) -> str:
-    """Return 'solid', 'open shell', or 'face' for the given body."""
+def _body_topology_type(shape: TopoDS_Shape) -> BodyTopology:
+    """Return BodyTopology for the given body."""
     st = shape.ShapeType()
     if st == TopAbs_SOLID:
-        return "solid"
+        return BodyTopology.SOLID
     if st == TopAbs_SHELL:
-        return "open shell"
+        return BodyTopology.OPEN_SHELL
     if st == TopAbs_FACE:
-        return "face"
+        return BodyTopology.FACE
     if st == TopAbs_COMPOUND:
         exp = TopExp_Explorer(shape, TopAbs_FACE)
         if exp.More():
-            return "face"
-    return "unknown"
+            return BodyTopology.FACE
+    return BodyTopology.UNKNOWN
 
 
 def _heal_shape(
@@ -465,7 +466,7 @@ def load_iges_healed_bodies(
     file_path: str | Path,
     *,
     sewing_tolerance: float = _DEFAULT_SEWING_TOLERANCE,
-) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], list[str], HealingStats]:
+) -> tuple[list[TopoDS_Shape], list[list[ColorRGBA | None]], list[BodyTopology], HealingStats]:
     """Load an IGES file, sew per-cluster, heal, and return individual bodies.
 
     Returns ``(bodies, body_face_colors, body_topologies, stats)`` where:
@@ -473,7 +474,7 @@ def load_iges_healed_bodies(
         a compound of loose faces
       - *body_face_colors[i]* is aligned with
         ``TopExp_Explorer(bodies[i], TopAbs_FACE)`` order
-      - *body_topologies[i]* is "solid", "open shell", or "face" for bodies[i]
+      - *body_topologies[i]* is BodyTopology (SOLID, OPEN_SHELL, FACE) for bodies[i]
       - *stats* has topology counts (solids, open shells, loose faces)
 
     If the healing pipeline produces a single body, the caller should treat

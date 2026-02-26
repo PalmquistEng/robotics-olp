@@ -9,6 +9,7 @@ from PySide6.QtGui import QIcon, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.brep_model import BodyTopology
 from robotics_olp.domain.model.selection import PickMode, PickResult
 
 _ICONS_DIR = Path(__file__).resolve().parent.parent / "icons"
@@ -242,10 +243,10 @@ class TreeMixin:
             for child in node.nodes:
                 self._populate_node(child, item)
         else:
-            topology = node.part.metadata.topology or ""
-            if topology == "face":
+            topology = node.part.metadata.topology
+            if topology == BodyTopology.FACE:
                 icon = ICON_FACE
-            elif topology == "open shell":
+            elif topology == BodyTopology.OPEN_SHELL:
                 icon = ICON_SHELL
             else:
                 icon = ICON_PART

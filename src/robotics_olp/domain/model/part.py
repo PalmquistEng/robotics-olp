@@ -12,7 +12,7 @@ from pydantic import Field, UUID4
 
 from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.base import StrictBaseModel
-from robotics_olp.domain.model.brep_model import BRepModel
+from robotics_olp.domain.model.brep_model import BRepModel, BodyTopology
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.domain.model.visual import VisualProperties
@@ -24,7 +24,7 @@ class PartMetadata(StrictBaseModel):
     body_type: str | None = Field(default=None, description="Solid, Shell, Face, …")
     watertight: str | None = Field(default=None, description="Yes or No")
     name: str | None = Field(default=None, description="Part name")
-    topology: str | None = Field(default=None, description="solid, open shell, face")
+    topology: BodyTopology | None = Field(default=None, description="solid, open shell, face")
 
 
 class PartDefinition(StrictBaseModel):
