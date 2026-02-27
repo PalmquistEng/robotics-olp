@@ -24,8 +24,8 @@ class ViewerCameraConfig(StrictBaseModel):
     """Camera projection and initial orbit position."""
 
     fov: float = 36.0  # Horizontal field of view in degrees (Panda3D setFov semantics)
-    near: float = 1.0  # Near clipping plane distance
-    far: float = 500_000.0  # Far clipping plane distance
+    near: float = 10.0  # Near clipping plane distance (fallback before fit_all)
+    far: float = 100_000.0  # Far clipping plane distance (fallback before fit_all)
     initial_pos: Point3 = (200.0, -300.0, 200.0)
     look_at: Point3 = (0.0, 0.0, 0.0)
     cam_target_z: float = 50.0  # Z height of the orbit pivot point
@@ -69,12 +69,12 @@ class ViewerSSAOConfig(StrictBaseModel):
     """
 
     enabled: bool = True
-    numsamples: int = 16  # Sample count per pixel (higher = smoother, slower)
-    radius: float = 0.035  # World-space sampling radius
-    amount: float = 1.4  # Overall occlusion intensity multiplier
-    strength: float = 0.012  # Per-sample contribution strength
-    falloff: float = 2e-06  # Distance falloff exponent
-    gamma: float = 1.05  # Output gamma correction
+    numsamples: int = 24  # Sample count per pixel (higher = smoother, slower)
+    radius: float = 0.08  # Screen-space sampling radius
+    amount: float = 4.0  # Overall occlusion intensity multiplier
+    strength: float = 0.018  # Per-sample contribution strength
+    falloff: float = 1.2e-06  # Distance falloff exponent
+    gamma: float = 1.0  # Output gamma correction (1.0 = no adjustment)
 
 
 class ViewerGridConfig(StrictBaseModel):
@@ -127,8 +127,8 @@ class ViewerEdgesConfig(StrictBaseModel):
     pixels regardless of zoom level.
     """
 
-    thickness: float = 2.0  # Screen-space pixel width
-    color: ColorRGBA = (0.25, 0.25, 0.28, 1.0)  # Dark grey, 50% transparent
+    thickness: float = 1.5  # Screen-space pixel width
+    color: ColorRGBA = (0.30, 0.30, 0.32, 1.0)  # Soft dark grey (not black)
     depth_offset: int = 2  # Z-bias to prevent edge/face fighting
     bin_name: str = "fixed"  # Panda3D render bin for draw ordering
     bin_sort: int = 20  # Sort key within the bin
@@ -185,8 +185,8 @@ class ViewerBackgroundConfig(StrictBaseModel):
     regardless of camera orientation or zoom.
     """
 
-    sky_color: ColorRGBA = (0.55, 0.58, 0.62, 1.0)
-    ground_color: ColorRGBA = (0.92, 0.93, 0.96, 1.0)
+    sky_color: ColorRGBA = (0.82, 0.84, 0.88, 1.0)
+    ground_color: ColorRGBA = (0.95, 0.95, 0.96, 1.0)
 
 
 class ViewerConfig(StrictBaseModel):

@@ -169,7 +169,7 @@ class PandaAssemblyRenderer:
         mesh_np.setShaderInput("u_roughness", 0.5)
         mesh_np.setShaderInput("u_base_color_override", Vec3(0, 0, 0))
         mesh_np.setShaderInput("u_use_base_color_override", 0.0)
-        mesh_np.setShaderInput("u_env_intensity", 1.0)
+        mesh_np.setShaderInput("u_env_intensity", 0.5)
         user_alpha_init = instance.visual_override.alpha if (instance.visual_override and instance.visual_override.transparent) else 1.0
         mesh_np.setShaderInput("u_user_alpha", user_alpha_init)
 

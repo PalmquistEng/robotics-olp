@@ -21,6 +21,7 @@ from panda3d.core import (
     NodePath,
     OmniBoundingVolume,
     Shader,
+    TransparencyAttrib,
     Vec4,
 )
 
@@ -221,3 +222,44 @@ def add_gradient_background(
     bg_np.setDepthTest(False)
     bg_np.show(MAIN_CAMERA_MASK)
     bg_np.hide(PICK_CAMERA_MASK)
+
+
+def create_ground_shadow(render: NodePath) -> NodePath:
+    """Create a soft oval shadow quad that can be positioned below the model."""
+    from robotics_olp.infrastructure.panda3d.shaders import (
+        GROUND_SHADOW_FRAG,
+        GROUND_SHADOW_VERT,
+    )
+
+    vformat = GeomVertexFormat.getV3t2()
+    vdata = GeomVertexData("shadow_quad", vformat, GeomEnums.UHStatic)
+    vdata.uncleanSetNumRows(4)
+    buf = array.array("f", [
+        -1.0, -1.0, 0.0,  0.0, 0.0,
+         1.0, -1.0, 0.0,  1.0, 0.0,
+         1.0,  1.0, 0.0,  1.0, 1.0,
+        -1.0,  1.0, 0.0,  0.0, 1.0,
+    ])
+    memoryview(vdata.modifyArray(0)).cast("B").cast("f")[:] = buf
+
+    tris = GeomTriangles(GeomEnums.UHStatic)
+    tris.addVertices(0, 1, 2)
+    tris.addVertices(0, 2, 3)
+
+    geom = Geom(vdata)
+    geom.addPrimitive(tris)
+    node = GeomNode("ground_shadow")
+    node.addGeom(geom)
+
+    shadow_np = render.attachNewNode(node)
+    shadow_np.setShader(
+        Shader.make(Shader.SL_GLSL, GROUND_SHADOW_VERT, GROUND_SHADOW_FRAG), 10,
+    )
+    shadow_np.setLightOff(10)
+    shadow_np.setTransparency(TransparencyAttrib.MAlpha)
+    shadow_np.setDepthWrite(False)
+    shadow_np.setBin("transparent", 5)
+    shadow_np.show(MAIN_CAMERA_MASK)
+    shadow_np.hide(PICK_CAMERA_MASK)
+    shadow_np.hide()
+    return shadow_np

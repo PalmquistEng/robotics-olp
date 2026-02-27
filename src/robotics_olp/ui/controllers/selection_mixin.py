@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QPoint
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode, InspectionMode
@@ -21,6 +21,7 @@ class SelectionMixin:
     """Mixin providing selection state machine, viewport hover/pick, ghost, isolate."""
 
     _HOVER_INTERVAL_S = 0.033  # ~30 Hz
+    _hover_processing = False
 
     @staticmethod
     def _pick_key(result: PickResult | None) -> tuple[object, ...] | None:
@@ -50,8 +51,15 @@ class SelectionMixin:
             return
         self._viewer.set_ghosted_instances(set())
 
+    _HEAVY_ACTIONS = frozenset({Action.APPLY_GHOST, Action.APPLY_ISOLATE})
+
     def _dispatch_selection_event(self, event: SelectionEvent) -> None:
-        """Run state machine transition and execute returned actions."""
+        """Run state machine transition and execute returned actions.
+
+        Lightweight UI actions (tree sync, property panel) execute first so the
+        user sees immediate visual feedback.  Heavy GPU actions (ghost/isolate
+        recalculation) are deferred until after a repaint flush.
+        """
         t = transition(
             self._selection_scope,
             self._active_node_id,
@@ -65,9 +73,21 @@ class SelectionMixin:
         self._active_node_id = t.active_node_id
         self._visibility_mode = t.visibility_mode
         self._inspection_mode = t.inspection_mode
+
+        deferred: list[tuple[Action, object]] = []
         for act, payload in t.actions:
-            self._execute_action(act, payload)
-        self._update_isolate_ui()
+            if act in self._HEAVY_ACTIONS:
+                deferred.append((act, payload))
+            else:
+                self._execute_action(act, payload)
+
+        if deferred:
+            self._update_isolate_ui()
+            QCoreApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+            for act, payload in deferred:
+                self._execute_action(act, payload)
+        else:
+            self._update_isolate_ui()
 
     def _execute_action(self, action: Action, payload: object) -> None:
         """Execute one action returned by the state machine."""
@@ -122,7 +142,14 @@ class SelectionMixin:
         if action is not None:
             action.setChecked(self._inspection_mode == InspectionMode.ON)
 
+    def _nav_cancelled(self) -> bool:
+        """Flush pending input events and return True if navigation started."""
+        QCoreApplication.processEvents()
+        return self._window.viewport.is_navigating
+
     def _on_hover(self, px: int, py: int) -> None:
+        if self._hover_processing:
+            return
         pos = (px, py)
         if pos == self._last_hover_pos:
             return
@@ -133,20 +160,31 @@ class SelectionMixin:
             return
         self._last_hover_time = now
 
+        self._hover_processing = True
+        try:
+            self._do_hover(px, py)
+        finally:
+            self._hover_processing = False
+
+    def _do_hover(self, px: int, py: int) -> None:
         if self._selection_scope == SelectionScope.INSTANCE:
-            # Quick ghosted-instance check: face pick is a single-pixel read
-            # that detects whether we're over a ghosted instance. If so, skip
-            # the expensive vertex/edge/face topology renders (3 GPU passes).
             face_pre = self._viewer.pick(px, py, PickMode.FACE)
+            if self._window.viewport.is_navigating:
+                return
             if face_pre is not None and face_pre.instance_id != self._active_node_id:
                 self._viewer.set_hover_highlight(None)
                 self._sync_tree_hover_from_viewport(face_pre)
                 self._last_hover_result = face_pre
                 return
-            # Full topology priority (vertex → edge → face) for active instance
-            result = self._viewer.pick_topology_priority(px, py)
+            result = self._viewer.pick_topology_priority(
+                px, py, cancelled=self._nav_cancelled,
+            )
+            if self._window.viewport.is_navigating:
+                return
             if result is None:
                 inst_result = self._viewer.pick(px, py, PickMode.INSTANCE)
+                if self._window.viewport.is_navigating:
+                    return
                 if inst_result is not None and inst_result.instance_id != self._active_node_id:
                     result = inst_result
             if result is not None and result.instance_id != self._active_node_id:
@@ -156,6 +194,8 @@ class SelectionMixin:
                 return
         else:
             result = self._viewer.pick(px, py, PickMode.INSTANCE)
+            if self._window.viewport.is_navigating:
+                return
         key = self._pick_key(result)
         if key == self._last_hover_key:
             return

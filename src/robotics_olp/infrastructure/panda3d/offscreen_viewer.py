@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from math import cos, sin
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -56,6 +57,7 @@ from robotics_olp.infrastructure.panda3d.scene_environment import (
     add_gradient_background,
     add_grid,
     add_origin_axes,
+    create_ground_shadow,
     setup_graphics_enhancements,
     setup_lighting,
 )
@@ -107,14 +109,16 @@ class OffscreenPandaViewer(ShowBase):
         self.cam_distance = c.cam_distance
         self.cam_pitch = c.cam_pitch
         self.cam_yaw = c.cam_yaw
+        self._last_fit_radius: float | None = None
 
-        # Scene environment (background, lights, grid, axes)
+        # Scene environment (background, lights, grid, axes, ground shadow)
         add_gradient_background(self.render, self._config.background)
         self._dlight_np = setup_lighting(
             self.render, self.camera, self._config.lighting,
         )
         add_grid(self.render, self._config.grid, self._apply_edge_shader)
         add_origin_axes(self.render, self._config.origin_axes, self._apply_edge_shader)
+        self._ground_shadow_np = create_ground_shadow(self.render)
 
         # View gizmo
         self._gizmo = ViewGizmo(
@@ -132,6 +136,9 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_container: NodePath = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
         self._assembly_container.setShaderInput("u_point_size", 1.0)
+
+        self._env_cubemap = self._generate_env_cubemap(256)
+        self._assembly_container.setShaderInput("u_env_map", self._env_cubemap)
 
         self._hover_highlight_np: NodePath = self.render.attachNewNode("hover_highlight")
         self._hover_highlight_np.show(MAIN_CAMERA_MASK)
@@ -161,7 +168,6 @@ class OffscreenPandaViewer(ShowBase):
 
         self._assembly: Assembly | None = None
         self._poi_cache: POIGeometryCache = POIGeometryCache()
-        self._last_fit_radius: float | None = None  # For dynamic near/far on zoom
 
         self._pick_registry = PickRegistry()
         self._renderer = PandaAssemblyRenderer(config=self._config)
@@ -214,6 +220,83 @@ class OffscreenPandaViewer(ShowBase):
         dr.setCamera(self.cam)
         for i in range(self.win.getNumDisplayRegions()):
             self.win.getDisplayRegion(i).setActive(False)
+
+    @staticmethod
+    def _studio_env_vec(dirs: np.ndarray) -> np.ndarray:
+        """Vectorized CPU evaluation of studioEnv(dir, blur=0) for cubemap baking.
+
+        Parameters
+        ----------
+        dirs : ndarray of shape (..., 3)
+            Normalized direction vectors.
+
+        Returns
+        -------
+        ndarray of shape (..., 3)
+            Linear-space RGB values.
+        """
+        up = dirs[..., 1]
+        floor_c = np.array([0.04, 0.04, 0.05], dtype=np.float32)
+        ceil_c = np.array([0.55, 0.58, 0.65], dtype=np.float32)
+        t = up * 0.5 + 0.5
+        col = floor_c * (1.0 - t[..., None]) + ceil_c * t[..., None]
+
+        def _ss(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+            v = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+            return v * v * (3.0 - 2.0 * v)
+
+        sb1 = _ss(-0.1, 0.5, dirs[..., 0]) * _ss(-0.2, 0.6, up)
+        sb1_sharp = sb1 * sb1 * sb1
+        col += np.array([1.0, 1.0, 1.1]) * sb1_sharp[..., None]
+
+        sb2 = _ss(-0.1, 0.4, -dirs[..., 0]) * _ss(-0.3, 0.2, up)
+        col += np.array([0.15, 0.16, 0.19]) * sb2[..., None]
+
+        overhead = np.maximum(up, 0.0) ** 3
+        col += np.array([0.35, 0.35, 0.40]) * overhead[..., None]
+
+        rear = _ss(-0.2, 0.5, -dirs[..., 2]) * _ss(-0.5, 0.1, up)
+        col += np.array([0.10, 0.11, 0.14]) * rear[..., None]
+
+        horiz_band = (1.0 - np.abs(up)) ** 6
+        col += np.array([0.12, 0.12, 0.14]) * horiz_band[..., None]
+
+        return col
+
+    def _generate_env_cubemap(self, size: int = 128) -> Texture:
+        """Bake the analytical studioEnv() into a cubemap with mipmaps for roughness LOD."""
+        _FACE_AXES = [
+            (np.array([1, 0, 0]), np.array([0, 0, -1]), np.array([0, -1, 0])),    # +X
+            (np.array([-1, 0, 0]), np.array([0, 0, 1]), np.array([0, -1, 0])),    # -X
+            (np.array([0, 1, 0]), np.array([1, 0, 0]), np.array([0, 0, 1])),      # +Y
+            (np.array([0, -1, 0]), np.array([1, 0, 0]), np.array([0, 0, -1])),    # -Y
+            (np.array([0, 0, 1]), np.array([1, 0, 0]), np.array([0, -1, 0])),     # +Z
+            (np.array([0, 0, -1]), np.array([-1, 0, 0]), np.array([0, -1, 0])),   # -Z
+        ]
+
+        coords = (np.arange(size, dtype=np.float32) + 0.5) / size * 2.0 - 1.0
+        u_grid, v_grid = np.meshgrid(coords, coords)
+
+        all_faces = np.empty((6, size, size, 4), dtype=np.uint8)
+        for fi, (fwd, right, up) in enumerate(_FACE_AXES):
+            dirs = (
+                fwd.astype(np.float32)[None, None, :]
+                + right.astype(np.float32)[None, None, :] * u_grid[:, :, None]
+                + up.astype(np.float32)[None, None, :] * v_grid[:, :, None]
+            )
+            dirs /= np.maximum(np.linalg.norm(dirs, axis=2, keepdims=True), 1e-8)
+            rgb = self._studio_env_vec(dirs)
+            all_faces[fi, :, :, :3] = np.clip(rgb * 255, 0, 255).astype(np.uint8)
+            all_faces[fi, :, :, 3] = 255
+
+        tex = Texture("env_cubemap")
+        tex.setupCubeMap(size, Texture.TUnsignedByte, Texture.FRgba)
+        tex.setRamImageAs(all_faces.tobytes(), "RGBA")
+        tex.setMinfilter(Texture.FTLinear)
+        tex.setMagfilter(Texture.FTLinear)
+        tex.setWrapU(Texture.WMClamp)
+        tex.setWrapV(Texture.WMClamp)
+        return tex
 
     def resize_offscreen(self, width: int, height: int) -> None:
         """Recreate the offscreen buffer at a new size."""
@@ -306,6 +389,8 @@ class OffscreenPandaViewer(ShowBase):
         # without NodePath-relative transforms that could trigger singular-matrix warnings.
         self.camera.lookAt(LPoint3f(tx, ty, tz))
         self._apply_ortho_film_size()
+        if self._last_fit_radius is not None:
+            self._update_lens_near_far(self._last_fit_radius)
         self._gizmo.sync_rotation(self.cam_yaw, self.cam_pitch)
 
     def orbit(self, dx: float, dy: float) -> None:
@@ -382,6 +467,18 @@ class OffscreenPandaViewer(ShowBase):
         self.camLens.setNearFar(near, far)
         self._pick_buffer.update_lens(self.camLens)
 
+    def _update_ground_shadow(self, min_pt, max_pt, radius: float) -> None:
+        """Position and scale the ground shadow oval beneath the model."""
+        cx = (min_pt.getX() + max_pt.getX()) * 0.5
+        cy = (min_pt.getY() + max_pt.getY()) * 0.5
+        z_bottom = min_pt.getZ()
+        sx = (max_pt.getX() - min_pt.getX()) * 0.7
+        sy = (max_pt.getY() - min_pt.getY()) * 0.7
+        s = max(sx, sy, radius * 0.5)
+        self._ground_shadow_np.setPos(cx, cy, z_bottom - radius * 0.01)
+        self._ground_shadow_np.setScale(s, s, 1.0)
+        self._ground_shadow_np.show()
+
     def fit_all(self, padding: float = 1.05) -> None:
         """Move the camera so the currently visible geometry fits in the viewport.
 
@@ -406,6 +503,7 @@ class OffscreenPandaViewer(ShowBase):
         self._last_fit_radius = radius
         self._update_lens_near_far(radius)
         self.update_camera()
+        self._update_ground_shadow(min_pt, max_pt, radius)
 
     def fit_to_selection(self, instance_ids: set[UUID], padding: float = 1.05) -> None:
         """Move the camera so the given instances fit in the viewport (Zoom to Selection)."""
@@ -524,6 +622,7 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_container = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
         self._assembly_container.setShaderInput("u_point_size", 1.0)
+        self._assembly_container.setShaderInput("u_env_map", self._env_cubemap)
         self._renderer = PandaAssemblyRenderer(config=self._config)
         self._renderer.set_pick_registry(self._pick_registry)
         self._renderer.set_viewport_size(float(self._width), float(self._height))
@@ -706,9 +805,20 @@ class OffscreenPandaViewer(ShowBase):
             return None
         return self._pick_registry.lookup(pick_id)
 
-    def pick_topology_priority(self, x: int, y: int) -> PickResult | None:
-        """Pick with priority: vertex, then edge, then face. Returns first hit."""
+    def pick_topology_priority(
+        self,
+        x: int,
+        y: int,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> PickResult | None:
+        """Pick with priority: vertex, then edge, then face. Returns first hit.
+
+        *cancelled*, if provided, is called between GPU passes.  When it
+        returns ``True`` the remaining picks are skipped (returns ``None``).
+        """
         for mode in (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE):
+            if cancelled is not None and cancelled():
+                return None
             result = self.pick(x, y, mode)
             if result is not None:
                 return result

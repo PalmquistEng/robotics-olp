@@ -95,8 +95,10 @@ class TreeMixin:
             tree.setProperty("hoverInstanceId", None)
             tree.setProperty("hoverAssemblyId", domain_obj.id)
             tree.viewport().update()
-            instance_ids = self._instances_in_subtree(domain_obj.id)
-            self._viewer.set_assembly_hover_instances(instance_ids)
+            is_root = self._assembly is not None and domain_obj.id == self._assembly.id
+            if not is_root:
+                instance_ids = self._instances_in_subtree(domain_obj.id)
+                self._viewer.set_assembly_hover_instances(instance_ids)
             self._last_hover_key = ("assembly", domain_obj.id)
         else:
             tree.setProperty("hoverInstanceId", domain_obj.id)
@@ -213,7 +215,10 @@ class TreeMixin:
         self._window.assembly_tree.header().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Stretch,
         )
-        self._window.assembly_tree.expandAll()
+        self._window.assembly_tree.collapseAll()
+        root_index = model.index(0, 0)
+        if root_index.isValid():
+            self._window.assembly_tree.expand(root_index)
         self._window.assembly_tree.selectionModel().currentChanged.connect(
             self._on_tree_selection_changed,
         )

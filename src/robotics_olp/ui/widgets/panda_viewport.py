@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
@@ -34,6 +34,13 @@ class PandaViewport(QWidget):
         self._last_pos: tuple[float, float] | None = None
         self._press_pos: tuple[float, float] | None = None
         self._size_dirty = False
+        self._zooming = False
+        self._pending_hover: tuple[int, int] | None = None
+
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(16)
+        self._hover_timer.timeout.connect(self._emit_deferred_hover)
 
         self.setMinimumSize(400, 300)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -75,6 +82,8 @@ class PandaViewport(QWidget):
         self._size_dirty = True
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self._hover_timer.stop()
+        self._pending_hover = None
         pos = (event.position().x(), event.position().y())
         self._press_pos = pos
         if event.button() == Qt.MouseButton.LeftButton:
@@ -105,7 +114,8 @@ class PandaViewport(QWidget):
             self._last_pos = (x, y)
         else:
             dpr = self.devicePixelRatioF()
-            self.hover_requested.emit(int(x * dpr), int(y * dpr))
+            self._pending_hover = (int(x * dpr), int(y * dpr))
+            self._hover_timer.start()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if (
@@ -137,11 +147,29 @@ class PandaViewport(QWidget):
         self._last_pos = None
         self._press_pos = None
 
+    @property
+    def is_navigating(self) -> bool:
+        return self._drag_action is not None or self._zooming
+
+    def _emit_deferred_hover(self) -> None:
+        self._zooming = False
+        if self._drag_action is not None:
+            return
+        pos = self._pending_hover
+        if pos is not None:
+            self._pending_hover = None
+            self.hover_requested.emit(pos[0], pos[1])
+
     def leaveEvent(self, event: object) -> None:  # noqa: N802
         super().leaveEvent(event)  # type: ignore[arg-type]
+        self._hover_timer.stop()
+        self._pending_hover = None
         self.hover_cleared.emit()
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        self._hover_timer.stop()
+        self._pending_hover = None
+        self._zooming = True
         if self._viewer is None:
             return
         if event.angleDelta().y() > 0:

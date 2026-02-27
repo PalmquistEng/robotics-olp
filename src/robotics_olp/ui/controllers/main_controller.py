@@ -14,6 +14,7 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import (
     InspectionMode,
     PickResult,
+    SelectionScope,
     ViewMode,
     VisibilityMode,
 )
@@ -69,9 +70,9 @@ class MainController(
         self._last_hover_result: PickResult | None = None
         self._last_hover_time: float = 0.0
         self._selection_key: tuple[object, ...] | None = None
-        self._selection_scope = None
+        self._selection_scope = SelectionScope.GLOBAL
         self._active_node_id: object | None = None
-        self._visibility_mode = None
+        self._visibility_mode = VisibilityMode.NORMAL
         self._inspection_mode = InspectionMode.OFF
         self._view_mode = ViewMode.SHADED_WITH_EDGES
         self._tree_hover_item: QStandardItem | None = None
@@ -84,10 +85,6 @@ class MainController(
         self._measurement_points_list: list = []
         self._snap_resolver_instance = SnapResolver(viewer.get_poi_cache())
         self._measurement_hover_time = 0.0
-
-        from robotics_olp.domain.model.selection import SelectionScope, VisibilityMode
-        self._selection_scope = SelectionScope.GLOBAL
-        self._visibility_mode = VisibilityMode.NORMAL
 
         self._connect_signals()
 
