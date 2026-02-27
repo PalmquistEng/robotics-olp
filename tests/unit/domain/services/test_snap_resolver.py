@@ -11,12 +11,20 @@ from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, Vertex
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.domain.model.poi import POIGeometryCache, POITopologyType, POIType
 from robotics_olp.domain.model.selection import PickMode, PickResult
-from robotics_olp.domain.services.snap_resolver import (
-    LOCK_RADIUS_PIXELS,
-    SNAP_RADIUS_PIXELS,
-    SnapMode,
-    SnapResolver,
-)
+from robotics_olp.domain.services.snap_resolver import SnapMode, SnapResolver
+
+_SNAP = 20
+_LOCK = 40
+_SNAP_FALLBACK = 40
+
+
+def _resolver(cache) -> SnapResolver:
+    return SnapResolver(
+        cache,
+        snap_radius_px=_SNAP,
+        lock_radius_px=_LOCK,
+        snap_radius_fallback_px=_SNAP_FALLBACK,
+    )
 
 
 def _part_with_pois() -> PartDefinition:
@@ -46,7 +54,7 @@ class TestSnapResolverBasics:
 
     def test_disabled_returns_none(self):
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
 
@@ -63,7 +71,7 @@ class TestSnapResolverBasics:
 
     def test_no_pick_returns_none(self):
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
 
@@ -80,7 +88,7 @@ class TestSnapResolverBasics:
 
     def test_no_part_returns_none(self):
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         inst_id = uuid4()
 
         result = resolver.resolve(
@@ -96,7 +104,7 @@ class TestSnapResolverBasics:
 
     def test_instance_mode_returns_none(self):
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
 
@@ -113,7 +121,7 @@ class TestSnapResolverBasics:
 
     def test_clear_lock(self):
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         resolver.clear_lock()
         # No exception
         assert resolver._locked_instance_id is None
@@ -124,7 +132,7 @@ class TestSnapResolverWithCandidates:
 
     def test_face_pick_within_radius_returns_snap_result(self):
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
         mouse = (100, 100)
@@ -146,7 +154,7 @@ class TestSnapResolverWithCandidates:
 
     def test_outside_radius_returns_none(self):
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
         mouse = (100, 100)
@@ -167,7 +175,7 @@ class TestSnapResolverWithCandidates:
     def test_hover_lock_retention_within_lock_radius(self):
         """In MEASUREMENT mode, lock is retained when mouse stays within LOCK_RADIUS of origin."""
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
         project = lambda p: (100.0, 100.0)
@@ -186,7 +194,7 @@ class TestSnapResolverWithCandidates:
         # Mouse moves but stays within LOCK_RADIUS of origin (100,100)
         r2 = resolver.resolve(
             pick_result=PickResult(mode=PickMode.FACE, instance_id=inst_id, face_index=0),
-            mouse_screen_pos=(100 + LOCK_RADIUS_PIXELS - 2, 100),
+            mouse_screen_pos=(100 + _LOCK - 2, 100),
             part=part,
             instance_transform=np.eye(4),
             instance_id=inst_id,
@@ -199,7 +207,7 @@ class TestSnapResolverWithCandidates:
     def test_hover_lock_release_outside_lock_radius(self):
         """Lock is released when mouse moves outside LOCK_RADIUS of origin."""
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
         project = lambda p: (100.0, 100.0)
@@ -219,7 +227,7 @@ class TestSnapResolverWithCandidates:
         project_far = lambda p: (100.0, 100.0)  # POI stays at 100,100
         r2 = resolver.resolve(
             pick_result=PickResult(mode=PickMode.FACE, instance_id=inst_id, face_index=0),
-            mouse_screen_pos=(100 + LOCK_RADIUS_PIXELS + 10, 100),
+            mouse_screen_pos=(100 + _LOCK + 10, 100),
             part=part,
             instance_transform=np.eye(4),
             instance_id=inst_id,
@@ -231,7 +239,7 @@ class TestSnapResolverWithCandidates:
     def test_selection_mode_no_hover_lock(self):
         """In SELECTION mode, snap works but no lock is established."""
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
         project = lambda p: (100.0, 100.0)
@@ -262,7 +270,7 @@ class TestSnapResolverWithCandidates:
     def test_vertex_snap(self):
         """Vertex POI snaps when picking vertex."""
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         part = _part_with_pois()
         inst_id = uuid4()
         project = lambda p: (100.0, 100.0)
@@ -296,7 +304,7 @@ class TestSnapResolverWithCandidates:
         )
         part = PartDefinition(brep=brep)
         cache = POIGeometryCache()
-        resolver = SnapResolver(cache)
+        resolver = _resolver(cache)
         inst_id = uuid4()
         # Both midpoint (5,0,0) and center (0,0,0) project to same spot
         project = lambda p: (100.0, 100.0)

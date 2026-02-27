@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from robotics_olp.app.services.model_loader import load_model
+from robotics_olp.config.models import CadConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.geometry.step import load_step_as_assembly
 from robotics_olp.geometry.step_header import parse_step_header
@@ -17,7 +18,7 @@ class TestLoadStepFromResources:
         path = test_resources_dir / "step_files" / "Xcelite L4G Pliers.step"
         if not path.exists():
             pytest.skip(f"Test model not found: {path}")
-        assembly = load_model(path)
+        assembly = load_model(path, config=CadConfig())
         assert isinstance(assembly, Assembly)
         assert assembly.name is not None or len(assembly.nodes) >= 0
         assert assembly.file_metadata is not None
@@ -47,7 +48,7 @@ class TestLoadStepFromResources:
         path = test_resources_dir / "step_files" / "Netzsch NM053BY 230,400V_ 1,25Kw.stp"
         if not path.exists():
             pytest.skip(f"Test model not found: {path}")
-        assembly = load_model(path)
+        assembly = load_model(path, config=CadConfig())
         assert isinstance(assembly, Assembly)
         assert assembly.file_metadata is not None
         assert assembly.file_metadata.file_name == path.name
@@ -57,7 +58,7 @@ class TestLoadStepFromResources:
         path = test_resources_dir / "step_files" / "Xcelite L4G Pliers.step"
         if not path.exists():
             pytest.skip(f"Test model not found: {path}")
-        assembly = load_model(path)
+        assembly = load_model(path, config=CadConfig())
 
         def check_node(node):
             if isinstance(node, ComponentInstance):

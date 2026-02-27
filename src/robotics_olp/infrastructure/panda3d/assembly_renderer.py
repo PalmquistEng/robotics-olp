@@ -70,8 +70,8 @@ class PandaAssemblyRenderer:
     ComponentInstance with transform. Geometry is built once per part and reused.
     """
 
-    def __init__(self, config: ViewerConfig | None = None) -> None:
-        self.config = config or ViewerConfig()
+    def __init__(self, config: ViewerConfig) -> None:
+        self.config = config
         self._part_geom_cache: dict[
             UUID,
             tuple[GeomNode, GeomNode | None, list[list[Point3]], list[int | None]],

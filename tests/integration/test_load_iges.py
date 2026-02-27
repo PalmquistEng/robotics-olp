@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from robotics_olp.app.services.model_loader import load_model
+from robotics_olp.config.models import CadConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.geometry.iges import load_iges_healed_bodies
 
@@ -16,7 +17,7 @@ class TestLoadIgesFromResources:
         path = test_resources_dir / "iges_files" / "Xcelite L4G Pliers.iges"
         if not path.exists():
             pytest.skip(f"Test model not found: {path}")
-        assembly = load_model(path)
+        assembly = load_model(path, config=CadConfig())
         assert isinstance(assembly, Assembly)
         assert assembly.file_metadata is not None
         assert assembly.file_metadata.file_name == path.name
@@ -42,7 +43,7 @@ class TestLoadIgesFromResources:
         path = test_resources_dir / "iges_files" / "Xcelite L4G Pliers.iges"
         if not path.exists():
             pytest.skip(f"Test model not found: {path}")
-        assembly = load_model(path)
+        assembly = load_model(path, config=CadConfig())
         for node in assembly.nodes:
             assert isinstance(node, ComponentInstance)
             assert node.part is not None

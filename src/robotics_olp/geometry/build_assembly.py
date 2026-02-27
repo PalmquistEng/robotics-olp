@@ -9,7 +9,7 @@ Meshes stay part-local; instance transforms from OCC Location; never baked.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 from robotics_olp.geometry.tessellation import mesh_shape
@@ -51,9 +51,29 @@ def _get_label_name(label: TDF_Label) -> str | None:
 # XCAF-based assembly builder (color-aware)
 # ---------------------------------------------------------------------------
 
+def _count_simple_shapes(
+    label: TDF_Label,
+    shape_tool: "XCAFDoc_ShapeTool",
+) -> int:
+    """Quickly count leaf (simple-shape) labels under *label*."""
+    if shape_tool.IsAssembly(label):
+        comps = TDF_LabelSequence()
+        shape_tool.GetComponents(label, comps)
+        return sum(
+            _count_simple_shapes(comps.Value(i), shape_tool)
+            for i in range(1, comps.Length() + 1)
+        )
+    if shape_tool.IsReference(label):
+        ref = TDF_Label()
+        shape_tool.GetReferredShape(label, ref)
+        return _count_simple_shapes(ref, shape_tool)
+    return 1
+
+
 def build_assembly_from_xcaf(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
+    progress: Callable[[str], None] | None = None,
 ) -> Assembly:
     """
     Traverse XCAF label tree and build Assembly with shared PartDefinitions,
@@ -64,12 +84,24 @@ def build_assembly_from_xcaf(
     labels = TDF_LabelSequence()
     shape_tool.GetFreeShapes(labels)
 
+    total = sum(
+        _count_simple_shapes(labels.Value(i), shape_tool)
+        for i in range(1, labels.Length() + 1)
+    )
+    counter = [0]
+
+    def _part_progress() -> None:
+        counter[0] += 1
+        if progress is not None:
+            progress(f"Processing part {counter[0]} of {total}\u2026")
+
     nodes: list[ComponentInstance | Assembly] = []
     for i in range(1, labels.Length() + 1):
         label = labels.Value(i)
         node = _process_xcaf_label(
             label, shape_tool, color_tool, definition_cache,
             accumulated_transform=np.eye(4, dtype=np.float64),
+            part_progress=_part_progress,
         )
         if node is not None:
             nodes.append(node)
@@ -89,6 +121,7 @@ def _process_xcaf_label(
     color_tool: "XCAFDoc_ColorTool",
     cache: dict[str, PartDefinition],
     accumulated_transform: np.ndarray,
+    part_progress: Callable[[], None] | None = None,
 ) -> ComponentInstance | Assembly | None:
     """Recursively process an XCAF label into Assembly / ComponentInstance.
 
@@ -101,6 +134,7 @@ def _process_xcaf_label(
     if shape_tool.IsAssembly(label):
         return _process_assembly_label(
             label, shape_tool, color_tool, cache, accumulated_transform,
+            part_progress=part_progress,
         )
 
     # Reference (e.g. IGES free shapes): extract transform and resolve to prototype
@@ -120,6 +154,7 @@ def _process_xcaf_label(
         if shape_tool.IsAssembly(ref_label):
             sub_asm = _process_assembly_label(
                 ref_label, shape_tool, color_tool, cache, child_transform,
+                part_progress=part_progress,
             )
             if instance_name:
                 sub_asm.name = instance_name
@@ -129,12 +164,14 @@ def _process_xcaf_label(
             ref_label, shape_tool, color_tool, cache, child_transform,
             instance_color_override=instance_color,
             instance_name=instance_name,
+            part_progress=part_progress,
         )
 
     # Simple shape (leaf)
     return _process_simple_shape_label(
         label, shape_tool, color_tool, cache, accumulated_transform,
         instance_color_override=None,
+        part_progress=part_progress,
     )
 
 
@@ -144,6 +181,7 @@ def _process_assembly_label(
     color_tool: "XCAFDoc_ColorTool",
     cache: dict[str, PartDefinition],
     accumulated_transform: np.ndarray,
+    part_progress: Callable[[], None] | None = None,
 ) -> Assembly:
     """Process an assembly label: iterate components and build children."""
     components = TDF_LabelSequence()
@@ -154,6 +192,7 @@ def _process_assembly_label(
         comp_label = components.Value(i)
         node = _process_component(
             comp_label, shape_tool, color_tool, cache, accumulated_transform,
+            part_progress=part_progress,
         )
         if node is not None:
             nodes.append(node)
@@ -167,6 +206,7 @@ def _process_component(
     color_tool: "XCAFDoc_ColorTool",
     cache: dict[str, PartDefinition],
     parent_transform: np.ndarray,
+    part_progress: Callable[[], None] | None = None,
 ) -> ComponentInstance | Assembly | None:
     """
     Process a component label (instance in an assembly).
@@ -207,6 +247,7 @@ def _process_component(
     if shape_tool.IsAssembly(ref_label):
         sub_assembly = _process_assembly_label(
             ref_label, shape_tool, color_tool, cache, world_transform,
+            part_progress=part_progress,
         )
         if instance_name:
             sub_assembly.name = instance_name
@@ -217,6 +258,7 @@ def _process_component(
         ref_label, shape_tool, color_tool, cache, world_transform,
         instance_color_override=instance_color,
         instance_name=instance_name,
+        part_progress=part_progress,
     )
 
 
@@ -241,11 +283,15 @@ def _process_simple_shape_label(
     world_transform: np.ndarray,
     instance_color_override: ColorRGBA | None,
     instance_name: str | None = None,
+    part_progress: Callable[[], None] | None = None,
 ) -> ComponentInstance | None:
     """Build a ComponentInstance for a simple (non-assembly) shape label.
 
     Empty shapes (no faces) are silently skipped (returns ``None``).
     """
+    if part_progress is not None:
+        part_progress()
+
     shape = shape_tool.GetShape(label)
     if shape.IsNull():
         _log.warning("Shape label has null shape, skipping")

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
@@ -81,10 +81,17 @@ def _load_xcaf_document(
 # ---------------------------------------------------------------------------
 
 
-def load_step_as_assembly(file_path: str | Path) -> Assembly:
+def load_step_as_assembly(
+    file_path: str | Path,
+    progress: Callable[[str], None] | None = None,
+) -> Assembly:
     """Load a STEP file and return an Assembly with colors (per-face + instance overrides)."""
+    if progress is not None:
+        progress("Reading STEP file\u2026")
     _doc, shape_tool, color_tool = _load_xcaf_document(file_path)
-    return build_assembly_from_xcaf(shape_tool, color_tool)
+    if progress is not None:
+        progress("Analyzing geometry\u2026")
+    return build_assembly_from_xcaf(shape_tool, color_tool, progress=progress)
 
 
 def load_step_as_part(file_path: str | Path) -> PartDefinition:

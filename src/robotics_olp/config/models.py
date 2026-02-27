@@ -26,6 +26,7 @@ class ViewerCameraConfig(StrictBaseModel):
     fov: float = 36.0  # Horizontal field of view in degrees (Panda3D setFov semantics)
     near: float = 10.0  # Near clipping plane distance (fallback before fit_all)
     far: float = 100_000.0  # Far clipping plane distance (fallback before fit_all)
+    fit_padding: float = 1.05  # Padding factor when fitting camera to geometry
     initial_pos: Point3 = (200.0, -300.0, 200.0)
     look_at: Point3 = (0.0, 0.0, 0.0)
     cam_target_z: float = 50.0  # Z height of the orbit pivot point
@@ -155,7 +156,7 @@ class ViewerHighlightConfig(StrictBaseModel):
     selection_line: ColorRGBA = (0.88, 1.0, 0.88, 1.0)  # Very light green, opaque (covers dark mesh edges)
     selection_boundary_line: ColorRGBA = (0.35, 0.88, 0.35, 1.0)  # Light green outline
     highlight_line_thickness: float = 6.0  # Single-edge/vertex highlight width in pixels
-    highlight_boundary_thickness: float = 3.0  # Face/instance boundary outline width in pixels
+    highlight_boundary_thickness: float = 2.0  # Face/instance boundary outline width in pixels
     vertex_marker_radius_px: float = 12.0  # Screen-space crosshair arm length in pixels (selected)
     vertex_marker_radius_hover_px: float = 10.0  # Screen-space crosshair arm length (hover)
     vertex_marker_arm_width_px: float = 3.0  # Crosshair arm thickness in pixels
@@ -170,6 +171,12 @@ class ViewerHighlightConfig(StrictBaseModel):
     snap_marker_clicked: ColorRGBA = (1.0, 1.0, 1.0, 1.0)  # White for clicked points
     snap_marker_candidate: ColorRGBA = (0.0, 0.7, 0.7, 0.6)  # Dim cyan for candidate markers
     snap_marker_candidate_radius_px: float = 7.0  # Smaller crosshair for candidates
+    pick_radius: int = 8  # Pixel radius for pick_all and general picking
+    pick_radius_edge: int = 10  # Pixel radius for edge pick (most-frequent mode)
+    pick_radius_vertex: int = 14  # Pixel radius for vertex pick (closest mode)
+    snap_radius_px: int = 20  # Snap target selection radius (SnapResolver)
+    snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face centroid)
+    lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)
 
 
 class ViewerMeshConfig(StrictBaseModel):

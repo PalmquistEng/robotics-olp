@@ -38,8 +38,9 @@ _IGES_EXTENSIONS = {".iges", ".igs"}
 
 def load_model(
     file_path: str | Path,
-    config: CadConfig | None = None,
+    config: CadConfig,
     heal_prompt: Callable[[IGESTopologyStats], bool] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> Assembly:
     """Load a CAD file and return an Assembly.
 
@@ -47,17 +48,21 @@ def load_model(
 
     Raises ``ValueError`` for unsupported formats.
     """
-    cfg = config or CadConfig()
+    cfg = config
     path = Path(file_path)
     ext = path.suffix.lower()
 
     if ext in _STEP_EXTENSIONS:
-        assembly = load_step_as_assembly(file_path)
+        assembly = load_step_as_assembly(file_path, progress=progress)
+        if progress is not None:
+            progress("Finalizing import\u2026")
         _attach_step_metadata(assembly, path)
         return assembly
 
     if ext in _IGES_EXTENSIONS:
-        return _load_iges_as_assembly(file_path, cfg, heal_prompt=heal_prompt)
+        return _load_iges_as_assembly(
+            file_path, cfg, heal_prompt=heal_prompt, progress=progress,
+        )
 
     raise ValueError(
         f"Unsupported file format '{ext}'. "
@@ -99,6 +104,7 @@ def _load_iges_as_assembly(
     file_path: str | Path,
     config: CadConfig,
     heal_prompt: Callable[[IGESTopologyStats], bool] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> Assembly:
     """Load an IGES file and build an Assembly.
 
@@ -109,8 +115,12 @@ def _load_iges_as_assembly(
     5. If user says no → import raw (no healing).
     """
     path = Path(file_path)
+    if progress is not None:
+        progress("Reading IGES file\u2026")
     doc, shape_tool, color_tool = load_iges_xcaf(file_path)
 
+    if progress is not None:
+        progress("Analyzing geometry\u2026")
     topo = analyze_iges_topology(shape_tool)
     _log.info(
         "IGES topology: %d solids, %d open shells, %d faces",
@@ -122,8 +132,12 @@ def _load_iges_as_assembly(
         do_heal = heal_prompt(topo)
 
     if do_heal:
+        if progress is not None:
+            progress("Healing geometry (this may take a moment)\u2026")
         bodies, body_face_colors, body_topologies, stats = load_iges_healed_bodies(file_path)
     else:
+        if progress is not None:
+            progress("Importing geometry\u2026")
         bodies, body_face_colors, body_topologies, stats = load_iges_raw_bodies(
             doc, shape_tool, color_tool, file_path,
         )
@@ -139,8 +153,13 @@ def _load_iges_as_assembly(
     nodes: list[ComponentInstance | Assembly] = []
     single_body = len(bodies) == 1
     counters: dict[BodyTopology, int] = {}
+    total_bodies = len(bodies)
 
-    for body, colors, topology in zip(bodies, body_face_colors, body_topologies):
+    for idx, (body, colors, topology) in enumerate(
+        zip(bodies, body_face_colors, body_topologies), 1,
+    ):
+        if progress is not None:
+            progress(f"Processing part {idx} of {total_bodies}\u2026")
         counters[topology] = counters.get(topology, 0) + 1
         label = _TOPOLOGY_LABELS.get(topology, "Part")
         name = path.stem if single_body else f"{label} {counters[topology]}"
@@ -154,6 +173,8 @@ def _load_iges_as_assembly(
         )
         nodes.append(ComponentInstance(name=name, part=part))
 
+    if progress is not None:
+        progress("Finalizing import\u2026")
     assembly = Assembly(name=path.stem, nodes=nodes)
     _attach_iges_metadata(assembly, path)
     return assembly

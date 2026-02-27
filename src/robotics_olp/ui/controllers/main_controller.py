@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, QThread, Qt
 from PySide6.QtGui import QAction, QMouseEvent, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QStyleFactory
 
 from robotics_olp.config.models import AppConfig
-from robotics_olp.app.services.model_loader import load_model
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import (
     InspectionMode,
@@ -83,7 +82,13 @@ class MainController(
 
         self._measurement_mode_active = False
         self._measurement_points_list: list = []
-        self._snap_resolver_instance = SnapResolver(viewer.get_poi_cache())
+        h = self._config.viewer.highlight
+        self._snap_resolver_instance = SnapResolver(
+            viewer.get_poi_cache(),
+            snap_radius_px=h.snap_radius_px,
+            lock_radius_px=h.lock_radius_px,
+            snap_radius_fallback_px=h.snap_radius_fallback_px,
+        )
         self._measurement_hover_time = 0.0
 
         self._connect_signals()
@@ -163,6 +168,9 @@ class MainController(
     # -- Menu actions ------------------------------------------------------
 
     def _on_open(self) -> None:
+        from robotics_olp.ui.widgets.progress_dialog import LoadingProgressDialog
+        from robotics_olp.ui.workers.model_loader_worker import LoadModelWorker
+
         path, _ = QFileDialog.getOpenFileName(
             self._window.widget,
             "Open CAD File",
@@ -172,49 +180,97 @@ class MainController(
         if not path:
             return
 
-        def _ask_heal_iges(topo: object) -> bool:
-            from robotics_olp.geometry.iges import IGESTopologyStats
-            if not isinstance(topo, IGESTopologyStats):
-                return False
-            parts: list[str] = []
-            if topo.n_solids:
-                parts.append(f"{topo.n_solids} solid(s)\n")
-            if topo.n_open_shells:
-                parts.append(f"{topo.n_open_shells} open shell(s)\n")
-            if topo.n_loose_faces:
-                parts.append(f"{topo.n_loose_faces} unconnected face(s)\n")
-            summary = ", ".join(parts)
-            text = (
-                f"This IGES file contains: \n{summary}\n"
-                "Healing may be attempted (sewing + solid building). "
-                "Results depend on the geometry.\n\n"
-                "Do you want to heal the model?"
-            )
-            result = QMessageBox.question(
-                self._window.widget,
-                "IGES Import",
-                text,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            return result == QMessageBox.StandardButton.Yes
+        self._load_path = path
+        self._progress_dialog = LoadingProgressDialog(self._window.widget)
 
-        try:
-            self._assembly = load_model(
-                path, config=self._config.cad, heal_prompt=_ask_heal_iges,
-            )
-        except Exception as exc:
-            QMessageBox.critical(
-                self._window.widget, "Import Error", str(exc),
-            )
+        self._load_thread = QThread()
+        self._load_worker = LoadModelWorker(path, self._config.cad)
+        self._load_worker.moveToThread(self._load_thread)
+
+        self._load_thread.started.connect(self._load_worker.run)
+        self._load_worker.progress.connect(self._progress_dialog.set_message)
+        self._load_worker.heal_prompt_needed.connect(self._ask_heal_and_respond)
+        self._load_worker.finished.connect(self._on_model_loaded)
+        self._load_worker.error.connect(self._on_load_error)
+        self._load_worker.finished.connect(self._load_thread.quit)
+        self._load_worker.error.connect(self._load_thread.quit)
+
+        self._load_thread.start()
+        self._progress_dialog.show()
+
+    def _ask_heal_and_respond(self, topo: object) -> None:
+        """Show the IGES heal dialog on the main thread, then unblock the worker."""
+        from robotics_olp.geometry.iges import IGESTopologyStats
+
+        if not isinstance(topo, IGESTopologyStats):
+            self._load_worker.set_heal_response(False)
             return
 
+        parts: list[str] = []
+        if topo.n_solids:
+            parts.append(f"{topo.n_solids} solid(s)\n")
+        if topo.n_open_shells:
+            parts.append(f"{topo.n_open_shells} open shell(s)\n")
+        if topo.n_loose_faces:
+            parts.append(f"{topo.n_loose_faces} unconnected face(s)\n")
+        summary = ", ".join(parts)
+        text = (
+            f"This IGES file contains: \n{summary}\n"
+            "Healing may be attempted (sewing + solid building). "
+            "Results depend on the geometry.\n\n"
+            "Do you want to heal the model?"
+        )
+        result = QMessageBox.question(
+            self._window.widget,
+            "IGES Import",
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        self._load_worker.set_heal_response(result == QMessageBox.StandardButton.Yes)
+
+    def _on_model_loaded(self, assembly: object) -> None:
+        """Handle a successfully loaded Assembly on the main thread."""
+        from robotics_olp.domain.model.assembly import Assembly as AssemblyType
+
+        if not isinstance(assembly, AssemblyType):
+            self._cleanup_loader()
+            return
+
+        self._progress_dialog.set_message("Building assembly tree\u2026")
+        self._assembly = assembly
         self._build_tree()
+
+        self._progress_dialog.set_message("Preparing 3D view\u2026")
         self._viewer.load_assembly(self._assembly)
         self._measurement_points_list.clear()
         self._snap_resolver_instance.clear_lock()
         self._viewer.fit_all()
-        self._window.widget.statusBar().showMessage(f"Loaded {path}", 5000)
+
+        self._cleanup_loader()
+        self._window.widget.statusBar().showMessage(
+            f"Loaded {self._load_path}", 5000,
+        )
+
+    def _on_load_error(self, message: str) -> None:
+        """Handle a loading failure on the main thread."""
+        self._cleanup_loader()
+        QMessageBox.critical(self._window.widget, "Import Error", message)
+
+    def _cleanup_loader(self) -> None:
+        """Stop the worker thread and clean up references."""
+        if hasattr(self, "_progress_dialog") and self._progress_dialog is not None:
+            self._progress_dialog.close()
+            self._progress_dialog.deleteLater()
+            self._progress_dialog = None  # type: ignore[assignment]
+        if hasattr(self, "_load_thread") and self._load_thread is not None:
+            self._load_thread.quit()
+            self._load_thread.wait()
+            self._load_thread.deleteLater()
+            self._load_thread = None  # type: ignore[assignment]
+        if hasattr(self, "_load_worker") and self._load_worker is not None:
+            self._load_worker.deleteLater()
+            self._load_worker = None  # type: ignore[assignment]
 
     def _on_exit(self) -> None:
         self._window.close()

@@ -239,7 +239,7 @@ class PickBuffer:
         ]
 
     def render_and_read_closest(
-        self, x: int, y: int, radius: int = 8,
+        self, x: int, y: int, radius: int,
     ) -> tuple[int, int, int]:
         """Search a circular window and return the hit closest to centre.
 
@@ -258,7 +258,7 @@ class PickBuffer:
         return hits[0][0]
 
     def render_and_scan_all(
-        self, x: int, y: int, radius: int = 8,
+        self, x: int, y: int, radius: int,
     ) -> list[tuple[int, int]]:
         """Scan a circular window and return [(pick_id, min_dist_sq), ...] for unique hits.
 
@@ -286,7 +286,7 @@ class PickBuffer:
         return result
 
     def render_and_read_most_frequent(
-        self, x: int, y: int, radius: int = 6,
+        self, x: int, y: int, radius: int,
     ) -> tuple[int, int, int]:
         """Search a circular window and return the most frequent non-background hit.
 

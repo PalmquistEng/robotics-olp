@@ -82,11 +82,11 @@ class OffscreenPandaViewer(ShowBase):
 
     def __init__(
         self,
-        width: int = 800,
-        height: int = 600,
-        config: ViewerConfig | None = None,
+        width: int,
+        height: int,
+        config: ViewerConfig,
     ) -> None:
-        self._config = config or ViewerConfig()
+        self._config = config
         self._width = width
         self._height = height
 
@@ -479,11 +479,12 @@ class OffscreenPandaViewer(ShowBase):
         self._ground_shadow_np.setScale(s, s, 1.0)
         self._ground_shadow_np.show()
 
-    def fit_all(self, padding: float = 1.05) -> None:
+    def fit_all(self) -> None:
         """Move the camera so the currently visible geometry fits in the viewport.
 
         In isolate mode, fits only the visible instances; otherwise fits the whole assembly.
         """
+        padding = self._config.camera.fit_padding
         bounds = self._renderer.get_visible_bounds()
         if not bounds:
             bounds = self._assembly_container.getTightBounds()
@@ -505,8 +506,9 @@ class OffscreenPandaViewer(ShowBase):
         self.update_camera()
         self._update_ground_shadow(min_pt, max_pt, radius)
 
-    def fit_to_selection(self, instance_ids: set[UUID], padding: float = 1.05) -> None:
+    def fit_to_selection(self, instance_ids: set[UUID]) -> None:
         """Move the camera so the given instances fit in the viewport (Zoom to Selection)."""
+        padding = self._config.camera.fit_padding
         bounds = self._renderer.get_bounds_for_instance_ids(instance_ids)
         if not bounds:
             return
@@ -793,10 +795,15 @@ class OffscreenPandaViewer(ShowBase):
             tgt.getX(), tgt.getY(), tgt.getZ(),
         )
 
+        h = self._config.highlight
         if mode == PickMode.EDGE:
-            r, g, b = self._pick_buffer.render_and_read_most_frequent(x, y, radius=10)
+            r, g, b = self._pick_buffer.render_and_read_most_frequent(
+                x, y, radius=h.pick_radius_edge,
+            )
         elif mode == PickMode.VERTEX:
-            r, g, b = self._pick_buffer.render_and_read_closest(x, y, radius=14)
+            r, g, b = self._pick_buffer.render_and_read_closest(
+                x, y, radius=h.pick_radius_vertex,
+            )
         else:
             r, g, b = self._pick_buffer.render_and_read(x, y)
 
@@ -828,7 +835,6 @@ class OffscreenPandaViewer(ShowBase):
         self,
         x: int,
         y: int,
-        radius: int = 8,
         *,
         exclude_ghosted_from_topology: bool = False,
         active_instance_id: object | None = None,
@@ -841,6 +847,7 @@ class OffscreenPandaViewer(ShowBase):
         When active_instance_id is set, topology modes are skipped if no instance hits
         land on the active instance (avoids wasted GPU renders).
         """
+        radius = self._config.highlight.pick_radius
         _MODE_INT = {PickMode.INSTANCE: 0, PickMode.FACE: 1, PickMode.EDGE: 2, PickMode.VERTEX: 3}
         _TOPOLOGY_MODES = (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE)
         mode_priority = {m: i for i, m in enumerate((*_TOPOLOGY_MODES, PickMode.INSTANCE))}

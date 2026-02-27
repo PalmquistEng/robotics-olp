@@ -25,8 +25,6 @@ from robotics_olp.domain.model.poi import (
 from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.domain.services.poi_cache import get_or_build_pois
 
-SNAP_RADIUS_PIXELS = 20
-LOCK_RADIUS_PIXELS = 40
 _VERTEX_MATCH_TOL_SQ = 1e-6
 
 # Project world-space point to screen (x, y) or None if off-screen/behind camera
@@ -82,8 +80,17 @@ class SnapResolver:
     mouse position, mode, and a projection function.
     """
 
-    def __init__(self, poi_cache: POIGeometryCache) -> None:
+    def __init__(
+        self,
+        poi_cache: POIGeometryCache,
+        snap_radius_px: int,
+        lock_radius_px: int,
+        snap_radius_fallback_px: int,
+    ) -> None:
         self._poi_cache = poi_cache
+        self._snap_radius_px = snap_radius_px
+        self._lock_radius_px = lock_radius_px
+        self._snap_radius_fallback_px = snap_radius_fallback_px
         self._locked_instance_id: Any | None = None
         self._locked_topology_type: POITopologyType | None = None
         self._locked_topology_index: int | None = None
@@ -168,7 +175,7 @@ class SnapResolver:
                 locked_dist = _screen_distance(mouse, locked_screen) if locked_screen else float("inf")
 
                 for entry, _wp, sp in projected:
-                    if _screen_distance(mouse, sp) > SNAP_RADIUS_PIXELS:
+                    if _screen_distance(mouse, sp) > self._snap_radius_px:
                         continue
                     r = _PRIORITY_RANK.get(entry.poi_type, 999)
                     d = _screen_distance(mouse, sp)
@@ -181,10 +188,10 @@ class SnapResolver:
                     dist_from_origin = _screen_distance(mouse, self._lock_origin_screen_pos)
                     poi_within_snap = (
                         locked_screen is not None
-                        and _screen_distance(mouse, locked_screen) <= SNAP_RADIUS_PIXELS
+                        and _screen_distance(mouse, locked_screen) <= self._snap_radius_px
                     )
 
-                    if (dist_from_origin < LOCK_RADIUS_PIXELS or poi_within_snap) and self._locked_world_pos is not None:
+                    if (dist_from_origin < self._lock_radius_px or poi_within_snap) and self._locked_world_pos is not None:
                         return self._make_result(
                             self._locked_entry,
                             self._locked_world_pos,
@@ -201,7 +208,7 @@ class SnapResolver:
         within_radius = [
             (e, wp, sp)
             for e, wp, sp in projected
-            if _screen_distance(mouse, sp) <= SNAP_RADIUS_PIXELS
+            if _screen_distance(mouse, sp) <= self._snap_radius_px
         ]
 
         if not within_radius:
@@ -209,7 +216,7 @@ class SnapResolver:
             within_fallback = [
                 (e, wp, sp)
                 for e, wp, sp in projected
-                if _screen_distance(mouse, sp) <= SNAP_RADIUS_FALLBACK_PIXELS
+                if _screen_distance(mouse, sp) <= self._snap_radius_fallback_px
             ]
             if not within_fallback:
                 self.clear_lock()
@@ -285,7 +292,7 @@ class SnapResolver:
                 locked_dist = _screen_distance(mouse, locked_screen) if locked_screen else float("inf")
 
                 for entry, _wp, sp in projected:
-                    if _screen_distance(mouse, sp) > SNAP_RADIUS_PIXELS:
+                    if _screen_distance(mouse, sp) > self._snap_radius_px:
                         continue
                     r = _PRIORITY_RANK.get(entry.poi_type, 999)
                     d = _screen_distance(mouse, sp)
@@ -297,9 +304,9 @@ class SnapResolver:
                     dist_from_origin = _screen_distance(mouse, self._lock_origin_screen_pos)
                     poi_within_snap = (
                         locked_screen is not None
-                        and _screen_distance(mouse, locked_screen) <= SNAP_RADIUS_PIXELS
+                        and _screen_distance(mouse, locked_screen) <= self._snap_radius_px
                     )
-                    if (dist_from_origin < LOCK_RADIUS_PIXELS or poi_within_snap) and self._locked_world_pos is not None:
+                    if (dist_from_origin < self._lock_radius_px or poi_within_snap) and self._locked_world_pos is not None:
                         result = self._make_result(self._locked_entry, self._locked_world_pos, instance_id)
                         return result, all_world
                 self.clear_lock()
