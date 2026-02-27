@@ -166,11 +166,17 @@ vec3 F_SchlickRoughness(float cosTheta, vec3 F0, float roughness) {
            pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
-// Cook-Torrance specular BRDF for a single directional light
+// Cook-Torrance specular BRDF for a single directional light.
+// Diffuse uses wrap lighting for a longer shadow-to-light gradient;
+// specular keeps the standard NdotL for crisp highlights.
+const float WRAP = 0.18;
+
 vec3 CookTorrance(vec3 N, vec3 V, vec3 L, vec3 radiance,
                   vec3 albedo, vec3 F0, float roughness, float metallic) {
     vec3 H = normalize(V + L);
-    float NdotL = max(dot(N, L), 0.0);
+    float rawNdotL = dot(N, L);
+    float NdotL = max(rawNdotL, 0.0);
+    float NdotL_wrap = max((rawNdotL + WRAP) / (1.0 + WRAP), 0.0);
     float NdotV = max(dot(N, V), 0.001);
     float NdotH = max(dot(N, H), 0.0);
     float HdotV = max(dot(H, V), 0.0);
@@ -182,11 +188,12 @@ vec3 CookTorrance(vec3 N, vec3 V, vec3 L, vec3 radiance,
     float G = G_Smith(NdotV, NdotL, roughness);
     vec3  F = F_Schlick(HdotV, F0);
 
-    vec3 specular = (D * G * F) / (4.0 * NdotV * NdotL + 1e-4);
+    vec3 specular = (D * G * F) / (4.0 * NdotV * NdotL + 1e-4) * NdotL;
 
     vec3 kD = (1.0 - F) * (1.0 - metallic);
+    vec3 diffuse = kD * albedo / PI * NdotL_wrap;
 
-    return (kD * albedo / PI + specular) * radiance * NdotL;
+    return (diffuse + specular) * radiance;
 }
 
 // Analytical studio environment (no cubemap required).
