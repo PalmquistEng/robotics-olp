@@ -166,6 +166,10 @@ class ViewerHighlightConfig(StrictBaseModel):
     ghost_edge_color: ColorRGBA = (0.18, 0.18, 0.22, 1.0)  # Dimmed edges on ghosted instances (if ghost_edges)
     ghost_edge_thickness: float = 1.0  # Pixel width for edges on ghosted instances (if ghost_edges)
     inspection_alpha: float = 0.15  # Face opacity for selected instance in Inspection Mode (0.1–0.25)
+    snap_marker_hover: ColorRGBA = (0.0, 1.0, 1.0, 1.0)  # Cyan for snap hover
+    snap_marker_clicked: ColorRGBA = (1.0, 1.0, 1.0, 1.0)  # White for clicked points
+    snap_marker_candidate: ColorRGBA = (0.0, 0.7, 0.7, 0.6)  # Dim cyan for candidate markers
+    snap_marker_candidate_radius_px: float = 7.0  # Smaller crosshair for candidates
 
 
 class ViewerMeshConfig(StrictBaseModel):

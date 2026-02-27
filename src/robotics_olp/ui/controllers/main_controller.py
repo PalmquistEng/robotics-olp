@@ -19,8 +19,10 @@ from robotics_olp.domain.model.selection import (
 )
 from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
 from robotics_olp.domain.services.material_library import MaterialLibrary
+from robotics_olp.domain.services.snap_resolver import SnapResolver
 
 from robotics_olp.ui.controllers.material_mixin import MaterialMixin
+from robotics_olp.ui.controllers.measurement_mixin import MeasurementMixin
 from robotics_olp.ui.controllers.properties_mixin import PropertiesMixin
 from robotics_olp.ui.controllers.selection_mixin import SelectionMixin
 from robotics_olp.ui.controllers.tree_delegate import TreeDelegate
@@ -32,7 +34,15 @@ if TYPE_CHECKING:
     from robotics_olp.ui.main_window import MainWindow
 
 
-class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, MaterialMixin, ViewportContextMenuMixin):
+class MainController(
+    QObject,
+    TreeMixin,
+    MeasurementMixin,
+    SelectionMixin,
+    PropertiesMixin,
+    MaterialMixin,
+    ViewportContextMenuMixin,
+):
     """Connects MainWindow signals to the app layer and OffscreenPandaViewer."""
 
     def __init__(
@@ -70,6 +80,11 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
 
         self._selecting_from_viewport = False
 
+        self._measurement_mode_active = False
+        self._measurement_points_list: list = []
+        self._snap_resolver_instance = SnapResolver(viewer.get_poi_cache())
+        self._measurement_hover_time = 0.0
+
         from robotics_olp.domain.model.selection import SelectionScope, VisibilityMode
         self._selection_scope = SelectionScope.GLOBAL
         self._visibility_mode = VisibilityMode.NORMAL
@@ -96,6 +111,7 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
         w.view_presets_menu.triggered.connect(self._on_view_preset)
         w.view_mode_group.triggered.connect(self._on_view_mode_changed)
         w.action_inspection_mode.triggered.connect(self._on_inspection_toggled)
+        w.action_measurement_mode.triggered.connect(self._on_measurement_toggled)
 
         w.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         w.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -198,6 +214,8 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
 
         self._build_tree()
         self._viewer.load_assembly(self._assembly)
+        self._measurement_points_list.clear()
+        self._snap_resolver_instance.clear_lock()
         self._viewer.fit_all()
         self._window.widget.statusBar().showMessage(f"Loaded {path}", 5000)
 
@@ -239,3 +257,12 @@ class MainController(QObject, TreeMixin, SelectionMixin, PropertiesMixin, Materi
 
     def _on_inspection_toggled(self) -> None:
         self._dispatch_selection_event(SelectionEvent(type=EventType.TOGGLE_INSPECTION))
+
+    def _on_measurement_toggled(self) -> None:
+        self._measurement_mode_active = self._window.action_measurement_mode.isChecked()
+        if not self._measurement_mode_active:
+            self._snap_resolver_instance.clear_lock()
+            self._viewer.set_hover_highlight(None)
+            self._viewer.clear_snap()
+        elif self._measurement_points_list:
+            self._viewer.set_snap_hover_and_points(None, self._measurement_points_list)

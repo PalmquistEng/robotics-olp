@@ -41,9 +41,11 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.poi import POIGeometryCache, POIEntry
 from robotics_olp.domain.services.poi_cache import get_or_build_pois
 from robotics_olp.domain.model.part import PartDefinition
+from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.selection import InspectionMode, PickMode, PickResult, ViewMode
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.highlight_manager import HighlightManager
+from robotics_olp.infrastructure.panda3d.line_geom import build_vertex_marker_geom
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
     MAIN_CAMERA_MASK,
     PICK_CAMERA_MASK,
@@ -150,6 +152,12 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_hover_np.hide(PICK_CAMERA_MASK)
         self._assembly_hover_np.node().setBounds(OmniBoundingVolume())
         self._assembly_hover_np.node().setFinal(True)
+
+        self._snap_markers_np: NodePath = self.render.attachNewNode("snap_markers")
+        self._snap_markers_np.show(MAIN_CAMERA_MASK)
+        self._snap_markers_np.hide(PICK_CAMERA_MASK)
+        self._snap_markers_np.node().setBounds(OmniBoundingVolume())
+        self._snap_markers_np.node().setFinal(True)
 
         self._assembly: Assembly | None = None
         self._poi_cache: POIGeometryCache = POIGeometryCache()
@@ -511,6 +519,7 @@ class OffscreenPandaViewer(ShowBase):
         self._highlight.clear_highlight(self._hover_highlight_np)
         self._highlight.clear_highlight(self._selection_highlight_np)
         self._highlight.clear_highlight(self._assembly_hover_np)
+        self._clear_snap_children()
         self._assembly_container.removeNode()
         self._assembly_container = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
@@ -558,6 +567,83 @@ class OffscreenPandaViewer(ShowBase):
         """Set inspection mode: active instance drawn transparent when ON (instance scope only)."""
         self._renderer.set_inspection_mode(mode, active_id)
 
+    def set_snap_hover(self, world_pos: Point3 | None) -> None:
+        """Show cyan crosshair at snap position (hover). None clears."""
+        self._clear_snap_children()
+        if world_pos is not None:
+            self._add_snap_marker(world_pos, self._config.highlight.snap_marker_hover, is_hover=True)
+
+    def set_snap_points(self, points: list[Point3]) -> None:
+        """Show white crosshairs at clicked measurement points."""
+        self._clear_snap_children()
+        for pos in points:
+            self._add_snap_marker(pos, self._config.highlight.snap_marker_clicked, is_hover=False)
+
+    def set_snap_hover_and_points(
+        self,
+        hover_pos: Point3 | None,
+        points: list[Point3],
+        candidates: list[Point3] | None = None,
+    ) -> None:
+        """Set hover marker, clicked points, and optional candidate markers.
+
+        All candidate POIs (including the snap target) are drawn at the same
+        size and color.  Clicked points are drawn in white on top.
+        """
+        self._clear_snap_children()
+        h = self._config.highlight
+        radius = h.vertex_marker_radius_px
+        shown: set[tuple[float, float, float]] = set()
+        if candidates:
+            for pos in candidates:
+                self._add_snap_marker_custom(pos, h.snap_marker_hover, radius, bin_sort=90)
+                shown.add(pos)
+        if hover_pos is not None and hover_pos not in shown:
+            self._add_snap_marker_custom(hover_pos, h.snap_marker_hover, radius, bin_sort=90)
+        for pos in points:
+            self._add_snap_marker_custom(pos, h.snap_marker_clicked, radius, bin_sort=100)
+
+    def clear_snap(self) -> None:
+        """Clear all snap markers (hover + clicked)."""
+        self._clear_snap_children()
+
+    def get_poi_cache(self) -> POIGeometryCache:
+        """Return the POI cache for SnapResolver and measurement."""
+        return self._poi_cache
+
+    def _clear_snap_children(self) -> None:
+        while self._snap_markers_np.getNumChildren() > 0:
+            self._snap_markers_np.getChild(0).removeNode()
+
+    def _add_snap_marker(
+        self,
+        world_pos: Point3,
+        color: tuple[float, float, float, float],
+        *,
+        is_hover: bool,
+    ) -> None:
+        """Add a single snap crosshair at world position (same size for hover and clicked)."""
+        radius_px = self._config.highlight.vertex_marker_radius_px
+        self._add_snap_marker_custom(
+            world_pos, color, radius_px, bin_sort=110 if is_hover else 100,
+        )
+
+    def _add_snap_marker_custom(
+        self,
+        world_pos: Point3,
+        color: tuple[float, float, float, float],
+        radius_px: float,
+        bin_sort: int,
+    ) -> None:
+        """Add a snap crosshair with explicit radius and bin sort."""
+        node = build_vertex_marker_geom(world_pos)
+        np_ = self._snap_markers_np.attachNewNode(node)
+        self._apply_vertex_marker_shader(np_, radius_px, color)
+        np_.setBin("fixed", bin_sort)
+        np_.setDepthWrite(False)
+        np_.setDepthTest(True)
+        np_.setDepthOffset(1)
+
     def set_view_mode(self, mode: ViewMode) -> None:
         """Set display mode: shaded, shaded with edges, or wireframe."""
         self._renderer.set_view_mode(mode)
@@ -569,6 +655,25 @@ class OffscreenPandaViewer(ShowBase):
     def apply_material_pbr(self, instance_id: UUID, material: Material | None) -> None:
         """Set PBR shader uniforms for *instance_id* from *material*."""
         self._renderer.apply_material_pbr(instance_id, material)
+
+    # -- Projection -------------------------------------------------------
+
+    def project_world_to_screen(self, world_pos: Point3) -> tuple[float, float] | None:
+        """Project a world-space point to screen pixel coordinates.
+
+        Returns (x, y) in buffer pixel space (origin bottom-left), or None if
+        the projection fails (behind camera / degenerate lens).
+        """
+        pt = LPoint3f(world_pos[0], world_pos[1], world_pos[2])
+        view_pt = self.camera.getRelativePoint(self.render, pt)
+        ndc_out = LPoint3f()
+        if not self.camLens.project(view_pt, ndc_out):
+            return None
+        ndc_x = ndc_out.getX()
+        ndc_y = ndc_out.getY()
+        px = (ndc_x + 1.0) * 0.5 * self._width
+        py = (ndc_y + 1.0) * 0.5 * self._height
+        return (px, py)
 
     # -- Picking -----------------------------------------------------------
 
@@ -702,6 +807,15 @@ class OffscreenPandaViewer(ShowBase):
         brep_map = self._renderer.get_boundary_to_brep_map(part)
         if 0 <= boundary_edge_index < len(brep_map):
             return brep_map[boundary_edge_index]
+        return None
+
+    def get_boundary_polyline(
+        self, part: PartDefinition, boundary_edge_index: int,
+    ) -> list[Point3] | None:
+        """Return the boundary polyline for a given edge pick index (part-local space)."""
+        polys = self._renderer.get_boundary_polylines(part)
+        if 0 <= boundary_edge_index < len(polys):
+            return polys[boundary_edge_index]
         return None
 
     # -- Highlighting ------------------------------------------------------

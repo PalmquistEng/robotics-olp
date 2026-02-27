@@ -48,6 +48,7 @@ class MainWindow:
         )
         self.view_mode_group, self.view_mode_button = self._add_view_mode_dropdown()
         self.action_inspection_mode = self._add_inspection_toggle()
+        self.action_measurement_mode = self._add_measurement_toggle()
 
         self.viewport = self._replace_viewport_placeholder()
 
@@ -175,6 +176,17 @@ class MainWindow:
         action.setCheckable(True)
         action.setChecked(False)
         action.setToolTip("Make selected instance transparent to inspect it in context")
+        toolbar.addAction(action)
+        return action
+
+    def _add_measurement_toggle(self) -> QAction:
+        """Add checkable Measurement Mode toolbar button."""
+        toolbar: QToolBar = self._window.findChild(QToolBar, "mainToolBar")  # type: ignore[assignment]
+        toolbar.addSeparator()
+        action = QAction("Measure", self._window)
+        action.setCheckable(True)
+        action.setChecked(False)
+        action.setToolTip("Snap to vertices, edges, faces; click to accumulate measurement points")
         toolbar.addAction(action)
         return action
 

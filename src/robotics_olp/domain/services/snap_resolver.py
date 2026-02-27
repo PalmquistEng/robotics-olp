@@ -25,8 +25,9 @@ from robotics_olp.domain.model.poi import (
 from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.domain.services.poi_cache import get_or_build_pois
 
-SNAP_RADIUS_PIXELS = 12
+SNAP_RADIUS_PIXELS = 20
 LOCK_RADIUS_PIXELS = 40
+_VERTEX_MATCH_TOL_SQ = 1e-6
 
 # Project world-space point to screen (x, y) or None if off-screen/behind camera
 ProjectToScreen = Callable[[Point3], tuple[float, float] | None]
@@ -191,6 +192,12 @@ class SnapResolver:
                         )
                 self.clear_lock()
 
+        def key(item: tuple[POIEntry, Point3, tuple[float, float]]) -> tuple[int, float]:
+            entry, _, screen_pos = item
+            rank = _PRIORITY_RANK.get(entry.poi_type, 999)
+            dist = _screen_distance(mouse, screen_pos)
+            return (rank, dist)
+
         within_radius = [
             (e, wp, sp)
             for e, wp, sp in projected
@@ -198,16 +205,18 @@ class SnapResolver:
         ]
 
         if not within_radius:
-            self.clear_lock()
-            return None
-
-        def key(item: tuple[POIEntry, Point3, tuple[float, float]]) -> tuple[int, float]:
-            entry, _, screen_pos = item
-            rank = _PRIORITY_RANK.get(entry.poi_type, 999)
-            dist = _screen_distance(mouse, screen_pos)
-            return (rank, dist)
-
-        best_entry, best_world, _ = min(within_radius, key=key)
+            # Fallback: use closest candidate within fallback radius (e.g. large face centroid)
+            within_fallback = [
+                (e, wp, sp)
+                for e, wp, sp in projected
+                if _screen_distance(mouse, sp) <= SNAP_RADIUS_FALLBACK_PIXELS
+            ]
+            if not within_fallback:
+                self.clear_lock()
+                return None
+            best_entry, best_world, _ = min(within_fallback, key=key)
+        else:
+            best_entry, best_world, _ = min(within_radius, key=key)
 
         # Establish lock (MEASUREMENT only)
         if use_hover_lock:
@@ -219,6 +228,92 @@ class SnapResolver:
             self._lock_origin_screen_pos = mouse
 
         return self._make_result(best_entry, best_world, instance_id)
+
+    def resolve_measurement(
+        self,
+        pick_result: PickResult | None,
+        mouse_screen_pos: tuple[int, int],
+        part: PartDefinition | None,
+        instance_transform: np.ndarray,
+        instance_id: Any,
+        project_to_screen: ProjectToScreen,
+        brep_edge_index: int | None = None,
+    ) -> tuple[SnapResult | None, list[Point3]]:
+        """Resolve snap for measurement mode.
+
+        Returns:
+            (best_snap, candidate_world_positions) for the hovered topology.
+        """
+        if pick_result is None or part is None:
+            self.clear_lock()
+            return None, []
+
+        if self._locked_instance_id is not None and self._locked_instance_id != instance_id:
+            self.clear_lock()
+
+        mouse = (float(mouse_screen_pos[0]), float(mouse_screen_pos[1]))
+
+        candidates = self._collect_candidates_measurement(pick_result, part, brep_edge_index)
+        if not candidates:
+            self.clear_lock()
+            return None, []
+
+        projected: list[tuple[POIEntry, Point3, tuple[float, float]]] = []
+        for entry in candidates:
+            world_pos = entry.to_world(instance_transform)
+            screen = project_to_screen(world_pos)
+            if screen is not None:
+                projected.append((entry, world_pos, screen))
+
+        if not projected:
+            self.clear_lock()
+            return None, []
+
+        all_world: list[Point3] = [wp for _, wp, _ in projected]
+
+        def key(item: tuple[POIEntry, Point3, tuple[float, float]]) -> tuple[int, float]:
+            entry, _, screen_pos = item
+            rank = _PRIORITY_RANK.get(entry.poi_type, 999)
+            dist = _screen_distance(mouse, screen_pos)
+            return (rank, dist)
+
+        # Lock evaluation
+        if self._lock_origin_screen_pos is not None and self._locked_entry is not None:
+            if self._locked_instance_id == instance_id:
+                locked_rank = _PRIORITY_RANK.get(self._locked_entry.poi_type, 999)
+                locked_screen = project_to_screen(self._locked_world_pos) if self._locked_world_pos else None
+                locked_dist = _screen_distance(mouse, locked_screen) if locked_screen else float("inf")
+
+                for entry, _wp, sp in projected:
+                    if _screen_distance(mouse, sp) > SNAP_RADIUS_PIXELS:
+                        continue
+                    r = _PRIORITY_RANK.get(entry.poi_type, 999)
+                    d = _screen_distance(mouse, sp)
+                    if r < locked_rank and d < locked_dist:
+                        self.clear_lock()
+                        break
+
+                if self._lock_origin_screen_pos is not None:
+                    dist_from_origin = _screen_distance(mouse, self._lock_origin_screen_pos)
+                    poi_within_snap = (
+                        locked_screen is not None
+                        and _screen_distance(mouse, locked_screen) <= SNAP_RADIUS_PIXELS
+                    )
+                    if (dist_from_origin < LOCK_RADIUS_PIXELS or poi_within_snap) and self._locked_world_pos is not None:
+                        result = self._make_result(self._locked_entry, self._locked_world_pos, instance_id)
+                        return result, all_world
+                self.clear_lock()
+
+        best_entry, best_world, _ = min(projected, key=key)
+
+        self._locked_instance_id = instance_id
+        self._locked_topology_type = best_entry.topology_type
+        self._locked_topology_index = best_entry.topology_index
+        self._locked_entry = best_entry
+        self._locked_world_pos = best_world
+        self._lock_origin_screen_pos = mouse
+
+        return self._make_result(best_entry, best_world, instance_id), all_world
 
     def _collect_candidates(self, pick_result: PickResult, part: PartDefinition) -> list[POIEntry]:
         """Collect POI candidates based on pick mode and topology."""
@@ -239,6 +334,53 @@ class SnapResolver:
             return [p for p in pois if p.topology_type == POITopologyType.FACE and p.topology_index == pick_result.face_index]
 
         return []
+
+    def _collect_candidates_measurement(
+        self,
+        pick_result: PickResult,
+        part: PartDefinition,
+        brep_edge_index: int | None = None,
+    ) -> list[POIEntry]:
+        """Collect measurement candidates for the hovered topology.
+
+        Edge pick indices from the pick buffer are boundary-polyline indices,
+        not BRep edge indices.  The caller must resolve the mapping and pass
+        the correct ``brep_edge_index``.  Vertex endpoints of the edge are
+        included automatically.
+        """
+        if pick_result.mode == PickMode.EDGE:
+            pois = get_or_build_pois(self._poi_cache, part)
+            if brep_edge_index is None:
+                return [
+                    p for p in pois
+                    if p.topology_type in (POITopologyType.EDGE, POITopologyType.VERTEX)
+                ]
+            result = [
+                p for p in pois
+                if p.topology_type == POITopologyType.EDGE and p.topology_index == brep_edge_index
+            ]
+            brep = part.brep
+            if brep_edge_index < len(brep.edges):
+                edge = brep.edges[brep_edge_index]
+                if edge.polyline and len(edge.polyline) >= 2:
+                    endpoints = (edge.polyline[0], edge.polyline[-1])
+                    seen = {(e.topology_type, e.topology_index) for e in result}
+                    for p in pois:
+                        if p.topology_type != POITopologyType.VERTEX:
+                            continue
+                        if (p.topology_type, p.topology_index) in seen:
+                            continue
+                        for ep in endpoints:
+                            dx = p.position[0] - ep[0]
+                            dy = p.position[1] - ep[1]
+                            dz = p.position[2] - ep[2]
+                            if dx * dx + dy * dy + dz * dz < _VERTEX_MATCH_TOL_SQ:
+                                result.append(p)
+                                seen.add((p.topology_type, p.topology_index))
+                                break
+            return result
+
+        return self._collect_candidates(pick_result, part)
 
     def _make_result(self, entry: POIEntry, world_pos: Point3, instance_id: Any) -> SnapResult:
         return SnapResult(
