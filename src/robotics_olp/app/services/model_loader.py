@@ -146,7 +146,7 @@ def _load_iges_as_assembly(
         raise ValueError(f"No geometry found in IGES file: {file_path}")
 
     _TOPOLOGY_LABELS = {
-        BodyTopology.SOLID: "Solid",
+        BodyTopology.SOLID: "body",
         BodyTopology.OPEN_SHELL: "Open shell",
         BodyTopology.FACE: "Face",
     }
@@ -167,7 +167,11 @@ def _load_iges_as_assembly(
         part = part.model_copy(
             update={
                 "metadata": part.metadata.model_copy(
-                    update={"topology": topology, "watertight": "Yes" if topology == BodyTopology.SOLID else "No"}
+                    update={
+                        "name": name,
+                        "topology": topology,
+                        "watertight": "Yes" if topology == BodyTopology.SOLID else "No",
+                    }
                 )
             }
         )

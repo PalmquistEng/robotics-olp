@@ -15,9 +15,10 @@ import numpy as np
 from robotics_olp.geometry.tessellation import mesh_shape
 from OCC.Core.TCollection import TCollection_AsciiString
 from OCC.Core.TDF import TDF_Label, TDF_LabelSequence, TDF_Tool
-from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
+from OCC.Core.TopoDS import TopoDS_Iterator, topods
 
 from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
@@ -275,6 +276,23 @@ def _has_faces(shape) -> bool:
     return exp.More()
 
 
+def _decompose_compound_into_bodies(shape) -> list:
+    """Expand a compound into individual solids, shells, and faces. Returns [] for non-compounds."""
+    if shape.ShapeType() != TopAbs_COMPOUND:
+        return []
+    bodies = []
+    it = TopoDS_Iterator(shape)
+    while it.More():
+        child = it.Value()
+        st = child.ShapeType()
+        if st in (TopAbs_SOLID, TopAbs_SHELL, TopAbs_FACE):
+            bodies.append(child)
+        elif st == TopAbs_COMPOUND:
+            bodies.extend(_decompose_compound_into_bodies(child))
+        it.Next()
+    return bodies
+
+
 def _process_simple_shape_label(
     label: TDF_Label,
     shape_tool: "XCAFDoc_ShapeTool",
@@ -284,10 +302,11 @@ def _process_simple_shape_label(
     instance_color_override: ColorRGBA | None,
     instance_name: str | None = None,
     part_progress: Callable[[], None] | None = None,
-) -> ComponentInstance | None:
-    """Build a ComponentInstance for a simple (non-assembly) shape label.
+) -> ComponentInstance | Assembly | None:
+    """Build a ComponentInstance (or Assembly for compounds) for a simple shape label.
 
-    Empty shapes (no faces) are silently skipped (returns ``None``).
+    If the shape is a COMPOUND with multiple bodies, splits into an Assembly
+    with body1, body2, etc. Empty shapes are silently skipped (returns ``None``).
     """
     if part_progress is not None:
         part_progress()
@@ -303,11 +322,43 @@ def _process_simple_shape_label(
         _log.debug("Skipping empty shape (no faces): %s", _label_entry(label))
         return None
 
+    # COMPOUND with multiple bodies → split into Assembly (body1, body2, ...)
+    bodies = _decompose_compound_into_bodies(local_shape)
+    if len(bodies) > 1:
+        nodes: list[ComponentInstance] = []
+        base_name = instance_name or _get_label_name(label) or "Compound"
+        for i, body in enumerate(bodies):
+            if not _has_faces(body):
+                continue
+            cache_key = f"{_label_entry(label)}_body{i}"
+            if cache_key not in cache:
+                mesh_shape(body)
+                part_def = build_part_with_xcaf_colors(
+                    body, label, shape_tool, color_tool,
+                )
+                part_def = part_def.model_copy(
+                    update={"metadata": part_def.metadata.model_copy(update={"name": f"body{i + 1}"})}
+                )
+                cache[cache_key] = part_def
+            part = cache[cache_key]
+            nodes.append(ComponentInstance(
+                name=f"body{i + 1}",
+                part=part,
+                transform=world_transform,
+                color_override=instance_color_override,
+            ))
+        if not nodes:
+            return None
+        return Assembly(name=base_name, nodes=nodes)
+
+    # Unwrap single-body compound so metadata reports the real body type
+    effective_shape = bodies[0] if len(bodies) == 1 else local_shape
+
     cache_key = _label_entry(label)
     if cache_key not in cache:
-        mesh_shape(local_shape)
+        mesh_shape(effective_shape)
         part_def = build_part_with_xcaf_colors(
-            local_shape, label, shape_tool, color_tool,
+            effective_shape, label, shape_tool, color_tool,
         )
         definition_name = _get_label_name(label)
         if definition_name:
