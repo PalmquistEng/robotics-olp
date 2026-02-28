@@ -18,7 +18,7 @@ from robotics_olp.domain.model.file_metadata import FileMetadata
 from robotics_olp.domain.services.model_summary import compute_model_summary
 from typing import Callable
 
-from robotics_olp.domain.model.brep_model import BodyTopology
+from robotics_olp.domain.model.brep_model import BodyTopology, WatertightStatus
 from robotics_olp.geometry.build_part import build_part_from_shape
 from robotics_olp.geometry.iges import (
     IGESTopologyStats,
@@ -170,7 +170,7 @@ def _load_iges_as_assembly(
                     update={
                         "name": name,
                         "topology": topology,
-                        "watertight": "Yes" if topology == BodyTopology.SOLID else "No",
+                        "watertight": WatertightStatus.YES if topology == BodyTopology.SOLID else WatertightStatus.NO,
                     }
                 )
             }

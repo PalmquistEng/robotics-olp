@@ -20,6 +20,7 @@ from OCC.Core.TDF import TDF_Label
 from OCC.Core.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_WIRE
 from OCC.Core.TopoDS import TopoDS_Shape
 
+from robotics_olp.domain.model.brep_model import BodyType, WatertightStatus
 from robotics_olp.domain.model.part import PartDefinition, PartMetadata
 from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.visual import VisualProperties
@@ -36,20 +37,20 @@ _FALLBACK_GREY: ColorRGBA = (0.65, 0.65, 0.65, 1.0)
 # OCC works in mm; volume_m3 needs conversion: 1 mm³ = 1e-9 m³
 _MM3_TO_M3 = 1e-9
 
-_SHAPE_TYPE_NAMES = {
-    TopAbs_SOLID: "Solid",
-    TopAbs_SHELL: "Shell",
-    TopAbs_FACE: "Face",
-    TopAbs_WIRE: "Wire",
-    TopAbs_COMPOUND: "Compound",
+_SHAPE_TYPE_MAP = {
+    TopAbs_SOLID: BodyType.SOLID,
+    TopAbs_SHELL: BodyType.SHELL,
+    TopAbs_FACE: BodyType.FACE,
+    TopAbs_WIRE: BodyType.WIRE,
+    TopAbs_COMPOUND: BodyType.COMPOUND,
 }
 
 
 def _shape_metadata(shape: TopoDS_Shape) -> PartMetadata:
     """Body type and watertight from OCC shape."""
     st = shape.ShapeType()
-    body_type = _SHAPE_TYPE_NAMES.get(st, "Unknown")
-    watertight = "Yes" if st == TopAbs_SOLID else "No"
+    body_type = _SHAPE_TYPE_MAP.get(st, BodyType.UNKNOWN)
+    watertight = WatertightStatus.YES if st == TopAbs_SOLID else WatertightStatus.NO
     return PartMetadata(body_type=body_type, watertight=watertight)
 
 

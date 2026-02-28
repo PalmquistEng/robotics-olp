@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from robotics_olp.domain.model.selection import DragAction
 from PySide6.QtGui import QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
@@ -30,7 +31,7 @@ class PandaViewport(QWidget):
         super().__init__(parent)
         self._image: QImage | None = None
         self._viewer: OffscreenPandaViewer | None = None
-        self._drag_action: str | None = None
+        self._drag_action: DragAction | None = None
         self._last_pos: tuple[float, float] | None = None
         self._press_pos: tuple[float, float] | None = None
         self._size_dirty = False
@@ -87,9 +88,9 @@ class PandaViewport(QWidget):
         pos = (event.position().x(), event.position().y())
         self._press_pos = pos
         if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_action = "orbit"
+            self._drag_action = DragAction.ORBIT
         elif event.button() == Qt.MouseButton.RightButton:
-            self._drag_action = "pan"
+            self._drag_action = DragAction.PAN
         else:
             self._drag_action = None
         self._last_pos = pos
@@ -106,9 +107,9 @@ class PandaViewport(QWidget):
             dx = (x - self._last_pos[0]) / half_w
             dy = -(y - self._last_pos[1]) / half_h
 
-            if self._drag_action == "orbit":
+            if self._drag_action == DragAction.ORBIT:
                 self._viewer.orbit(dx, dy)
-            elif self._drag_action == "pan":
+            elif self._drag_action == DragAction.PAN:
                 self._viewer.pan(dx, dy)
 
             self._last_pos = (x, y)

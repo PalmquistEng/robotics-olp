@@ -13,8 +13,10 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import (
     InspectionMode,
     PickResult,
+    ProjectionMode,
     SelectionScope,
     ViewMode,
+    ViewPreset,
     VisibilityMode,
 )
 from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
@@ -96,7 +98,9 @@ class MainController(
         # Sync viewer projection to match the UI default (Orthographic checked on startup)
         checked = self._window.projection_group.checkedAction()
         if checked:
-            self._viewer.set_orthographic(checked.text() == "Orthographic")
+            mode = checked.data()
+            if isinstance(mode, ProjectionMode):
+                self._viewer.set_orthographic(mode == ProjectionMode.ORTHOGRAPHIC)
 
     def _connect_signals(self) -> None:
         """Wire window and viewport signals to controller methods."""
@@ -281,15 +285,16 @@ class MainController(
         self._viewer.fit_all()
 
     def _on_projection_changed(self, action: QAction) -> None:
-        ortho = action.text() == "Orthographic"
-        self._viewer.set_orthographic(ortho)
-        label = "Orthographic" if ortho else "Perspective"
-        self._window.widget.statusBar().showMessage(f"Projection: {label}", 3000)
+        mode = action.data()
+        if isinstance(mode, ProjectionMode):
+            ortho = mode == ProjectionMode.ORTHOGRAPHIC
+            self._viewer.set_orthographic(ortho)
+            self._window.widget.statusBar().showMessage(f"Projection: {mode.value}", 3000)
 
     def _on_view_preset(self, action: QAction) -> None:
-        name = action.data()
-        if name:
-            self._viewer.set_view_preset(name)
+        preset = action.data()
+        if isinstance(preset, ViewPreset):
+            self._viewer.set_view_preset(preset)
             self._window.widget.statusBar().showMessage(f"View: {action.text()}", 3000)
 
     def _on_view_mode_changed(self, action: QAction) -> None:

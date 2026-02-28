@@ -183,8 +183,8 @@ class PropertiesMixin:
 
         # Model Information
         model_info = PropertySection("Model Information")
-        model_info.add_row("Body Type", instance.part.metadata.body_type or "—")
-        model_info.add_row("Watertight", instance.part.metadata.watertight or "—")
+        model_info.add_row("Body Type", (instance.part.metadata.body_type.value if instance.part.metadata.body_type else "—"))
+        model_info.add_row("Watertight", (instance.part.metadata.watertight.value if instance.part.metadata.watertight else "—"))
         self._window.property_panel.add_section(model_info)
 
     def _build_face_properties(

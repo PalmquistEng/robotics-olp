@@ -52,7 +52,7 @@ class MainWindow:
 
         self.viewport = self._replace_viewport_placeholder()
 
-    _VIEW_PRESETS = [
+    _VIEW_PRESETS: list[tuple[str, str]] = [
         ("Front", ""),
         ("Back", ""),
         ("Right", ""),
@@ -78,23 +78,27 @@ class MainWindow:
         toolbar.addSeparator()
 
         # --- Perspective / Orthographic toggle ---
+        from robotics_olp.domain.model.selection import ProjectionMode
+
         proj_group = QActionGroup(self._window)
         proj_group.setExclusive(True)
 
         proj_menu = QMenu(self._window)
-        persp_action = QAction("Perspective", self._window)
+        persp_action = QAction(ProjectionMode.PERSPECTIVE.value, self._window)
         persp_action.setCheckable(True)
+        persp_action.setData(ProjectionMode.PERSPECTIVE)
         proj_group.addAction(persp_action)
         proj_menu.addAction(persp_action)
 
-        ortho_action = QAction("Orthographic", self._window)
+        ortho_action = QAction(ProjectionMode.ORTHOGRAPHIC.value, self._window)
         ortho_action.setCheckable(True)
         ortho_action.setChecked(True)
+        ortho_action.setData(ProjectionMode.ORTHOGRAPHIC)
         proj_group.addAction(ortho_action)
         proj_menu.addAction(ortho_action)
 
         proj_button = QToolButton()
-        proj_button.setText("Orthographic")
+        proj_button.setText(ProjectionMode.ORTHOGRAPHIC.value)
         proj_button.setMenu(proj_menu)
         proj_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         proj_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
@@ -105,10 +109,21 @@ class MainWindow:
         toolbar.addSeparator()
 
         # --- View presets dropdown ---
+        from robotics_olp.domain.model.selection import ViewPreset
+
+        _PRESET_ORDER = [
+            ViewPreset.FRONT,
+            ViewPreset.BACK,
+            ViewPreset.RIGHT,
+            ViewPreset.LEFT,
+            ViewPreset.TOP,
+            ViewPreset.BOTTOM,
+            ViewPreset.ISOMETRIC,
+        ]
         view_menu = QMenu(self._window)
-        for label, shortcut in self._VIEW_PRESETS:
+        for preset, (label, shortcut) in zip(_PRESET_ORDER, self._VIEW_PRESETS):
             action = QAction(label, self._window)
-            action.setData(label.lower())
+            action.setData(preset)
             if shortcut:
                 action.setShortcut(shortcut)
             view_menu.addAction(action)

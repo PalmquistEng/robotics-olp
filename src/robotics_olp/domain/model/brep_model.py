@@ -38,6 +38,24 @@ class BodyTopology(str, Enum):
     UNKNOWN = "unknown"
 
 
+class BodyType(str, Enum):
+    """OCC shape type for part metadata (Solid, Shell, Face, …)."""
+
+    SOLID = "Solid"
+    SHELL = "Shell"
+    FACE = "Face"
+    WIRE = "Wire"
+    COMPOUND = "Compound"
+    UNKNOWN = "Unknown"
+
+
+class WatertightStatus(str, Enum):
+    """Whether a part is watertight (closed solid)."""
+
+    YES = "Yes"
+    NO = "No"
+
+
 class SurfaceType(str, Enum):
     """Surface type for B-Rep faces."""
 

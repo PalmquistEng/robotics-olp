@@ -43,7 +43,7 @@ from robotics_olp.domain.model.poi import POIGeometryCache, POIEntry
 from robotics_olp.domain.services.poi_cache import get_or_build_pois
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.core_types import Point3
-from robotics_olp.domain.model.selection import InspectionMode, PickMode, PickResult, ViewMode
+from robotics_olp.domain.model.selection import InspectionMode, PickMode, PickResult, ViewMode, ViewPreset
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.highlight_manager import HighlightManager
 from robotics_olp.infrastructure.panda3d.line_geom import build_vertex_marker_geom
@@ -563,19 +563,19 @@ class OffscreenPandaViewer(ShowBase):
             self._pick_buffer.update_lens(lens)
         self.update_camera()
 
-    _VIEW_PRESETS: dict[str, tuple[float, float]] = {
-        "front": (0.0, 0.0),
-        "back": (180.0, 0.0),
-        "right": (90.0, 0.0),
-        "left": (-90.0, 0.0),
-        "top": (0.0, 89.0),
-        "bottom": (0.0, -89.0),
-        "isometric": (45.0, 35.264),
+    _VIEW_PRESETS: dict[ViewPreset, tuple[float, float]] = {
+        ViewPreset.FRONT: (0.0, 0.0),
+        ViewPreset.BACK: (180.0, 0.0),
+        ViewPreset.RIGHT: (90.0, 0.0),
+        ViewPreset.LEFT: (-90.0, 0.0),
+        ViewPreset.TOP: (0.0, 89.0),
+        ViewPreset.BOTTOM: (0.0, -89.0),
+        ViewPreset.ISOMETRIC: (45.0, 35.264),
     }
 
-    def set_view_preset(self, name: str) -> None:
+    def set_view_preset(self, preset: ViewPreset) -> None:
         """Set camera to a named standard view and fit the model."""
-        yaw, pitch = self._VIEW_PRESETS[name]
+        yaw, pitch = self._VIEW_PRESETS[preset]
         self.cam_yaw = yaw
         self.cam_pitch = pitch
         self.fit_all()

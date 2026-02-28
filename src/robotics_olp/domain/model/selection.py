@@ -45,6 +45,32 @@ class ViewMode(Enum):
     HLR = 3  # Hidden line removed: depth-only mesh, visible edges only
 
 
+class ProjectionMode(str, Enum):
+    """Camera projection: orthographic or perspective."""
+
+    ORTHOGRAPHIC = "Orthographic"
+    PERSPECTIVE = "Perspective"
+
+
+class DragAction(str, Enum):
+    """Viewport mouse-drag action: orbit or pan."""
+
+    ORBIT = "orbit"
+    PAN = "pan"
+
+
+class ViewPreset(str, Enum):
+    """Standard camera view presets (front, back, right, etc.)."""
+
+    FRONT = "front"
+    BACK = "back"
+    RIGHT = "right"
+    LEFT = "left"
+    TOP = "top"
+    BOTTOM = "bottom"
+    ISOMETRIC = "isometric"
+
+
 class PickMode(Enum):
     INSTANCE = 1
     FACE = 2
