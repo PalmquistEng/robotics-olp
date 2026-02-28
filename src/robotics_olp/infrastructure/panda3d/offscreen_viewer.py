@@ -47,8 +47,10 @@ from robotics_olp.domain.model.selection import InspectionMode, PickMode, PickRe
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.highlight_manager import HighlightManager
 from robotics_olp.infrastructure.panda3d.line_geom import build_vertex_marker_geom
+from robotics_olp.infrastructure.panda3d.outline_buffer import OutlineBuffer
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
     MAIN_CAMERA_MASK,
+    OUTLINE_CAMERA_MASK,
     PICK_CAMERA_MASK,
     PickBuffer,
 )
@@ -143,6 +145,7 @@ class OffscreenPandaViewer(ShowBase):
         self._hover_highlight_np: NodePath = self.render.attachNewNode("hover_highlight")
         self._hover_highlight_np.show(MAIN_CAMERA_MASK)
         self._hover_highlight_np.hide(PICK_CAMERA_MASK)
+        self._hover_highlight_np.hide(OUTLINE_CAMERA_MASK)
         self._hover_highlight_np.node().setBounds(OmniBoundingVolume())
         self._hover_highlight_np.node().setFinal(True)
         self._hover_instance_id: UUID | None = None
@@ -150,6 +153,7 @@ class OffscreenPandaViewer(ShowBase):
         self._selection_highlight_np: NodePath = self.render.attachNewNode("selection_highlight")
         self._selection_highlight_np.show(MAIN_CAMERA_MASK)
         self._selection_highlight_np.hide(PICK_CAMERA_MASK)
+        self._selection_highlight_np.hide(OUTLINE_CAMERA_MASK)
         self._selection_highlight_np.node().setBounds(OmniBoundingVolume())
         self._selection_highlight_np.node().setFinal(True)
         self._selection_instance_id: UUID | None = None
@@ -157,12 +161,14 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_hover_np: NodePath = self.render.attachNewNode("assembly_hover")
         self._assembly_hover_np.show(MAIN_CAMERA_MASK)
         self._assembly_hover_np.hide(PICK_CAMERA_MASK)
+        self._assembly_hover_np.hide(OUTLINE_CAMERA_MASK)
         self._assembly_hover_np.node().setBounds(OmniBoundingVolume())
         self._assembly_hover_np.node().setFinal(True)
 
         self._snap_markers_np: NodePath = self.render.attachNewNode("snap_markers")
         self._snap_markers_np.show(MAIN_CAMERA_MASK)
         self._snap_markers_np.hide(PICK_CAMERA_MASK)
+        self._snap_markers_np.hide(OUTLINE_CAMERA_MASK)
         self._snap_markers_np.node().setBounds(OmniBoundingVolume())
         self._snap_markers_np.node().setFinal(True)
 
@@ -188,6 +194,17 @@ class OffscreenPandaViewer(ShowBase):
             main_lens=self.camLens,
             width=width,
             height=height,
+        )
+
+        self._outline_buffer = OutlineBuffer(
+            engine=self.graphicsEngine,
+            pipe=self.pipe,
+            host=self._buffer,
+            render=self.render,
+            main_lens=self.camLens,
+            width=width,
+            height=height,
+            config=self._config.highlight,
         )
 
     # -- Offscreen buffer --------------------------------------------------
@@ -336,6 +353,7 @@ class OffscreenPandaViewer(ShowBase):
 
         self._gizmo.recreate_display_region(self._buffer, width, height)
         self._pick_buffer.resize(self._buffer, width, height)
+        self._outline_buffer.resize(self._buffer, width, height)
 
     def get_qimage(self) -> QImage | None:
         """Render one frame and return it as a QImage (BGRA, top-to-bottom)."""
@@ -392,6 +410,8 @@ class OffscreenPandaViewer(ShowBase):
         if self._last_fit_radius is not None:
             self._update_lens_near_far(self._last_fit_radius)
         self._gizmo.sync_rotation(self.cam_yaw, self.cam_pitch)
+        if hasattr(self, "_outline_buffer"):
+            self._outline_buffer.sync_camera(self.cam)
 
     def orbit(self, dx: float, dy: float) -> None:
         """Rotate camera around target.  *dx*/*dy* are normalised deltas."""
@@ -455,17 +475,17 @@ class OffscreenPandaViewer(ShowBase):
         avoid clipping when zoomed into very small models.
         """
         dist = self.cam_distance
-        diag = radius * 2.0
         if self.is_orthographic:
-            near = max(diag * 1e-4, (dist - radius) * 0.02)
-            far = (dist + radius) * 2.0
+            near = max(dist * 0.001, (dist - radius) * 0.005)
+            far = (dist + radius) * 3.0
         else:
-            near = max(diag * 1e-4, (dist - radius) * 0.05)
-            far = (dist + radius) * 1.5
+            near = max(dist * 0.001, (dist - radius) * 0.005)
+            far = (dist + radius) * 2.0
         near = max(near, 1e-6)
         far = max(far, near * 10.0)
         self.camLens.setNearFar(near, far)
         self._pick_buffer.update_lens(self.camLens)
+        self._outline_buffer.update_lens(self.camLens)
 
     def _update_ground_shadow(self, min_pt, max_pt, radius: float) -> None:
         """Position and scale the ground shadow oval beneath the model."""
@@ -561,6 +581,7 @@ class OffscreenPandaViewer(ShowBase):
         else:
             lens.setNearFar(c.near, c.far)
             self._pick_buffer.update_lens(lens)
+            self._outline_buffer.update_lens(lens)
         self.update_camera()
 
     _VIEW_PRESETS: dict[ViewPreset, tuple[float, float]] = {
@@ -659,10 +680,12 @@ class OffscreenPandaViewer(ShowBase):
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
         """Apply ghost mode: instances in *ghosted_ids* get reduced opacity; others normal."""
         self._renderer.set_ghosted_instances(ghosted_ids)
+        self._outline_buffer.set_active(bool(ghosted_ids))
 
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate."""
         self._renderer.set_isolated_instances(visible_ids)
+        self._outline_buffer.set_active(False)
 
     def set_inspection_mode(self, mode: InspectionMode, active_id: UUID | None) -> None:
         """Set inspection mode: active instance drawn transparent when ON (instance scope only)."""
@@ -831,6 +854,25 @@ class OffscreenPandaViewer(ShowBase):
                 return result
         return None
 
+    def pick_hover_topology(
+        self,
+        x: int,
+        y: int,
+        face_result: PickResult | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> PickResult | None:
+        """Fast hover pick: edge only, reusing a pre-computed face result.
+
+        Skips the vertex pass (only useful on click) and avoids a
+        redundant face GPU pass when the caller already has a face hit.
+        """
+        if cancelled is not None and cancelled():
+            return None
+        edge = self.pick(x, y, PickMode.EDGE)
+        if edge is not None:
+            return edge
+        return face_result
+
     def pick_all(
         self,
         x: int,
@@ -986,5 +1028,7 @@ class OffscreenPandaViewer(ShowBase):
     def shutdown(self) -> None:
         """Stop rendering. Called before process exit."""
         self.taskMgr.stop()
+        if hasattr(self, "_outline_buffer"):
+            self._outline_buffer.destroy()
         if hasattr(self, "_pick_buffer"):
             self._pick_buffer.destroy()

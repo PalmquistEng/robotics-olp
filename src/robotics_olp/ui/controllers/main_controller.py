@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from enum import Enum
+from typing import TYPE_CHECKING, TypeVar
+
+E = TypeVar("E", bound=Enum)
 
 from PySide6.QtCore import QEvent, QObject, QThread, Qt
 from PySide6.QtGui import QAction, QMouseEvent, QStandardItem, QStandardItemModel
@@ -98,9 +101,24 @@ class MainController(
         # Sync viewer projection to match the UI default (Orthographic checked on startup)
         checked = self._window.projection_group.checkedAction()
         if checked:
-            mode = checked.data()
-            if isinstance(mode, ProjectionMode):
+            mode = self._resolve_enum(checked.data(), ProjectionMode)
+            if mode is not None:
                 self._viewer.set_orthographic(mode == ProjectionMode.ORTHOGRAPHIC)
+
+    @staticmethod
+    def _resolve_enum(raw: object, enum_cls: type[E]) -> E | None:
+        """Reconstruct an enum from QAction.data().
+
+        PySide6 downcasts ``str``-based enums (``class Foo(str, Enum)``)
+        to plain ``str`` when stored in a QVariant via ``setData()``.
+        This helper converts the plain string back to the enum member.
+        """
+        if isinstance(raw, enum_cls):
+            return raw
+        try:
+            return enum_cls(raw)
+        except (ValueError, KeyError):
+            return None
 
     def _connect_signals(self) -> None:
         """Wire window and viewport signals to controller methods."""
@@ -285,17 +303,19 @@ class MainController(
         self._viewer.fit_all()
 
     def _on_projection_changed(self, action: QAction) -> None:
-        mode = action.data()
-        if isinstance(mode, ProjectionMode):
-            ortho = mode == ProjectionMode.ORTHOGRAPHIC
-            self._viewer.set_orthographic(ortho)
-            self._window.widget.statusBar().showMessage(f"Projection: {mode.value}", 3000)
+        mode = self._resolve_enum(action.data(), ProjectionMode)
+        if mode is None:
+            return
+        ortho = mode == ProjectionMode.ORTHOGRAPHIC
+        self._viewer.set_orthographic(ortho)
+        self._window.widget.statusBar().showMessage(f"Projection: {mode.value}", 3000)
 
     def _on_view_preset(self, action: QAction) -> None:
-        preset = action.data()
-        if isinstance(preset, ViewPreset):
-            self._viewer.set_view_preset(preset)
-            self._window.widget.statusBar().showMessage(f"View: {action.text()}", 3000)
+        preset = self._resolve_enum(action.data(), ViewPreset)
+        if preset is None:
+            return
+        self._viewer.set_view_preset(preset)
+        self._window.widget.statusBar().showMessage(f"View: {action.text()}", 3000)
 
     def _on_view_mode_changed(self, action: QAction) -> None:
         mode = action.data()

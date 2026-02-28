@@ -135,16 +135,6 @@ def transition(
 
     # --- Empty click (CLICK_EMPTY or VIEWPORT_PICK with no result) ---
     def _handle_empty_click() -> SelectionTransition:
-        if scope == SelectionScope.INSTANCE and active_node_id is not None:
-            return SelectionTransition(
-                scope=SelectionScope.INSTANCE,
-                active_node_id=active_node_id,
-                visibility_mode=visibility_mode,
-                inspection_mode=inspection_mode,
-                actions=[
-                    (Action.SET_SELECTION_HIGHLIGHT, None),
-                ],
-            )
         return go_global(
             (Action.APPLY_ISOLATE, None),
             (Action.APPLY_GHOST, None),

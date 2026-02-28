@@ -532,3 +532,104 @@ void main() {
     p3d_FragColor = vColor;
 }
 """
+
+# ---------------------------------------------------------------------------
+# Selection outline — screen-space mask + edge-detection composite
+# ---------------------------------------------------------------------------
+
+OUTLINE_MASK_VERT = """#version 410
+
+uniform mat4 p3d_ModelViewProjectionMatrix;
+
+in vec4 p3d_Vertex;
+
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+}
+"""
+
+OUTLINE_MASK_FRAG = """#version 410
+
+out vec4 p3d_FragColor;
+
+void main() {
+    p3d_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
+}
+"""
+
+OUTLINE_DISCARD_FRAG = """#version 410
+
+out vec4 p3d_FragColor;
+
+void main() {
+    discard;
+}
+"""
+
+OUTLINE_COMPOSITE_VERT = """#version 410
+
+in vec4 p3d_Vertex;
+
+out vec2 vUV;
+
+void main() {
+    gl_Position = p3d_Vertex;
+    vUV = p3d_Vertex.xy * 0.5 + 0.5;
+}
+"""
+
+OUTLINE_COMPOSITE_FRAG = """#version 410
+
+uniform sampler2D u_mask_tex;
+uniform vec4 u_outline_color;
+uniform float u_thickness_px;
+uniform vec4 u_glow_color;
+uniform float u_glow_radius;
+uniform vec2 u_viewport_size;
+uniform vec2 u_tex_scale;
+
+in vec2 vUV;
+out vec4 p3d_FragColor;
+
+const int MAX_RADIUS = 12;
+
+void main() {
+    vec2 maskUV = vUV * u_tex_scale;
+    vec2 texel = u_tex_scale / u_viewport_size;
+    float center = texture(u_mask_tex, maskUV).r;
+
+    // Inside the selected object — nothing to draw.
+    if (center > 0.5) discard;
+
+    float totalR = u_thickness_px + u_glow_radius;
+    float minDist = totalR + 1.0;
+
+    for (int dy = -MAX_RADIUS; dy <= MAX_RADIUS; dy++) {
+        for (int dx = -MAX_RADIUS; dx <= MAX_RADIUS; dx++) {
+            float d = length(vec2(float(dx), float(dy)));
+            if (d > totalR + 0.5 || d < 0.5) continue;
+            vec2 uv = maskUV + vec2(float(dx), float(dy)) * texel;
+            if (texture(u_mask_tex, uv).r > 0.5) {
+                minDist = min(minDist, d);
+            }
+        }
+    }
+
+    if (minDist > totalR + 0.5) discard;
+
+    // Hard outline zone: 0..u_thickness_px
+    float hardEdge = smoothstep(u_thickness_px - 0.5, u_thickness_px + 0.5, minDist);
+    float hardAlpha = (1.0 - hardEdge) * u_outline_color.a;
+
+    // Soft glow zone: u_thickness_px..totalR
+    float glowDist = max(minDist - u_thickness_px, 0.0) / max(u_glow_radius, 0.001);
+    float glowFade = (1.0 - glowDist) * (1.0 - glowDist);
+    float glowAlpha = clamp(glowFade, 0.0, 1.0) * u_glow_color.a;
+
+    // Composite: hard outline over glow
+    vec3 col = mix(u_glow_color.rgb, u_outline_color.rgb, hardAlpha);
+    float alpha = max(hardAlpha, glowAlpha);
+
+    p3d_FragColor = vec4(col, alpha);
+}
+"""

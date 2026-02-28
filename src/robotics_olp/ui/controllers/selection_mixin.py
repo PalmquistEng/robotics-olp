@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QPoint
+from PySide6.QtCore import QCoreApplication, QEventLoop, QItemSelectionModel, QModelIndex, Qt, QPoint
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode, InspectionMode
@@ -20,7 +20,7 @@ from robotics_olp.ui.widgets.selection_popup import show_selection_popup
 class SelectionMixin:
     """Mixin providing selection state machine, viewport hover/pick, ghost, isolate."""
 
-    _HOVER_INTERVAL_S = 0.033  # ~30 Hz
+    _HOVER_INTERVAL_S = 0.016  # ~60 Hz
     _hover_processing = False
 
     @staticmethod
@@ -108,7 +108,15 @@ class SelectionMixin:
                 self._last_hover_result = None
             case Action.CLEAR_TREE_SELECTION:
                 self._set_selected_tree_item(None)
-                self._window.assembly_tree.clearSelection()
+                tree = self._window.assembly_tree
+                self._selecting_from_viewport = True
+                try:
+                    tree.selectionModel().setCurrentIndex(
+                        QModelIndex(), QItemSelectionModel.SelectionFlag.Clear,
+                    )
+                    tree.clearSelection()
+                finally:
+                    self._selecting_from_viewport = False
             case Action.SYNC_TREE_TO_INSTANCE:
                 self._select_tree_instance(payload)
                 self._set_selected_tree_item(self._instance_items.get(payload))
@@ -176,8 +184,10 @@ class SelectionMixin:
                 self._sync_tree_hover_from_viewport(face_pre)
                 self._last_hover_result = face_pre
                 return
-            result = self._viewer.pick_topology_priority(
-                px, py, cancelled=self._nav_cancelled,
+            result = self._viewer.pick_hover_topology(
+                px, py,
+                face_result=face_pre,
+                cancelled=self._nav_cancelled,
             )
             if self._window.viewport.is_navigating:
                 return

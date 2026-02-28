@@ -166,6 +166,10 @@ class ViewerHighlightConfig(StrictBaseModel):
     ghost_edges: bool = True  # When True, dim and thin edges on ghosted instances; when False, ghost faces only
     ghost_edge_color: ColorRGBA = (0.18, 0.18, 0.22, 1.0)  # Dimmed edges on ghosted instances (if ghost_edges)
     ghost_edge_thickness: float = 1.0  # Pixel width for edges on ghosted instances (if ghost_edges)
+    selection_outline_color: ColorRGBA = (1.0, 1.0, 1.0, 1.0)  # White contour
+    selection_outline_thickness: float = 2.0  # Hard outline width in pixels
+    selection_glow_radius: float = 5.0  # Soft glow radius beyond the hard outline
+    selection_glow_color: ColorRGBA = (0.6, 0.85, 1.0, 0.45)  # Pale blue glow
     inspection_alpha: float = 0.15  # Face opacity for selected instance in Inspection Mode (0.1–0.25)
     snap_marker_hover: ColorRGBA = (0.0, 1.0, 1.0, 1.0)  # Cyan for snap hover
     snap_marker_clicked: ColorRGBA = (1.0, 1.0, 1.0, 1.0)  # White for clicked points

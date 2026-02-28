@@ -50,6 +50,7 @@ from robotics_olp.infrastructure.panda3d.part_geometry import (
 from robotics_olp.infrastructure.panda3d.pick_buffer import (
     BOTH_CAMERA_MASK,
     MAIN_CAMERA_MASK,
+    OUTLINE_CAMERA_MASK,
     PICK_CAMERA_MASK,
 )
 from robotics_olp.infrastructure.panda3d.pick_registry import PickRegistry
@@ -185,7 +186,9 @@ class PandaAssemblyRenderer:
                 mesh_np.setShaderInput("u_use_base_color_override", 1.0)
 
         instance_np.show(BOTH_CAMERA_MASK)
+        instance_np.hide(OUTLINE_CAMERA_MASK)
         instance_np.setTag("pick", "on")
+        mesh_np.setTag("outline", "on")
 
         reg = self._pick_registry
         if reg is not None:
@@ -325,7 +328,7 @@ class PandaAssemblyRenderer:
         pick_np.setTag("pick", "overlay")
         pick_np.setShaderInput("u_is_pick_overlay", 2)
         pick_np.show(PICK_CAMERA_MASK)
-        pick_np.hide(BOTH_CAMERA_MASK & ~PICK_CAMERA_MASK)
+        pick_np.hide(MAIN_CAMERA_MASK | OUTLINE_CAMERA_MASK)
 
     def _build_vertex_pick_geom(self, instance: ComponentInstance, instance_np: NodePath) -> None:
         if self._pick_registry is None or not instance.part.brep.vertices:
@@ -344,7 +347,7 @@ class PandaAssemblyRenderer:
         pick_np.setShaderInput("u_is_pick_overlay", 3)
         pick_np.setShaderInput("u_point_size", 16.0)
         pick_np.show(PICK_CAMERA_MASK)
-        pick_np.hide(BOTH_CAMERA_MASK & ~PICK_CAMERA_MASK)
+        pick_np.hide(MAIN_CAMERA_MASK | OUTLINE_CAMERA_MASK)
 
     def get_instance_np(self, instance_id: UUID) -> NodePath | None:
         return self._instance_nodes.get(instance_id)
@@ -435,6 +438,7 @@ class PandaAssemblyRenderer:
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
         """Show only instances in *visible_ids*; hide the rest. None = clear isolate and show all."""
         self._isolated_ids = visible_ids
+        self._hide_all_from_outline()
         if self._view_mode == ViewMode.HLR:
             self._apply_hlr_to_all()
             return
@@ -514,13 +518,20 @@ class PandaAssemblyRenderer:
             return
         self.set_ghosted_instances(self._ghosted_ids)
 
+    def _hide_all_from_outline(self) -> None:
+        for np in self._instance_nodes.values():
+            np.hide(OUTLINE_CAMERA_MASK)
+
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
         if self._view_mode == ViewMode.HLR:
+            self._hide_all_from_outline()
             self._apply_hlr_to_all()
             return
         if self._isolated_ids is not None:
+            self._hide_all_from_outline()
             return
         if self._inspection_mode == InspectionMode.ON and self._active_node_id is not None:
+            self._hide_all_from_outline()
             alpha = float(self.config.highlight.inspection_alpha)
             default_edge_color = Vec4(*self.config.edges.color)
             default_edge_thickness = float(self.config.edges.thickness)
@@ -566,8 +577,10 @@ class PandaAssemblyRenderer:
             if np.getNumChildren() == 0:
                 continue
             mesh_np = np.getChild(0)
-            if instance_id in ghosted_ids:
-                np.show(PICK_CAMERA_MASK)  # Keep pickable so clicking switches focus
+            is_ghosted = instance_id in ghosted_ids
+            if is_ghosted:
+                np.show(PICK_CAMERA_MASK)
+                np.hide(OUTLINE_CAMERA_MASK)
                 mesh_np.setTransparency(TransparencyAttrib.MAlpha)
                 mesh_np.setDepthTest(True)
                 mesh_np.setDepthWrite(False)
@@ -575,6 +588,10 @@ class PandaAssemblyRenderer:
                 mesh_np.setShaderInput("u_ghost_color", ghost_color.getXyz())
             else:
                 np.show(PICK_CAMERA_MASK)
+                if ghosted_ids:
+                    np.show(OUTLINE_CAMERA_MASK)
+                else:
+                    np.hide(OUTLINE_CAMERA_MASK)
                 needs_transparency = self._instance_mesh_needs_transparency.get(
                     instance_id, False
                 )
@@ -597,7 +614,7 @@ class PandaAssemblyRenderer:
                 )
             if np.getNumChildren() > 1:
                 edge_np = np.getChild(1)
-                if instance_id in ghosted_ids:
+                if is_ghosted:
                     edge_np.setShaderInput("u_color", ghost_edge_color)
                     edge_np.setShaderInput("u_thickness_px", ghost_edge_thickness)
                     edge_visible = H.ghost_edges

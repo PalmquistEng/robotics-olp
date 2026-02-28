@@ -43,6 +43,7 @@ from robotics_olp.infrastructure.panda3d.shaders import (
 
 MAIN_CAMERA_MASK = BitMask32.bit(0)
 PICK_CAMERA_MASK = BitMask32.bit(1)
+OUTLINE_CAMERA_MASK = BitMask32.bit(2)
 BOTH_CAMERA_MASK = MAIN_CAMERA_MASK | PICK_CAMERA_MASK
 
 

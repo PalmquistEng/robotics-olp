@@ -70,8 +70,8 @@ class TestTransitionClickEmpty:
         assert t.scope == SelectionScope.GLOBAL
         assert t.active_node_id is None
 
-    def test_from_instance_click_empty_clears_topology_only(self, root_assembly_id, instance_id):
-        """CLICK_EMPTY in INSTANCE scope clears topology only; stays in INSTANCE; tree selection unchanged."""
+    def test_from_instance_click_empty_resets_to_global(self, root_assembly_id, instance_id):
+        """CLICK_EMPTY in INSTANCE scope fully resets to GLOBAL so re-selection works."""
         event = SelectionEvent(type=EventType.CLICK_EMPTY)
         t = transition(
             SelectionScope.INSTANCE,
@@ -82,15 +82,15 @@ class TestTransitionClickEmpty:
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
         )
-        assert t.scope == SelectionScope.INSTANCE
-        assert t.active_node_id == instance_id
+        assert t.scope == SelectionScope.GLOBAL
+        assert t.active_node_id is None
         assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
-        assert (Action.CLEAR_TREE_SELECTION, None) not in t.actions
+        assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
 
-    def test_from_instance_when_isolated_click_empty_clears_topology_only(
+    def test_from_instance_when_isolated_click_empty_resets_to_global(
         self, root_assembly_id, instance_id
     ):
-        """CLICK_EMPTY in INSTANCE+ISOLATED clears topology only; stays in INSTANCE."""
+        """CLICK_EMPTY in INSTANCE+ISOLATED fully resets to GLOBAL."""
         event = SelectionEvent(type=EventType.CLICK_EMPTY)
         t = transition(
             SelectionScope.INSTANCE,
@@ -101,10 +101,11 @@ class TestTransitionClickEmpty:
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
         )
-        assert t.scope == SelectionScope.INSTANCE
-        assert t.active_node_id == instance_id
-        assert t.visibility_mode == VisibilityMode.ISOLATED
+        assert t.scope == SelectionScope.GLOBAL
+        assert t.active_node_id is None
+        assert t.visibility_mode == VisibilityMode.NORMAL
         assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
+        assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
 
 
 class TestTransitionViewportPick:
@@ -124,8 +125,8 @@ class TestTransitionViewportPick:
         assert t.scope == SelectionScope.GLOBAL
         assert t.active_node_id is None
 
-    def test_none_result_from_instance_clears_topology_only(self, root_assembly_id, instance_id):
-        """Clicking empty in INSTANCE scope clears topology but stays in INSTANCE."""
+    def test_none_result_from_instance_resets_to_global(self, root_assembly_id, instance_id):
+        """Clicking empty in INSTANCE scope fully resets to GLOBAL so re-selection works."""
         event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=None)
         t = transition(
             SelectionScope.INSTANCE,
@@ -136,9 +137,10 @@ class TestTransitionViewportPick:
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
         )
-        assert t.scope == SelectionScope.INSTANCE
-        assert t.active_node_id == instance_id
+        assert t.scope == SelectionScope.GLOBAL
+        assert t.active_node_id is None
         assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
+        assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
 
     def test_global_instance_pick_goes_instance(self, root_assembly_id, instance_id):
         result = PickResult(mode=PickMode.INSTANCE, instance_id=instance_id)
