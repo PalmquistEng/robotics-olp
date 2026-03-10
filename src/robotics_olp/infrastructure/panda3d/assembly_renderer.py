@@ -244,12 +244,15 @@ class PandaAssemblyRenderer:
         # Restore color write and bin when not in HLR (mesh may have been depth-only)
         mesh_np.clearAttrib(ColorWriteAttrib.getClassType())
         mesh_np.clearAttrib(CullBinAttrib.getClassType())
-        show_mesh = (
-            instance_visible
-            and mesh_visible_from_state
-            and self._view_mode != ViewMode.WIREFRAME
-        )
-        mesh_np.show() if show_mesh else mesh_np.hide()
+        mesh_visible = instance_visible and mesh_visible_from_state
+        if mesh_visible and self._view_mode == ViewMode.WIREFRAME:
+            mesh_np.show()
+            mesh_np.hide(MAIN_CAMERA_MASK)
+        elif mesh_visible:
+            mesh_np.show()
+            mesh_np.show(MAIN_CAMERA_MASK)
+        else:
+            mesh_np.hide()
         if instance_np.getNumChildren() > 1:
             edge_np = instance_np.getChild(1)
             E = self.config.edges
@@ -288,8 +291,10 @@ class PandaAssemblyRenderer:
             if instance_np.getNumChildren() > 1:
                 instance_np.getChild(1).hide(MAIN_CAMERA_MASK)
             return
-        # Mesh: depth-only (no color write), fills depth buffer for edge clipping
+        # Mesh: depth-only (no color write), fills depth buffer for edge clipping.
+        # Explicit show(MAIN_CAMERA_MASK) clears per-camera hide left by wireframe mode.
         mesh_np.show()
+        mesh_np.show(MAIN_CAMERA_MASK)
         mesh_np.setAttrib(ColorWriteAttrib.make(ColorWriteAttrib.C_off))
         mesh_np.setTransparency(TransparencyAttrib.MNone)
         mesh_np.setDepthTest(True)
@@ -573,6 +578,8 @@ class PandaAssemblyRenderer:
         ghost_edge_thickness = float(H.ghost_edge_thickness)
         default_edge_color = Vec4(*self.config.edges.color)
         default_edge_thickness = float(self.config.edges.thickness)
+        wireframe_sel_color = Vec4(*H.wireframe_selection_edge_color)
+        is_wireframe = self._view_mode == ViewMode.WIREFRAME
         for instance_id, np in self._instance_nodes.items():
             if np.getNumChildren() == 0:
                 continue
@@ -619,7 +626,8 @@ class PandaAssemblyRenderer:
                     edge_np.setShaderInput("u_thickness_px", ghost_edge_thickness)
                     edge_visible = H.ghost_edges
                 else:
-                    edge_np.setShaderInput("u_color", default_edge_color)
+                    active_color = wireframe_sel_color if (is_wireframe and ghosted_ids) else default_edge_color
+                    edge_np.setShaderInput("u_color", active_color)
                     edge_np.setShaderInput("u_thickness_px", default_edge_thickness)
                     edge_visible = True
                 self._apply_view_mode_to_instance(

@@ -161,6 +161,7 @@ class ViewerHighlightConfig(StrictBaseModel):
     vertex_marker_radius_hover_px: float = 10.0  # Screen-space crosshair arm length (hover)
     vertex_marker_arm_width_px: float = 3.0  # Crosshair arm thickness in pixels
     depth_offset: int = 2  # Z-bias so highlights render on top
+    wireframe_selection_edge_color: ColorRGBA = (0.0, 0.85, 0.0, 1.0)  # Green edges for selected instance in wireframe mode
     ghost_alpha: float = 0.12  # Face opacity for ghosted instances; depth test on, depth write off
     ghost_color: ColorRGBA = (0.48, 0.48, 0.5, 1.0)  # Uniform grey for ghosted faces (RGB used)
     ghost_edges: bool = True  # When True, dim and thin edges on ghosted instances; when False, ghost faces only

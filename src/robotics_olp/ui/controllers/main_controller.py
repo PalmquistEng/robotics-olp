@@ -318,8 +318,8 @@ class MainController(
         self._window.widget.statusBar().showMessage(f"View: {action.text()}", 3000)
 
     def _on_view_mode_changed(self, action: QAction) -> None:
-        mode = action.data()
-        if isinstance(mode, ViewMode):
+        mode = self._resolve_enum(action.data(), ViewMode)
+        if mode is not None:
             self._view_mode = mode
             if mode == ViewMode.HLR:
                 self._visibility_mode = VisibilityMode.NORMAL
