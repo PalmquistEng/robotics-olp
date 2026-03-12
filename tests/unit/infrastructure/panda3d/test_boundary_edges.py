@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from robotics_olp.domain.model.brep_model import BRepModel, Edge
+from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, SurfaceType
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
 from robotics_olp.infrastructure.panda3d.boundary_edges import (
     boundary_polylines,
     build_boundary_to_brep_map,
     face_boundary_polylines,
+    filter_parametric_seam_polylines,
 )
 
 
@@ -63,7 +64,6 @@ class TestBoundaryPolylines:
         assert len(polys) == 4
         for p in polys:
             assert len(p) >= 2
-
 
 class TestFaceBoundaryPolylines:
     """face_boundary_polylines: boundary of a single face as one or more loops."""
@@ -121,3 +121,28 @@ class TestBuildBoundaryToBrepMap:
         )
         mapping = build_boundary_to_brep_map(polys, brep)
         assert mapping == [0]
+
+
+class TestFilterParametricSeamPolylines:
+    def test_removes_same_face_periodic_seam_and_keeps_other_edges(self):
+        polys = [
+            [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],  # mapped seam edge
+            [(1.0, 0.0, 0.0), (1.0, 1.0, 0.0)],  # mapped regular edge
+            [(2.0, 0.0, 0.0), (2.0, 1.0, 0.0)],  # unmapped edge
+        ]
+        brep_map = [0, 1, None]
+        brep = BRepModel(
+            faces=[
+                Face(occ_index=0, surface_type=SurfaceType.CYLINDER),
+                Face(occ_index=1, surface_type=SurfaceType.PLANE),
+                Face(occ_index=2, surface_type=SurfaceType.PLANE),
+            ],
+            edges=[
+                Edge(occ_index=0, polyline=polys[0], adjacent_face_indices=[0, 0]),
+                Edge(occ_index=1, polyline=polys[1], adjacent_face_indices=[1, 2]),
+            ],
+            vertices=[],
+        )
+        out_polys, out_map = filter_parametric_seam_polylines(polys, brep_map, brep)
+        assert out_polys == [polys[1], polys[2]]
+        assert out_map == [1, None]

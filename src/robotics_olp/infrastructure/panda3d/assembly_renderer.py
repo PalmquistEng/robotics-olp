@@ -35,6 +35,7 @@ from robotics_olp.infrastructure.panda3d.boundary_edges import (
     boundary_polylines,
     build_boundary_to_brep_map,
     face_boundary_polylines,
+    filter_parametric_seam_polylines,
 )
 from robotics_olp.infrastructure.panda3d.line_geom import (
     build_edge_geom,
@@ -111,9 +112,14 @@ class PandaAssemblyRenderer:
         )
 
         brep_verts = [v.position for v in part.brep.vertices]
-        polys = boundary_polylines(part.mesh, brep_verts)
+        all_polys = boundary_polylines(part.mesh, brep_verts)
+        all_brep_map = build_boundary_to_brep_map(all_polys, part.brep)
+        polys, brep_map = filter_parametric_seam_polylines(
+            all_polys,
+            all_brep_map,
+            part.brep,
+        )
         edges_node = build_edge_geom(polys)
-        brep_map = build_boundary_to_brep_map(polys, part.brep)
 
         self._part_geom_cache[part_id] = (color_node, edges_node, polys, brep_map)
         return (

@@ -116,6 +116,13 @@ class Edge(StrictBaseModel):
     circle_center: Point3 | None = Field(default=None, description="Center of circle/ellipse; only for circular edges")
     circle_normal: Point3 | None = Field(default=None, description="Plane normal; only for circular edges")
     direction: Point3 | None = Field(default=None, description="Direction vector; only for linear edges")
+    adjacent_face_indices: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Indices of incident faces in BRepModel.faces (can include duplicates; "
+            "duplicate same-face entries indicate periodic seam usage in kernels)."
+        ),
+    )
 
 
 class Face(StrictBaseModel):

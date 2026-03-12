@@ -5,8 +5,15 @@ from __future__ import annotations
 from collections import defaultdict
 
 from robotics_olp.core_types import Point3
-from robotics_olp.domain.model.brep_model import BRepModel
+from robotics_olp.domain.model.brep_model import BRepModel, SurfaceType
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
+
+_PERIODIC_SEAM_SURFACES: set[SurfaceType] = {
+    SurfaceType.CYLINDER,
+    SurfaceType.CONE,
+    SurfaceType.TORUS,
+    SurfaceType.SPHERE,
+}
 
 
 def _round_pos(v: Point3, precision: int = 6) -> Point3:
@@ -214,3 +221,38 @@ def build_boundary_to_brep_map(
         else:
             mapping.append(None)
     return mapping
+
+
+def _is_parametric_seam_edge(brep: BRepModel, brep_edge_index: int) -> bool:
+    """True when a B-Rep edge is a same-face seam on periodic analytic surfaces."""
+    if brep_edge_index < 0 or brep_edge_index >= len(brep.edges):
+        return False
+    edge = brep.edges[brep_edge_index]
+    if len(edge.adjacent_face_indices) < 2:
+        return False
+
+    face_hits: dict[int, int] = defaultdict(int)
+    for face_idx in edge.adjacent_face_indices:
+        if 0 <= face_idx < len(brep.faces):
+            face_hits[face_idx] += 1
+
+    for face_idx, count in face_hits.items():
+        if count >= 2 and brep.faces[face_idx].surface_type in _PERIODIC_SEAM_SURFACES:
+            return True
+    return False
+
+
+def filter_parametric_seam_polylines(
+    polys: list[list[Point3]],
+    brep_map: list[int | None],
+    brep: BRepModel,
+) -> tuple[list[list[Point3]], list[int | None]]:
+    """Filter out seam polylines using B-Rep edge-face incidence + face surface type."""
+    filtered_polys: list[list[Point3]] = []
+    filtered_map: list[int | None] = []
+    for poly, brep_edge_index in zip(polys, brep_map, strict=False):
+        if brep_edge_index is not None and _is_parametric_seam_edge(brep, brep_edge_index):
+            continue
+        filtered_polys.append(poly)
+        filtered_map.append(brep_edge_index)
+    return filtered_polys, filtered_map

@@ -31,7 +31,12 @@ from OCC.Core.GeomAbs import (
 )
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
-from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopExp import TopExp_Explorer, topexp
+from OCC.Core.TopTools import (
+    TopTools_IndexedDataMapOfShapeListOfShape,
+    TopTools_IndexedMapOfShape,
+    TopTools_ListIteratorOfListOfShape,  # type: ignore[attr-defined]
+)
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopoDS import TopoDS_Shape, topods
 from OCC.Core.gp import gp_Pnt, gp_Vec
@@ -317,13 +322,13 @@ def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
     edges_brep: list[Edge] = []
     vertices_brep: list[Vertex] = []
 
-    face_exp = TopExp_Explorer(shape, TopAbs_FACE)
-    face_idx = 0
-    while face_exp.More():
-        occ_face = topods.Face(face_exp.Current())
+    face_map = TopTools_IndexedMapOfShape()
+    topexp.MapShapes(shape, TopAbs_FACE, face_map)
+    for face_idx in range(1, face_map.Size() + 1):
+        occ_face = topods.Face(face_map(face_idx))
         fp = _extract_face_props(occ_face)
         faces_brep.append(Face(
-            occ_index=face_idx,
+            occ_index=face_idx - 1,
             surface_type=fp.surface_type,
             area=fp.area,
             radius=fp.radius,
@@ -332,17 +337,27 @@ def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
             axis=fp.axis,
             centerline=fp.centerline,
         ))
-        face_idx += 1
-        face_exp.Next()
 
-    edge_exp = TopExp_Explorer(shape, TopAbs_EDGE)
-    edge_idx = 0
-    while edge_exp.More():
-        occ_edge = edge_exp.Current()
+    edge_face_map = TopTools_IndexedDataMapOfShapeListOfShape()
+    topexp.MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge_face_map)
+
+    edge_map = TopTools_IndexedMapOfShape()
+    topexp.MapShapes(shape, TopAbs_EDGE, edge_map)
+    for edge_idx in range(1, edge_map.Size() + 1):
+        occ_edge = edge_map(edge_idx)
         polyline = _discretize_edge(occ_edge, samples_per_edge)
         ep = _extract_edge_props(occ_edge)
+        adjacent_face_indices: list[int] = []
+        if edge_face_map.Contains(occ_edge):
+            faces_list = edge_face_map.FindFromKey(occ_edge)
+            it = TopTools_ListIteratorOfListOfShape(faces_list)
+            while it.More():
+                fid = face_map.FindIndex(it.Value())
+                if fid > 0:
+                    adjacent_face_indices.append(fid - 1)
+                it.Next()
         edges_brep.append(Edge(
-            occ_index=edge_idx,
+            occ_index=edge_idx - 1,
             polyline=polyline,
             curve_type=ep.curve_type,
             length=ep.length,
@@ -351,9 +366,8 @@ def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
             circle_center=ep.circle_center,
             circle_normal=ep.circle_normal,
             direction=ep.direction,
+            adjacent_face_indices=adjacent_face_indices,
         ))
-        edge_idx += 1
-        edge_exp.Next()
 
     vert_exp = TopExp_Explorer(shape, TopAbs_VERTEX)
     vert_idx = 0
