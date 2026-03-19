@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
+import numpy as np
 from panda3d.core import (
     ColorAttrib,
     ColorWriteAttrib,
@@ -20,6 +21,7 @@ from panda3d.core import (
     LPoint3,
     NodePath,
     Shader,
+    Texture,
     TransparencyAttrib,
     Vec3,
     Vec4,
@@ -29,7 +31,7 @@ from robotics_olp.config.models import ViewerConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.part import PartDefinition
-from robotics_olp.domain.model.selection import InspectionMode, ViewMode
+from robotics_olp.domain.model.selection import InspectionMode, ProjectionMode, ViewMode
 from robotics_olp.core_types import Point2, Point3
 from robotics_olp.infrastructure.panda3d.boundary_edges import (
     boundary_polylines,
@@ -55,7 +57,13 @@ from robotics_olp.infrastructure.panda3d.pick_buffer import (
     PICK_CAMERA_MASK,
 )
 from robotics_olp.infrastructure.panda3d.pick_registry import PickRegistry
-from robotics_olp.infrastructure.panda3d.shaders import EDGE_FRAG, EDGE_VERT, MESH_FRAG, MESH_VERT
+from robotics_olp.infrastructure.panda3d.shaders import (
+    EDGE_FRAG,
+    EDGE_HIDDEN_FRAG,
+    EDGE_VERT,
+    MESH_FRAG,
+    MESH_VERT,
+)
 
 # Re-export for callers that import from assembly_renderer
 __all__ = [
@@ -79,6 +87,8 @@ class PandaAssemblyRenderer:
             tuple[GeomNode, GeomNode | None, list[list[Point3]], list[int | None]],
         ] = {}
         self._instance_nodes: dict[UUID, NodePath] = {}
+        self._instance_parts: dict[UUID, PartDefinition] = {}
+        self._instance_transforms: dict[UUID, np.ndarray] = {}
         self._instance_mesh_needs_transparency: dict[UUID, bool] = {}
         self._pick_registry: PickRegistry | None = None
         self._viewport_size: Point2 = (800.0, 600.0)
@@ -90,6 +100,10 @@ class PandaAssemblyRenderer:
         self._inspection_mode: InspectionMode = InspectionMode.OFF
         self._active_node_id: UUID | None = None
         self._view_mode: ViewMode = ViewMode.SHADED_WITH_EDGES
+        self._hlr_depth_texture: Texture | None = None
+        self._hlr_projection: ProjectionMode = ProjectionMode.PERSPECTIVE
+        self._hlr_camera_position: Point3 = (0.0, 0.0, 1000.0)
+        self._hlr_view_direction: Point3 = (0.0, 1.0, 0.0)
 
     def _get_or_build_part_geometry(
         self, part: PartDefinition,
@@ -128,12 +142,13 @@ class PandaAssemblyRenderer:
         )
 
     def _render_instance(self, instance: ComponentInstance, parent_np: NodePath, index: int) -> None:
-        import numpy as np
-
         instance_np = parent_np.attachNewNode(f"instance_{index}")
         inst_tr = np.asarray(instance.transform, dtype=np.float64)
         apply_instance_transform(instance_np, inst_tr)
         self._instance_nodes[instance.id] = instance_np
+        self._instance_parts[instance.id] = instance.part
+        self._instance_transforms[instance.id] = inst_tr
+        instance_np.setPythonTag("instance_id", instance.id)
 
         has_override = instance.color_override is not None
 
@@ -247,6 +262,7 @@ class PandaAssemblyRenderer:
         if self._view_mode == ViewMode.HLR:
             self._apply_hlr_to_instance(instance_np, instance_visible)
             return
+        self._clear_hlr_overlays(instance_np)
         # Restore color write and bin when not in HLR (mesh may have been depth-only)
         mesh_np.clearAttrib(ColorWriteAttrib.getClassType())
         mesh_np.clearAttrib(CullBinAttrib.getClassType())
@@ -287,15 +303,116 @@ class PandaAssemblyRenderer:
             self._apply_hlr_to_instance(np, True)
         self._apply_pick_visibility()
 
+    def _clear_hlr_overlays(self, instance_np: NodePath) -> None:
+        i = instance_np.getNumChildren() - 1
+        while i >= 0:
+            child = instance_np.getChild(i)
+            if child.getTag("hlr") == "on":
+                child.removeNode()
+            i -= 1
+
+    def _instance_id_from_node(self, instance_np: NodePath) -> UUID | None:
+        value = instance_np.getPythonTag("instance_id")
+        return value if isinstance(value, UUID) else None
+
+    def _silhouette_polylines(self, instance_id: UUID) -> list[list[Point3]]:
+        part = self._instance_parts.get(instance_id)
+        tr = self._instance_transforms.get(instance_id)
+        if part is None or tr is None:
+            return []
+        verts = np.asarray(part.mesh.vertices, dtype=np.float64)
+        tris = np.asarray(part.mesh.triangles, dtype=np.int32)
+        if len(verts) == 0 or len(tris) == 0:
+            return []
+
+        r = tr[0:3, 0:3]
+        t = tr[0:3, 3]
+        inv_r = np.linalg.inv(r)
+        cam_world = np.asarray(self._hlr_camera_position, dtype=np.float64)
+        view_world = np.asarray(self._hlr_view_direction, dtype=np.float64)
+        cam_local = (cam_world - t) @ inv_r
+        view_local = view_world @ inv_r
+        view_norm = np.linalg.norm(view_local)
+        if view_norm < 1e-12:
+            view_local = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        else:
+            view_local = view_local / view_norm
+
+        v0 = verts[tris[:, 0]]
+        v1 = verts[tris[:, 1]]
+        v2 = verts[tris[:, 2]]
+        normals = np.cross(v1 - v0, v2 - v0)
+        nlen = np.linalg.norm(normals, axis=1, keepdims=True)
+        nlen[nlen < 1e-12] = 1.0
+        normals = normals / nlen
+        centers = (v0 + v1 + v2) / 3.0
+
+        if self._hlr_projection == ProjectionMode.PERSPECTIVE:
+            dirs_to_cam = cam_local[None, :] - centers
+            dlen = np.linalg.norm(dirs_to_cam, axis=1, keepdims=True)
+            dlen[dlen < 1e-12] = 1.0
+            dirs_to_cam = dirs_to_cam / dlen
+            facing = np.einsum("ij,ij->i", normals, dirs_to_cam)
+        else:
+            to_camera = -view_local
+            facing = normals @ to_camera
+
+        tol = 0.01
+        edge_to_tri: dict[tuple[int, int], list[int]] = {}
+        for ti, tri in enumerate(tris):
+            i0, i1, i2 = int(tri[0]), int(tri[1]), int(tri[2])
+            for a, b in ((i0, i1), (i1, i2), (i2, i0)):
+                key = (a, b) if a < b else (b, a)
+                edge_to_tri.setdefault(key, []).append(ti)
+
+        silhouettes: list[list[Point3]] = []
+        for (a, b), adj in edge_to_tri.items():
+            if len(adj) != 2:
+                continue
+            f0 = facing[adj[0]]
+            f1 = facing[adj[1]]
+            if abs(f0) < tol:
+                f0 = 0.0
+            if abs(f1) < tol:
+                f1 = 0.0
+            if (f0 > 0.0 and f1 < 0.0) or (f0 < 0.0 and f1 > 0.0):
+                p0 = verts[a]
+                p1 = verts[b]
+                silhouettes.append(
+                    [
+                        (float(p0[0]), float(p0[1]), float(p0[2])),
+                        (float(p1[0]), float(p1[1]), float(p1[2])),
+                    ]
+                )
+        return silhouettes
+
+    def set_hlr_depth_texture(self, depth_tex: Texture | None) -> None:
+        """Set depth texture used by hidden-edge pass in HLR mode."""
+        self._hlr_depth_texture = depth_tex
+
+    def set_hlr_view(
+        self,
+        projection: ProjectionMode,
+        camera_position: Point3,
+        view_direction: Point3,
+    ) -> None:
+        self._hlr_projection = projection
+        self._hlr_camera_position = camera_position
+        self._hlr_view_direction = view_direction
+        if self._view_mode == ViewMode.HLR:
+            self._apply_hlr_to_all()
+
     def _apply_hlr_to_instance(self, instance_np: NodePath, instance_visible: bool) -> None:
-        """HLR mode: mesh writes depth only (invisible), edges depth-tested for hidden line removal."""
+        """HLR mode: depth prepass + visible-edge pass + hidden-edge dashed pass."""
         if instance_np.getNumChildren() == 0:
             return
         mesh_np = instance_np.getChild(0)
+        edge_np = instance_np.getChild(1) if instance_np.getNumChildren() > 1 else None
+        self._clear_hlr_overlays(instance_np)
         if not instance_visible:
             mesh_np.hide()
-            if instance_np.getNumChildren() > 1:
-                instance_np.getChild(1).hide(MAIN_CAMERA_MASK)
+            if edge_np is not None:
+                edge_np.hide(MAIN_CAMERA_MASK)
             return
         # Mesh: depth-only (no color write), fills depth buffer for edge clipping.
         # Explicit show(MAIN_CAMERA_MASK) clears per-camera hide left by wireframe mode.
@@ -307,18 +424,67 @@ class PandaAssemblyRenderer:
         mesh_np.setDepthWrite(True)
         # Fixed bin sort 0: all meshes drawn first to fill depth buffer
         mesh_np.setBin("fixed", 0)
-        if instance_np.getNumChildren() > 1:
-            edge_np = instance_np.getChild(1)
-            H = self.config.hlr
-            edge_np.setShaderInput("u_color", Vec4(*H.edge_color))
-            edge_np.setShaderInput("u_thickness_px", H.edge_thickness)
-            edge_np.setTransparency(TransparencyAttrib.MNone)
-            edge_np.setDepthTest(True)
-            edge_np.setDepthWrite(False)
-            # Fixed bin sort 10: all edges drawn after meshes (deterministic order)
-            edge_np.setBin("fixed", 10)
-            edge_np.setDepthOffset(1)
-            edge_np.show(MAIN_CAMERA_MASK)
+        if edge_np is None:
+            return
+
+        H = self.config.hlr
+        # Pass 2: visible edges (regular depth test).
+        edge_np.setShader(Shader.make(Shader.SL_GLSL, EDGE_VERT, EDGE_FRAG), 2)
+        edge_np.setShaderInput("u_color", Vec4(*H.edge_color))
+        edge_np.setShaderInput("u_thickness_px", H.edge_thickness)
+        edge_np.setShaderInput("u_viewport_size", LVecBase2f(*self._viewport_size))
+        edge_np.setTransparency(TransparencyAttrib.MNone)
+        edge_np.setDepthTest(True)
+        edge_np.setDepthWrite(False)
+        edge_np.setBin("fixed", 10)
+        edge_np.setDepthOffset(1)
+        edge_np.show(MAIN_CAMERA_MASK)
+
+        instance_id = self._instance_id_from_node(instance_np)
+        if instance_id is not None:
+            sil_polys = self._silhouette_polylines(instance_id)
+            sil_geom = build_edge_geom(sil_polys)
+            if sil_geom is not None:
+                sil_np = instance_np.attachNewNode(sil_geom)
+                sil_np.setTag("hlr", "on")
+                sil_np.setShader(Shader.make(Shader.SL_GLSL, EDGE_VERT, EDGE_FRAG), 2)
+                sil_np.setShaderInput("u_color", Vec4(*H.edge_color))
+                sil_np.setShaderInput("u_thickness_px", H.edge_thickness)
+                sil_np.setShaderInput("u_viewport_size", LVecBase2f(*self._viewport_size))
+                sil_np.setLightOff(2)
+                sil_np.setTwoSided(True)
+                sil_np.setTransparency(TransparencyAttrib.MNone)
+                sil_np.setDepthTest(True)
+                sil_np.setDepthWrite(False)
+                sil_np.setBin("fixed", 10)
+                sil_np.setDepthOffset(1)
+                sil_np.hide(PICK_CAMERA_MASK | OUTLINE_CAMERA_MASK)
+                sil_np.show(MAIN_CAMERA_MASK)
+
+        # Pass 3: optional hidden edges (disabled by default for view-facing-only HLR).
+        if not H.show_hidden_edges or self._hlr_depth_texture is None:
+            return
+        hidden_node = edge_np.node().makeCopy()
+        hidden_np = instance_np.attachNewNode(hidden_node)
+        hidden_np.setTag("hlr", "on")
+        hidden_np.setShader(Shader.make(Shader.SL_GLSL, EDGE_VERT, EDGE_HIDDEN_FRAG), 2)
+        hidden_np.setShaderInput("u_color", Vec4(*H.hidden_edge_color))
+        hidden_np.setShaderInput("u_thickness_px", H.hidden_edge_thickness)
+        hidden_np.setShaderInput("u_viewport_size", LVecBase2f(*self._viewport_size))
+        hidden_np.setShaderInput("u_scene_depth_tex", self._hlr_depth_texture)
+        hidden_np.setShaderInput("u_depth_epsilon", float(H.hidden_depth_epsilon))
+        hidden_np.setShaderInput("u_dash_px", float(H.hidden_dash_px))
+        hidden_np.setShaderInput("u_gap_px", float(H.hidden_gap_px))
+        hidden_np.setShaderInput("u_dash_phase_px", 0.0)
+        hidden_np.setLightOff(2)
+        hidden_np.setTwoSided(True)
+        hidden_np.setTransparency(TransparencyAttrib.MNone)
+        hidden_np.setDepthTest(False)
+        hidden_np.setDepthWrite(False)
+        hidden_np.setBin("fixed", 11)
+        hidden_np.setDepthOffset(0)
+        hidden_np.hide(PICK_CAMERA_MASK | OUTLINE_CAMERA_MASK)
+        hidden_np.show(MAIN_CAMERA_MASK)
 
     def _build_edge_pick_geom(
         self,
@@ -702,6 +868,14 @@ class PandaAssemblyRenderer:
 
     def set_viewport_size(self, width: float, height: float) -> None:
         self._viewport_size = (width, height)
+        size = LVecBase2f(width, height)
+        for np in self._instance_nodes.values():
+            if np.getNumChildren() > 1:
+                np.getChild(1).setShaderInput("u_viewport_size", size)
+            for i in range(np.getNumChildren()):
+                child = np.getChild(i)
+                if child.getTag("hlr") == "on":
+                    child.setShaderInput("u_viewport_size", size)
 
     def apply_material_pbr(self, instance_id: UUID, material: Material | None) -> None:
         """Set PBR shader uniforms for *instance_id* from *material*.

@@ -398,6 +398,107 @@ void main() {
 }
 """
 
+EDGE_DASH_FRAG = """#version 410
+
+uniform vec4 u_color;
+uniform float u_dash_px;
+uniform float u_gap_px;
+uniform float u_dash_phase_px;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    float period = max(u_dash_px + u_gap_px, 1.0);
+    float d = mod(gl_FragCoord.x + gl_FragCoord.y + u_dash_phase_px, period);
+    if (d > u_dash_px) {
+        discard;
+    }
+    p3d_FragColor = u_color;
+}
+"""
+
+EDGE_HIDDEN_FRAG = """#version 410
+
+uniform vec4 u_color;
+uniform float u_dash_px;
+uniform float u_gap_px;
+uniform float u_dash_phase_px;
+uniform sampler2D u_scene_depth_tex;
+uniform vec2 u_viewport_size;
+uniform float u_depth_epsilon;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    vec2 uv = gl_FragCoord.xy / max(u_viewport_size, vec2(1.0, 1.0));
+    float scene_depth = texture(u_scene_depth_tex, uv).r;
+    float edge_depth = gl_FragCoord.z;
+
+    if (!(edge_depth > scene_depth + u_depth_epsilon)) {
+        discard;
+    }
+
+    float period = max(u_dash_px + u_gap_px, 1.0);
+    float d = mod(gl_FragCoord.x + gl_FragCoord.y + u_dash_phase_px, period);
+    if (d > u_dash_px) {
+        discard;
+    }
+
+    p3d_FragColor = u_color;
+}
+"""
+
+EDGE_DASH_FRAG = """#version 410
+
+uniform vec4 u_color;
+uniform float u_dash_px;
+uniform float u_gap_px;
+uniform float u_dash_phase_px;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    float period = max(u_dash_px + u_gap_px, 1.0);
+    float d = mod(gl_FragCoord.x + gl_FragCoord.y + u_dash_phase_px, period);
+    if (d > u_dash_px) {
+        discard;
+    }
+    p3d_FragColor = u_color;
+}
+"""
+
+EDGE_HIDDEN_FRAG = """#version 410
+
+uniform vec4 u_color;
+uniform float u_dash_px;
+uniform float u_gap_px;
+uniform float u_dash_phase_px;
+uniform sampler2D u_scene_depth_tex;
+uniform vec2 u_viewport_size;
+uniform float u_depth_epsilon;
+
+out vec4 p3d_FragColor;
+
+void main() {
+    vec2 uv = gl_FragCoord.xy / max(u_viewport_size, vec2(1.0, 1.0));
+    float scene_depth = texture(u_scene_depth_tex, uv).r;
+    float edge_depth = gl_FragCoord.z;
+
+    // Hidden edge only: fragment must be behind visible surface.
+    if (!(edge_depth > scene_depth + u_depth_epsilon)) {
+        discard;
+    }
+
+    float period = max(u_dash_px + u_gap_px, 1.0);
+    float d = mod(gl_FragCoord.x + gl_FragCoord.y + u_dash_phase_px, period);
+    if (d > u_dash_px) {
+        discard;
+    }
+
+    p3d_FragColor = u_color;
+}
+"""
+
 # ---------------------------------------------------------------------------
 # Vertex marker — screen-space crosshair (constant pixel radius)
 # ---------------------------------------------------------------------------

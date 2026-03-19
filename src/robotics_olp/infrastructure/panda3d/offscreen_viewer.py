@@ -43,7 +43,14 @@ from robotics_olp.domain.model.poi import POIGeometryCache, POIEntry
 from robotics_olp.domain.services.poi_cache import get_or_build_pois
 from robotics_olp.domain.model.part import PartDefinition
 from robotics_olp.core_types import Point3
-from robotics_olp.domain.model.selection import InspectionMode, PickMode, PickResult, ViewMode, ViewPreset
+from robotics_olp.domain.model.selection import (
+    InspectionMode,
+    PickMode,
+    PickResult,
+    ProjectionMode,
+    ViewMode,
+    ViewPreset,
+)
 from robotics_olp.infrastructure.panda3d.assembly_renderer import PandaAssemblyRenderer
 from robotics_olp.infrastructure.panda3d.highlight_manager import HighlightManager
 from robotics_olp.infrastructure.panda3d.line_geom import build_vertex_marker_geom
@@ -138,6 +145,7 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_container: NodePath = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
         self._assembly_container.setShaderInput("u_point_size", 1.0)
+        self._assembly_container.setShaderInput("u_scene_depth_tex", self._depth_texture)
 
         self._env_cubemap = self._generate_env_cubemap(256)
         self._assembly_container.setShaderInput("u_env_map", self._env_cubemap)
@@ -178,6 +186,7 @@ class OffscreenPandaViewer(ShowBase):
         self._pick_registry = PickRegistry()
         self._renderer = PandaAssemblyRenderer(config=self._config)
         self._renderer.set_pick_registry(self._pick_registry)
+        self._renderer.set_hlr_depth_texture(self._depth_texture)
 
         self._highlight = HighlightManager(
             self._config.highlight,
@@ -231,6 +240,12 @@ class OffscreenPandaViewer(ShowBase):
             self._render_texture,
             GraphicsOutput.RTMCopyRam,
             GraphicsOutput.RTPColor,
+        )
+        self._depth_texture = Texture()
+        self._buffer.addRenderTexture(
+            self._depth_texture,
+            GraphicsOutput.RTMBindOrCopy,
+            GraphicsOutput.RTPDepth,
         )
 
         dr = self._buffer.makeDisplayRegion()
@@ -341,6 +356,12 @@ class OffscreenPandaViewer(ShowBase):
             GraphicsOutput.RTMCopyRam,
             GraphicsOutput.RTPColor,
         )
+        self._depth_texture = Texture()
+        self._buffer.addRenderTexture(
+            self._depth_texture,
+            GraphicsOutput.RTMBindOrCopy,
+            GraphicsOutput.RTPDepth,
+        )
 
         dr = self._buffer.makeDisplayRegion()
         dr.setCamera(self.cam)
@@ -354,6 +375,9 @@ class OffscreenPandaViewer(ShowBase):
         self._gizmo.recreate_display_region(self._buffer, width, height)
         self._pick_buffer.resize(self._buffer, width, height)
         self._outline_buffer.resize(self._buffer, width, height)
+        self._assembly_container.setShaderInput("u_scene_depth_tex", self._depth_texture)
+        if hasattr(self, "_renderer"):
+            self._renderer.set_hlr_depth_texture(self._depth_texture)
 
     def get_qimage(self) -> QImage | None:
         """Render one frame and return it as a QImage (BGRA, top-to-bottom)."""
@@ -391,6 +415,19 @@ class OffscreenPandaViewer(ShowBase):
             film_h = self._ortho_film_height()
             self.camLens.setFilmSize(film_h * aspect, film_h)
 
+    def _sync_hlr_view(self) -> None:
+        if not hasattr(self, "_renderer"):
+            return
+        cam = self.camera.getPos(self.render)
+        tgt = self.cam_target.getPos(self.render)
+        view_dir = tgt - cam
+        projection = ProjectionMode.ORTHOGRAPHIC if self.is_orthographic else ProjectionMode.PERSPECTIVE
+        self._renderer.set_hlr_view(
+            projection=projection,
+            camera_position=(cam.getX(), cam.getY(), cam.getZ()),
+            view_direction=(view_dir.getX(), view_dir.getY(), view_dir.getZ()),
+        )
+
     def update_camera(self) -> None:
         rad_pitch = math.radians(self.cam_pitch)
         rad_yaw = math.radians(self.cam_yaw)
@@ -410,6 +447,7 @@ class OffscreenPandaViewer(ShowBase):
         if self._last_fit_radius is not None:
             self._update_lens_near_far(self._last_fit_radius)
         self._gizmo.sync_rotation(self.cam_yaw, self.cam_pitch)
+        self._sync_hlr_view()
         if hasattr(self, "_outline_buffer"):
             self._outline_buffer.sync_camera(self.cam)
 
@@ -645,10 +683,13 @@ class OffscreenPandaViewer(ShowBase):
         self._assembly_container = self.render.attachNewNode("assembly")
         self._assembly_container.setShaderInput("u_pick_mode", 0)
         self._assembly_container.setShaderInput("u_point_size", 1.0)
+        self._assembly_container.setShaderInput("u_scene_depth_tex", self._depth_texture)
         self._assembly_container.setShaderInput("u_env_map", self._env_cubemap)
         self._renderer = PandaAssemblyRenderer(config=self._config)
         self._renderer.set_pick_registry(self._pick_registry)
+        self._renderer.set_hlr_depth_texture(self._depth_texture)
         self._renderer.set_viewport_size(float(self._width), float(self._height))
+        self._sync_hlr_view()
         self._renderer.render_assembly(assembly, self._assembly_container)
         # WORKAROUND: Panda3D frustum-culling bug with OrthographicLens.
         # When the ortho film size is large (models ≥ ~10 m), the bounding-

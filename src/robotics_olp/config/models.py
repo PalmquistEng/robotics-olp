@@ -140,6 +140,12 @@ class ViewerHLRConfig(StrictBaseModel):
 
     edge_color: ColorRGBA = (0.27, 0.27, 0.27, 1.0)  # #444444 medium gray
     edge_thickness: float = 3.0  # Line thickness in pixels
+    show_hidden_edges: bool = False  # Real-time HLR default: visible/view-facing lines only
+    hidden_edge_color: ColorRGBA = (0.48, 0.48, 0.5, 1.0)  # Lighter hidden lines
+    hidden_edge_thickness: float = 1.5  # Hidden lines are thinner
+    hidden_dash_px: float = 8.0  # Dash length in pixels
+    hidden_gap_px: float = 6.0  # Gap length in pixels
+    hidden_depth_epsilon: float = 0.0008  # Depth compare bias for hidden-line test
 
 
 class ViewerHighlightConfig(StrictBaseModel):
