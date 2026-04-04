@@ -133,7 +133,7 @@ def mesh_to_boundary_edges(mesh_data: MeshData) -> EdgeData:
     return EdgeData(polylines=polylines)
 
 
-def shape_to_edges(shape: TopoDS_Shape, *, samples_per_edge: int = 20) -> EdgeData:
+def shape_to_edges(shape: TopoDS_Shape, *, samples_per_edge: int = 10) -> EdgeData:
     """Extract B-rep edges as polylines."""
     n = samples_per_edge
 
@@ -305,7 +305,7 @@ def _extract_edge_props(occ_edge) -> EdgeExtractResult:
     )
 
 
-def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 20) -> BRepModel:
+def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 10) -> BRepModel:
     """
     Extract B-Rep topology **and** edge polylines from an OCC shape.
 

@@ -72,6 +72,8 @@ def build_part_with_xcaf_colors(
     shape_label: TDF_Label,
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
+    *,
+    compute_volume: bool = False,
 ) -> PartDefinition:
     """
     Build PartDefinition with XCAF color extraction.
@@ -80,7 +82,7 @@ def build_part_with_xcaf_colors(
     2. tessellate(shape, brep)
     3. get_face_colors(shape, shape_label, shape_tool, color_tool)
     4. get_shape_default_color(shape, color_tool)
-    5. Compute volume from OCC B-Rep (exact, stored in m³)
+    5. Optionally compute volume from OCC B-Rep (exact, stored in m³)
     6. Determine visual.color (used as fallback for faces without explicit color):
        - Shape-level default color (most appropriate fallback)
        - Else first non-None face color
@@ -97,7 +99,7 @@ def build_part_with_xcaf_colors(
     has_any_face_color = any(c is not None for c in face_colors)
     stored_face_colors = face_colors if has_any_face_color else None
 
-    volume_m3 = _compute_volume_m3(shape)
+    volume_m3 = _compute_volume_m3(shape) if compute_volume else None
     metadata = _shape_metadata(shape)
 
     return PartDefinition(
@@ -115,6 +117,7 @@ def build_part_from_shape(
     *,
     name: str | None = None,
     face_colors: list[ColorRGBA | None] | None = None,
+    compute_volume: bool = False,
 ) -> PartDefinition:
     """Build a PartDefinition from a plain TopoDS_Shape with optional face colors.
 
@@ -130,7 +133,7 @@ def build_part_from_shape(
     brep = extract_brep(shape)
     mesh = tessellate(shape, brep)
 
-    volume_m3 = _compute_volume_m3(shape)
+    volume_m3 = _compute_volume_m3(shape) if compute_volume else None
     metadata = _shape_metadata(shape)
     if name:
         metadata = metadata.model_copy(update={"name": name})
