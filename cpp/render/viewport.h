@@ -3,12 +3,14 @@
 #include <QMouseEvent>
 #include <QWindow>
 #include <bgfx/bgfx.h>
-#include "camera.h"
+#include "core/camera.h"
+#include "grid.h"
+#include "renderer.h"
 
-class QtBgfxWindow : public QWindow {
+class Viewport : public QWindow {
 public:
-    QtBgfxWindow();
-    ~QtBgfxWindow();
+    Viewport();
+    ~Viewport();
 
 protected:
     void exposeEvent(QExposeEvent* event) override;
@@ -18,10 +20,13 @@ protected:
 
 private:
     bool m_initialized = false;
+    Renderer m_renderer;
+    Camera m_camera;
+    Grid m_grid;
+
+    bgfx::ProgramHandle      m_program = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle m_vbh = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle  m_ibh = BGFX_INVALID_HANDLE;
-    bgfx::ProgramHandle      m_program = BGFX_INVALID_HANDLE;
 
-    Camera m_camera;
     QPoint m_lastMouse;
 };

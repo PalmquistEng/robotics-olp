@@ -1,11 +1,11 @@
 #include <QGuiApplication>
-#include "qt_window.h"
+#include "render/viewport.h"
 
 int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
 
-    QtBgfxWindow window;
-    window.show();
+    Viewport viewport;
+    viewport.show();
 
     return app.exec();
 }

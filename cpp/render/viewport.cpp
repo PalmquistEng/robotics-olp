@@ -1,26 +1,9 @@
-#include "qt_window.h"
+#include "viewport.h"
+#include "core/vertex.h"
 
-#include <QCoreApplication>
 #include <QTimer>
 #include <bgfx/bgfx.h>
-#include <bgfx/platform.h>
 #include <bx/math.h>
-
-struct PosColorVertex {
-    float x, y, z;
-    uint32_t abgr;
-
-    static bgfx::VertexLayout layout;
-
-    static void init() {
-        layout.begin()
-            .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
-            .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
-            .end();
-    }
-};
-
-bgfx::VertexLayout PosColorVertex::layout;
 
 static PosColorVertex s_vertices[] = {
     {  0.0f,  0.5f, 0.0f, 0xff0000ff },
@@ -30,29 +13,12 @@ static PosColorVertex s_vertices[] = {
 
 static uint16_t s_indices[] = { 0, 1, 2 };
 
-static bgfx::ShaderHandle loadShader(const char* path) {
-    FILE* file = fopen(path, "rb");
-    if (!file) {
-        printf("Failed to open shader: %s\n", path);
-        return BGFX_INVALID_HANDLE;
-    }
+bgfx::VertexLayout PosColorVertex::layout;
 
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-
-    const bgfx::Memory* mem = bgfx::alloc(size + 1);
-    fread(mem->data, 1, size, file);
-    mem->data[size] = '\0';
-    fclose(file);
-
-    return bgfx::createShader(mem);
-}
-
-QtBgfxWindow::QtBgfxWindow() {
+Viewport::Viewport() {
     resize(800, 600);
 
-    QTimer* timer = new QTimer(this);
+    auto* timer = new QTimer(this);
     connect(timer, &QTimer::timeout, [this]() {
         if (!m_initialized) return;
 
@@ -79,6 +45,8 @@ QtBgfxWindow::QtBgfxWindow() {
 
         bgfx::touch(0);
 
+        m_grid.submit(0);
+
         bgfx::setVertexBuffer(0, m_vbh);
         bgfx::setIndexBuffer(m_ibh);
         bgfx::setState(BGFX_STATE_DEFAULT);
@@ -90,32 +58,26 @@ QtBgfxWindow::QtBgfxWindow() {
     timer->start(16);
 }
 
-QtBgfxWindow::~QtBgfxWindow() {
+Viewport::~Viewport() {
     if (m_initialized) {
         bgfx::destroy(m_program);
         bgfx::destroy(m_ibh);
         bgfx::destroy(m_vbh);
-        bgfx::shutdown();
+        m_grid.shutdown();
+        m_renderer.shutdown();
     }
 }
 
-void QtBgfxWindow::exposeEvent(QExposeEvent*) {
+void Viewport::exposeEvent(QExposeEvent*) {
     if (m_initialized) return;
     if (!isExposed()) return;
 
-    bgfx::Init init{};
-    init.platformData.nwh = (void*)winId();
-    init.type = bgfx::RendererType::Metal;
-    init.resolution.width = width();
-    init.resolution.height = height();
-    init.resolution.reset = BGFX_RESET_VSYNC;
-
-    if (!bgfx::init(init)) {
-        printf("bgfx init failed\n");
+    if (!m_renderer.init((void*)winId(), width(), height()))
         return;
-    }
 
-    PosColorVertex::init();
+    m_program = m_renderer.loadProgram("vs_simple", "fs_simple");
+    if (!bgfx::isValid(m_program))
+        return;
 
     m_vbh = bgfx::createVertexBuffer(
         bgfx::copy(s_vertices, sizeof(s_vertices)),
@@ -126,28 +88,16 @@ void QtBgfxWindow::exposeEvent(QExposeEvent*) {
         bgfx::copy(s_indices, sizeof(s_indices))
     );
 
-    QString appDir = QCoreApplication::applicationDirPath();
-    QString vsPath = appDir + "/shaders/vs_simple.bin";
-    QString fsPath = appDir + "/shaders/fs_simple.bin";
-
-    auto vs = loadShader(vsPath.toUtf8().constData());
-    auto fs = loadShader(fsPath.toUtf8().constData());
-
-    if (!bgfx::isValid(vs) || !bgfx::isValid(fs)) {
-        printf("Failed to load shaders\n");
-        return;
-    }
-
-    m_program = bgfx::createProgram(vs, fs, true);
+    m_grid.init(m_program);
 
     m_initialized = true;
 }
 
-void QtBgfxWindow::mousePressEvent(QMouseEvent* event) {
+void Viewport::mousePressEvent(QMouseEvent* event) {
     m_lastMouse = event->pos();
 }
 
-void QtBgfxWindow::mouseMoveEvent(QMouseEvent* event) {
+void Viewport::mouseMoveEvent(QMouseEvent* event) {
     QPoint delta = event->pos() - m_lastMouse;
     m_lastMouse = event->pos();
 
@@ -158,7 +108,7 @@ void QtBgfxWindow::mouseMoveEvent(QMouseEvent* event) {
     }
 }
 
-void QtBgfxWindow::wheelEvent(QWheelEvent* event) {
+void Viewport::wheelEvent(QWheelEvent* event) {
     const float ndcX =  2.0f * float(event->position().x()) / float(width())  - 1.0f;
     const float ndcY =  1.0f - 2.0f * float(event->position().y()) / float(height());
     const float aspect = float(width()) / float(height());

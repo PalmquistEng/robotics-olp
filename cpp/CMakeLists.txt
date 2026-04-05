@@ -15,8 +15,12 @@ add_subdirectory(external/bgfx.cmake)
 # ---- executable ----
 add_executable(test_app
         main.cpp
-        qt_window.cpp
+        render/viewport.cpp
+        render/renderer.cpp
+        render/grid.cpp
 )
+
+target_include_directories(test_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(test_app
         bgfx
