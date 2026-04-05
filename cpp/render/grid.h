@@ -5,7 +5,7 @@
 class Grid {
 public:
     void init(bgfx::ProgramHandle gridProgram, bgfx::ProgramHandle lineProgram);
-    void submit(bgfx::ViewId view) const;
+    void submit(bgfx::ViewId view, bgfx::UniformHandle uTint) const;
     void shutdown();
 
 private:

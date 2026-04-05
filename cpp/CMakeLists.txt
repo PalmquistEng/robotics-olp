@@ -56,6 +56,15 @@ add_custom_command(
         --profile metal
         -i ${BGFX_SHADER_INCLUDE}
         --varyingdef ${VARYING_DEF}
+    # --- pick shader ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_pick.sc
+        -o ${SHADER_OUT_DIR}/fs_pick.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_DEF}
     # --- infinite grid shaders ---
     COMMAND $<TARGET_FILE:shaderc>
         -f ${SHADER_SRC_DIR}/vs_grid.sc

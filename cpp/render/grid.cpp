@@ -44,7 +44,7 @@ void Grid::init(bgfx::ProgramHandle gridProgram, bgfx::ProgramHandle lineProgram
     );
 }
 
-void Grid::submit(bgfx::ViewId view) const {
+void Grid::submit(bgfx::ViewId view, bgfx::UniformHandle uTint) const {
     // Infinite grid (fullscreen triangle, shader does the work)
     bgfx::setVertexBuffer(0, m_quadVbh);
     bgfx::setState(0
@@ -54,7 +54,9 @@ void Grid::submit(bgfx::ViewId view) const {
     );
     bgfx::submit(view, m_gridProgram);
 
-    // Axis gizmo at origin
+    // Axis gizmo at origin (neutral tint so vertex colors pass through)
+    float white[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    bgfx::setUniform(uTint, white);
     bgfx::setVertexBuffer(0, m_axisVbh);
     bgfx::setState(0
         | BGFX_STATE_PT_LINES
