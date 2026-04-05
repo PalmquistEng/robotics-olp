@@ -5,13 +5,22 @@
 #include <bgfx/bgfx.h>
 #include <bx/math.h>
 
-static PosColorVertex s_vertices[] = {
-    {  0.0f,  0.5f, 0.0f, 0xff0000ff },
-    { -0.5f, -0.5f, 0.0f, 0xff00ff00 },
-    {  0.5f, -0.5f, 0.0f, 0xffff0000 },
+static PosColorVertex s_cubeVertices[] = {
+    {-1, -1, -1, 0xff0000ff}, { 1, -1, -1, 0xff0000ff},
+    { 1,  1, -1, 0xff0000ff}, {-1,  1, -1, 0xff0000ff},
+
+    {-1, -1,  1, 0xff00ff00}, { 1, -1,  1, 0xff00ff00},
+    { 1,  1,  1, 0xff00ff00}, {-1,  1,  1, 0xff00ff00},
 };
 
-static uint16_t s_indices[] = { 0, 1, 2 };
+static const uint16_t s_cubeIndices[] = {
+    0,3,2, 2,1,0,   // bottom (z=-1), normal facing down
+    4,5,6, 6,7,4,   // top    (z=+1), normal facing up
+    0,1,5, 5,4,0,   // front  (y=-1)
+    2,3,7, 7,6,2,   // back   (y=+1)
+    1,2,6, 6,5,1,   // right  (x=+1)
+    3,0,4, 4,7,3,   // left   (x=-1)
+};
 
 bgfx::VertexLayout PosColorVertex::layout;
 
@@ -47,10 +56,31 @@ Viewport::Viewport() {
 
         m_grid.submit(0);
 
-        bgfx::setVertexBuffer(0, m_vbh);
-        bgfx::setIndexBuffer(m_ibh);
-        bgfx::setState(BGFX_STATE_DEFAULT);
-        bgfx::submit(0, m_program);
+        m_time += 0.01f;
+
+        for (int i = 0; i < 5; ++i) {
+            float rot[16];
+            bx::mtxRotateZ(rot, m_time * (1.0f + i * 0.2f));
+
+            float model[16];
+            bx::mtxTranslate(model, i * 3.0f - 6.0f, 0.0f, 1.0f);
+
+            float mtx[16];
+            bx::mtxMul(mtx, rot, model);
+
+            bgfx::setTransform(mtx);
+            bgfx::setVertexBuffer(0, m_cubeVbh);
+            bgfx::setIndexBuffer(m_cubeIbh);
+            bgfx::setState(0
+                | BGFX_STATE_WRITE_RGB
+                | BGFX_STATE_WRITE_A
+                | BGFX_STATE_WRITE_Z
+                | BGFX_STATE_DEPTH_TEST_LESS
+                | BGFX_STATE_CULL_CCW
+                | BGFX_STATE_MSAA
+            );
+            bgfx::submit(0, m_program);
+        }
 
         bgfx::frame();
     });
@@ -61,8 +91,8 @@ Viewport::Viewport() {
 Viewport::~Viewport() {
     if (m_initialized) {
         bgfx::destroy(m_program);
-        bgfx::destroy(m_ibh);
-        bgfx::destroy(m_vbh);
+        bgfx::destroy(m_cubeIbh);
+        bgfx::destroy(m_cubeVbh);
         m_grid.shutdown();
         m_renderer.shutdown();
     }
@@ -75,20 +105,26 @@ void Viewport::exposeEvent(QExposeEvent*) {
     if (!m_renderer.init((void*)winId(), width(), height()))
         return;
 
+    bgfx::setViewMode(0, bgfx::ViewMode::Sequential);
+
     m_program = m_renderer.loadProgram("vs_simple", "fs_simple");
     if (!bgfx::isValid(m_program))
         return;
 
-    m_vbh = bgfx::createVertexBuffer(
-        bgfx::copy(s_vertices, sizeof(s_vertices)),
+    auto gridProgram = m_renderer.loadProgram("vs_grid", "fs_grid");
+    if (!bgfx::isValid(gridProgram))
+        return;
+
+    m_cubeVbh = bgfx::createVertexBuffer(
+        bgfx::copy(s_cubeVertices, sizeof(s_cubeVertices)),
         PosColorVertex::layout
     );
 
-    m_ibh = bgfx::createIndexBuffer(
-        bgfx::copy(s_indices, sizeof(s_indices))
+    m_cubeIbh = bgfx::createIndexBuffer(
+        bgfx::copy(s_cubeIndices, sizeof(s_cubeIndices))
     );
 
-    m_grid.init(m_program);
+    m_grid.init(gridProgram, m_program);
 
     m_initialized = true;
 }

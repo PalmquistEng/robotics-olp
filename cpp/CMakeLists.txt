@@ -33,11 +33,13 @@ target_link_libraries(test_app
 set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR $<TARGET_FILE_DIR:test_app>/shaders)
 set(BGFX_SHADER_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx.cmake/bgfx/src)
-set(VARYING_DEF ${SHADER_SRC_DIR}/varying.def.sc)
+set(VARYING_DEF      ${SHADER_SRC_DIR}/varying.def.sc)
+set(VARYING_GRID_DEF ${SHADER_SRC_DIR}/varying_grid.def.sc)
 
 add_custom_command(
     TARGET test_app POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT_DIR}
+    # --- simple color shaders ---
     COMMAND $<TARGET_FILE:shaderc>
         -f ${SHADER_SRC_DIR}/vs_simple.sc
         -o ${SHADER_OUT_DIR}/vs_simple.bin
@@ -54,6 +56,23 @@ add_custom_command(
         --profile metal
         -i ${BGFX_SHADER_INCLUDE}
         --varyingdef ${VARYING_DEF}
+    # --- infinite grid shaders ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/vs_grid.sc
+        -o ${SHADER_OUT_DIR}/vs_grid.bin
+        --type vertex
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_GRID_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_grid.sc
+        -o ${SHADER_OUT_DIR}/fs_grid.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_GRID_DEF}
     COMMENT "Compiling shaders for Metal..."
 )
 add_dependencies(test_app shaderc)

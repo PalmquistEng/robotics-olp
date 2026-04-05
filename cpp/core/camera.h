@@ -9,7 +9,7 @@ public:
     float target[3] = {0.0f, 0.0f, 0.0f};
     float distance   = 3.0f;
     float yaw        = 0.0f;
-    float pitch      = 0.0f;
+    float pitch      = 0.5f;
 
     void orbit(float dx, float dy) {
         constexpr float speed = 0.01f;
@@ -27,7 +27,6 @@ public:
         const float halfH = distance * tanf(bx::toRad(fovYDeg) * 0.5f);
         const float halfW = halfH * aspect;
 
-        // World-space point under cursor at the target's depth
         float cursor[3];
         for (int i = 0; i < 3; ++i)
             cursor[i] = target[i] + right[i] * ndcX * halfW
@@ -38,7 +37,6 @@ public:
         distance *= (1.0f - delta * speed);
         if (distance < 0.1f) distance = 0.1f;
 
-        // Slide pivot so the cursor point stays fixed on screen
         const float factor = 1.0f - distance / oldDist;
         for (int i = 0; i < 3; ++i)
             target[i] += factor * (cursor[i] - target[i]);
@@ -58,15 +56,15 @@ public:
     void getViewMatrix(float* view) const {
         bx::Vec3 eye = computeEye();
         bx::Vec3 at(target[0], target[1], target[2]);
-        bx::mtxLookAt(view, eye, at);
+        bx::mtxLookAt(view, eye, at, bx::Vec3{0.0f, 0.0f, 1.0f});
     }
 
 private:
     bx::Vec3 computeEye() const {
         return {
-            target[0] + distance * cosf(pitch) * sinf(yaw),
-            target[1] + distance * sinf(pitch),
-            target[2] + distance * cosf(pitch) * cosf(yaw),
+            target[0] + distance * cosf(pitch) * cosf(yaw),
+            target[1] + distance * cosf(pitch) * sinf(yaw),
+            target[2] + distance * sinf(pitch),
         };
     }
 

@@ -24,9 +24,10 @@ private:
     Camera m_camera;
     Grid m_grid;
 
-    bgfx::ProgramHandle      m_program = BGFX_INVALID_HANDLE;
-    bgfx::VertexBufferHandle m_vbh = BGFX_INVALID_HANDLE;
-    bgfx::IndexBufferHandle  m_ibh = BGFX_INVALID_HANDLE;
+    bgfx::ProgramHandle      m_program  = BGFX_INVALID_HANDLE;
+    bgfx::VertexBufferHandle m_cubeVbh  = BGFX_INVALID_HANDLE;
+    bgfx::IndexBufferHandle  m_cubeIbh  = BGFX_INVALID_HANDLE;
 
+    float m_time = 0.0f;
     QPoint m_lastMouse;
 };
