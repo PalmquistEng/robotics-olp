@@ -4,6 +4,7 @@
 #include <QTimer>
 #include <bgfx/bgfx.h>
 #include <bgfx/platform.h>
+#include <bx/math.h>
 
 struct PosColorVertex {
     float x, y, z;
@@ -63,6 +64,19 @@ QtBgfxWindow::QtBgfxWindow() {
         );
 
         bgfx::setViewRect(0, 0, 0, width(), height());
+
+        float view[16];
+        float proj[16];
+        m_camera.getViewMatrix(view);
+        bx::mtxProj(proj,
+            60.0f,
+            float(width()) / float(height()),
+            0.1f,
+            100.0f,
+            bgfx::getCaps()->homogeneousDepth
+        );
+        bgfx::setViewTransform(0, view, proj);
+
         bgfx::touch(0);
 
         bgfx::setVertexBuffer(0, m_vbh);
@@ -127,4 +141,27 @@ void QtBgfxWindow::exposeEvent(QExposeEvent*) {
     m_program = bgfx::createProgram(vs, fs, true);
 
     m_initialized = true;
+}
+
+void QtBgfxWindow::mousePressEvent(QMouseEvent* event) {
+    m_lastMouse = event->pos();
+}
+
+void QtBgfxWindow::mouseMoveEvent(QMouseEvent* event) {
+    QPoint delta = event->pos() - m_lastMouse;
+    m_lastMouse = event->pos();
+
+    if (event->buttons() & Qt::LeftButton) {
+        m_camera.orbit(delta.x(), delta.y());
+    } else if (event->buttons() & Qt::MiddleButton) {
+        m_camera.pan(delta.x(), delta.y());
+    }
+}
+
+void QtBgfxWindow::wheelEvent(QWheelEvent* event) {
+    const float ndcX =  2.0f * float(event->position().x()) / float(width())  - 1.0f;
+    const float ndcY =  1.0f - 2.0f * float(event->position().y()) / float(height());
+    const float aspect = float(width()) / float(height());
+
+    m_camera.zoom(event->angleDelta().y() / 120.0f, ndcX, ndcY, 60.0f, aspect);
 }
