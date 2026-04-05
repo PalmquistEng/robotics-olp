@@ -1,0 +1,55 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(robotics_olp_cpp LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+
+# ---- Qt ----
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+
+# ---- bgfx ----
+set(BGFX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BGFX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(external/bgfx.cmake)
+
+# ---- executable ----
+add_executable(test_app
+        main.cpp
+        qt_window.cpp
+)
+
+target_link_libraries(test_app
+        bgfx
+        bx
+        bimg
+        Qt6::Widgets
+)
+
+# ---- shader compilation ----
+set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
+set(SHADER_OUT_DIR $<TARGET_FILE_DIR:test_app>/shaders)
+set(BGFX_SHADER_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx.cmake/bgfx/src)
+set(VARYING_DEF ${SHADER_SRC_DIR}/varying.def.sc)
+
+add_custom_command(
+    TARGET test_app POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT_DIR}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/vs_simple.sc
+        -o ${SHADER_OUT_DIR}/vs_simple.bin
+        --type vertex
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_simple.sc
+        -o ${SHADER_OUT_DIR}/fs_simple.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_DEF}
+    COMMENT "Compiling shaders for Metal..."
+)
+add_dependencies(test_app shaderc)
