@@ -4,7 +4,9 @@
 #include <QTimer>
 #include <QWindow>
 #include <bgfx/bgfx.h>
+#include <functional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "core/camera.h"
 #include "core/mesh.h"
@@ -23,6 +25,8 @@ struct SceneInstance {
     uint32_t meshIdx  = 0;
     float    transform[16];
     bool     visible  = true;
+    bool     selected = false;
+    bool     hovered  = false;
 };
 
 struct InstanceData {
@@ -63,8 +67,17 @@ public:
     void recomputeSceneBounds();
     void shutdown();
 
-    int  selectedId() const { return m_selectedId; }
+    // Selection (multi-select)
+    const std::unordered_set<uint32_t>& selectedIds() const { return m_selectedIds; }
+    void setSelectedIds(const std::vector<uint32_t>& ids);
+    void clearSelection();
     int  hoveredId()  const { return m_hoveredId; }
+
+    // Event callbacks (C++ → Python bridge)
+    using HoverCallback     = std::function<void(int)>;
+    using SelectionCallback = std::function<void(const std::vector<uint32_t>&)>;
+    void setHoverCallback(HoverCallback cb)         { m_onHoverChanged = std::move(cb); }
+    void setSelectionCallback(SelectionCallback cb)  { m_onSelectionChanged = std::move(cb); }
 
     void setShaderDir(const std::string& dir) { m_renderer.setShaderDir(dir); }
 
@@ -81,6 +94,11 @@ private:
     void recreateFBOs(uint16_t w, uint16_t h);
     void uploadPendingScene();
     void computeSceneBoundsFromPending();
+    void emitSelectionChanged();
+    void rebuildInstanceCache();
+    void markInstancesDirty() { m_instancesDirty = true; }
+    void setHoveredIdInternal(int newId);
+    void syncSelectionFlags();
 
     bool     m_initialized  = false;
     bool     m_shuttingDown = false;
@@ -154,10 +172,24 @@ private:
     uint32_t m_hoverReadFrame = 0;
     QPoint   m_hoverReadPos;
     int      m_hoveredId  = -1;
-    int      m_selectedId = -1;
+    std::unordered_set<uint32_t> m_selectedIds;
 
     QPoint m_mousePos;
     QPoint m_pressPos;
     QPoint m_lastMouse;
     float  m_time = 0.0f;
+
+    // ── Instance buffer cache ──
+    struct CachedBatch {
+        uint32_t meshIdx = 0;
+        std::vector<InstanceData> allData;
+        std::vector<InstanceData> maskData;
+    };
+    std::vector<CachedBatch> m_cachedBatches;
+    bool m_instancesDirty   = true;
+    bool m_hasMaskInstances = false;
+
+    // Event callbacks
+    HoverCallback     m_onHoverChanged;
+    SelectionCallback m_onSelectionChanged;
 };

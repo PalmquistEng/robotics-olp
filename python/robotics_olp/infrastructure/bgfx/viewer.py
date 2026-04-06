@@ -39,6 +39,7 @@ class BgfxViewer:
         self._poi_cache = POIGeometryCache()
         self._assembly: Assembly | None = None
         self._id_to_instance: dict[int, ComponentInstance] = {}
+        self._uuid_to_render_id: dict[UUID, int] = {}
 
     # -- Assembly loading (the critical path) ------------------------------
 
@@ -47,6 +48,7 @@ class BgfxViewer:
 
         self._assembly = assembly
         self._id_to_instance.clear()
+        self._uuid_to_render_id.clear()
 
         scene = extract_scene(assembly)
         if not scene.instances:
@@ -69,6 +71,7 @@ class BgfxViewer:
             ci = self._find_instance(assembly, inst.component_id)
             if ci is not None:
                 self._id_to_instance[inst.instance_id] = ci
+                self._uuid_to_render_id[ci.id] = inst.instance_id
 
         olp_renderer.end_scene()
         olp_renderer.fit_all()
@@ -126,13 +129,25 @@ class BgfxViewer:
     def set_view_mode(self, mode: ViewMode) -> None:
         pass
 
-    # -- Picking (not yet implemented in bgfx) -----------------------------
+    # -- Picking (GPU ID-buffer readback) ------------------------------------
+
+    def _render_id_to_pick(self, render_id: int, mode: PickMode) -> PickResult | None:
+        """Translate a C++ render ID into a domain PickResult, or None if background."""
+        if render_id <= 0:
+            return None
+        ci = self._id_to_instance.get(render_id)
+        if ci is None:
+            return None
+        return PickResult(mode=mode, instance_id=ci.id)
 
     def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
-        return None
+        import olp_renderer
+
+        render_id = olp_renderer.get_hovered_id()
+        return self._render_id_to_pick(render_id, mode)
 
     def pick_topology_priority(self, x: int, y: int, cancelled: Any = None) -> PickResult | None:
-        return None
+        return self.pick(x, y, PickMode.INSTANCE)
 
     def pick_hover_topology(
         self,
@@ -141,18 +156,19 @@ class BgfxViewer:
         face_result: PickResult | None = None,
         cancelled: Any = None,
     ) -> PickResult | None:
-        return None
+        return self.pick(x, y, PickMode.INSTANCE) or face_result
 
     def pick_all(self, x: int, y: int, **kwargs: Any) -> list[PickResult]:
-        return []
+        result = self.pick(x, y, PickMode.INSTANCE)
+        return [result] if result is not None else []
 
-    # -- Highlighting (not yet implemented) --------------------------------
+    # -- Highlighting (driven by C++ viewport outline/tint) -----------------
 
     def set_hover_highlight(self, result: PickResult | None) -> None:
-        pass
+        pass  # C++ viewport handles hover highlight via GPU hover readback
 
     def set_selection_highlight(self, result: PickResult | None) -> None:
-        pass
+        pass  # C++ viewport handles selection highlight via outline shader
 
     def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
         pass
@@ -224,10 +240,7 @@ class BgfxViewer:
     # -- Internal ----------------------------------------------------------
 
     def _instance_uuid_to_render_id(self, uuid: UUID) -> int | None:
-        for rid, ci in self._id_to_instance.items():
-            if ci.id == uuid:
-                return rid
-        return None
+        return self._uuid_to_render_id.get(uuid)
 
     # -- Lifecycle ---------------------------------------------------------
 

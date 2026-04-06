@@ -93,24 +93,8 @@ Viewport::Viewport() {
             | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_CULL_CCW;
 
         if (!m_instances.empty()) {
-            // ── Group visible instances by mesh ──
-            struct MeshBatch {
-                std::vector<uint32_t> all;
-                std::vector<uint32_t> mask;
-            };
-            std::unordered_map<uint32_t, MeshBatch> batches;
-
-            for (uint32_t i = 0; i < (uint32_t)m_instances.size(); ++i) {
-                auto& inst = m_instances[i];
-                if (!inst.visible) continue;
-                auto& b = batches[inst.meshIdx];
-                b.all.push_back(i);
-
-                bool isSel = ((int)inst.id == m_selectedId);
-                bool isHov = ((int)inst.id == m_hoveredId && !isSel);
-                if (isSel || isHov)
-                    b.mask.push_back(i);
-            }
+            if (m_instancesDirty)
+                rebuildInstanceCache();
 
             // ── Set tint uniforms (constant across frame) ──
             float tintBase[4] = {0.7f, 0.75f, 0.8f, 1.0f};
@@ -132,26 +116,15 @@ Viewport::Viewport() {
             bgfx::setViewClear(3, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
             bgfx::setViewTransform(3, view, proj);
 
-            // ── Per-mesh instanced draw ──
-            for (auto& [meshIdx, batch] : batches) {
-                auto& mesh = m_meshes[meshIdx];
-                uint32_t count = (uint32_t)batch.all.size();
+            // ── Per-mesh instanced draw from cache ──
+            for (auto& batch : m_cachedBatches) {
+                auto& mesh = m_meshes[batch.meshIdx];
+                uint32_t count = (uint32_t)batch.allData.size();
+                if (count == 0) continue;
 
                 bgfx::InstanceDataBuffer idb;
                 bgfx::allocInstanceDataBuffer(&idb, count, sizeof(InstanceData));
-                auto* data = (InstanceData*)idb.data;
-
-                for (uint32_t i = 0; i < count; ++i) {
-                    auto& inst = m_instances[batch.all[i]];
-                    std::memcpy(data[i].mtx, inst.transform, 64);
-                    data[i].idR = float((inst.id >>  0) & 0xFF) / 255.0f;
-                    data[i].idG = float((inst.id >>  8) & 0xFF) / 255.0f;
-                    data[i].idB = float((inst.id >> 16) & 0xFF) / 255.0f;
-
-                    bool isSel = ((int)inst.id == m_selectedId);
-                    bool isHov = ((int)inst.id == m_hoveredId && !isSel);
-                    data[i].flags = isSel ? 1.0f : (isHov ? 2.0f : 0.0f);
-                }
+                std::memcpy(idb.data, batch.allData.data(), count * sizeof(InstanceData));
 
                 // View 0: Beauty
                 bgfx::setVertexBuffer(0, mesh.gpu.vbh);
@@ -167,22 +140,12 @@ Viewport::Viewport() {
                 bgfx::setState(pickState);
                 bgfx::submit(1, m_pickInstProgram);
 
-                // View 3: Mask (separate smaller buffer, only sel/hov)
-                if (!batch.mask.empty()) {
-                    uint32_t maskCount = (uint32_t)batch.mask.size();
+                // View 3: Mask (only selected/hovered)
+                if (!batch.maskData.empty()) {
+                    uint32_t maskCount = (uint32_t)batch.maskData.size();
                     bgfx::InstanceDataBuffer maskIdb;
                     bgfx::allocInstanceDataBuffer(&maskIdb, maskCount, sizeof(InstanceData));
-                    auto* maskData = (InstanceData*)maskIdb.data;
-
-                    for (uint32_t i = 0; i < maskCount; ++i) {
-                        auto& inst = m_instances[batch.mask[i]];
-                        std::memcpy(maskData[i].mtx, inst.transform, 64);
-                        maskData[i].idR = float((inst.id >>  0) & 0xFF) / 255.0f;
-                        maskData[i].idG = float((inst.id >>  8) & 0xFF) / 255.0f;
-                        maskData[i].idB = float((inst.id >> 16) & 0xFF) / 255.0f;
-                        bool isSel = ((int)inst.id == m_selectedId);
-                        maskData[i].flags = isSel ? 1.0f : 2.0f;
-                    }
+                    std::memcpy(maskIdb.data, batch.maskData.data(), maskCount * sizeof(InstanceData));
 
                     bgfx::setVertexBuffer(0, mesh.gpu.vbh);
                     bgfx::setIndexBuffer(mesh.gpu.ibh);
@@ -202,7 +165,7 @@ Viewport::Viewport() {
             }
 
             // === View 4: Edge outline ===
-            if (m_selectedId > 0 || m_hoveredId > 0) {
+            if (m_hasMaskInstances) {
                 bgfx::setViewRect(4, 0, 0, width(), height());
 
                 float selColor[4] = {0.4f, 0.7f, 1.0f, 1.0f};
@@ -247,7 +210,11 @@ Viewport::Viewport() {
             uint32_t id = m_hoverData[0]
                         | (uint32_t(m_hoverData[1]) << 8)
                         | (uint32_t(m_hoverData[2]) << 16);
-            m_hoveredId = (id > 0) ? (int)id : -1;
+            int newHover = (id > 0) ? (int)id : -1;
+            if (newHover != m_hoveredId) {
+                setHoveredIdInternal(newHover);
+                if (m_onHoverChanged) m_onHoverChanged(m_hoveredId);
+            }
             m_hoverReadFrame = 0;
         }
     });
@@ -360,8 +327,9 @@ void Viewport::addInstance(uint32_t instanceId, uint32_t meshId,
 void Viewport::endScene() {
     computeSceneBoundsFromPending();
     m_pendingScene.ready = true;
-    m_selectedId = -1;
-    m_hoveredId  = -1;
+    m_selectedIds.clear();
+    m_hoveredId = -1;
+    // flags on instances are default (false) after upload
 }
 
 // ── Runtime mutation (O(1) via ID map) ─────────────────────────────────
@@ -382,6 +350,7 @@ void Viewport::addInstanceRuntime(uint32_t instanceId, uint32_t meshId,
 
     m_instanceIdToIdx[instanceId] = m_instances.size();
     m_instances.push_back(inst);
+    markInstancesDirty();
 }
 
 void Viewport::removeInstance(uint32_t instanceId) {
@@ -398,8 +367,10 @@ void Viewport::removeInstance(uint32_t instanceId) {
     m_instances.pop_back();
     m_instanceIdToIdx.erase(it);
 
-    if ((int)instanceId == m_selectedId) m_selectedId = -1;
-    if ((int)instanceId == m_hoveredId)  m_hoveredId  = -1;
+    m_selectedIds.erase(instanceId);
+    if ((int)instanceId == m_hoveredId) m_hoveredId = -1;
+    markInstancesDirty();
+    // flags on removed instance don't matter — it's gone
 }
 
 void Viewport::updateInstanceTransform(uint32_t instanceId,
@@ -409,12 +380,67 @@ void Viewport::updateInstanceTransform(uint32_t instanceId,
     if (it == m_instanceIdToIdx.end()) return;
     auto& inst = m_instances[it->second];
     for (int i = 0; i < 16; ++i) inst.transform[i] = transform[i];
+    markInstancesDirty();
 }
 
 void Viewport::setVisibility(uint32_t instanceId, bool visible) {
     auto it = m_instanceIdToIdx.find(instanceId);
     if (it == m_instanceIdToIdx.end()) return;
-    m_instances[it->second].visible = visible;
+    if (m_instances[it->second].visible != visible) {
+        m_instances[it->second].visible = visible;
+        markInstancesDirty();
+    }
+}
+
+// ── Selection / hover state ────────────────────────────────────────────
+
+void Viewport::setHoveredIdInternal(int newId) {
+    if (newId == m_hoveredId) return;
+
+    if (m_hoveredId > 0) {
+        auto it = m_instanceIdToIdx.find((uint32_t)m_hoveredId);
+        if (it != m_instanceIdToIdx.end())
+            m_instances[it->second].hovered = false;
+    }
+    m_hoveredId = newId;
+    if (m_hoveredId > 0) {
+        auto it = m_instanceIdToIdx.find((uint32_t)m_hoveredId);
+        if (it != m_instanceIdToIdx.end())
+            m_instances[it->second].hovered = true;
+    }
+    markInstancesDirty();
+}
+
+void Viewport::syncSelectionFlags() {
+    for (auto& inst : m_instances)
+        inst.selected = false;
+    for (uint32_t sid : m_selectedIds) {
+        auto it = m_instanceIdToIdx.find(sid);
+        if (it != m_instanceIdToIdx.end())
+            m_instances[it->second].selected = true;
+    }
+    markInstancesDirty();
+}
+
+void Viewport::emitSelectionChanged() {
+    if (m_onSelectionChanged) {
+        std::vector<uint32_t> ids(m_selectedIds.begin(), m_selectedIds.end());
+        m_onSelectionChanged(ids);
+    }
+}
+
+void Viewport::setSelectedIds(const std::vector<uint32_t>& ids) {
+    m_selectedIds.clear();
+    m_selectedIds.insert(ids.begin(), ids.end());
+    syncSelectionFlags();
+    emitSelectionChanged();
+}
+
+void Viewport::clearSelection() {
+    if (m_selectedIds.empty()) return;
+    m_selectedIds.clear();
+    syncSelectionFlags();
+    emitSelectionChanged();
 }
 
 // ── Scene bounds ───────────────────────────────────────────────────────
@@ -472,6 +498,45 @@ void Viewport::recomputeSceneBounds() {
     m_sceneRadius = 0.5f * sqrtf(dx*dx + dy*dy + dz*dz);
 }
 
+// ── Instance buffer cache ──────────────────────────────────────────────
+
+void Viewport::rebuildInstanceCache() {
+    m_cachedBatches.clear();
+    m_hasMaskInstances = false;
+
+    std::unordered_map<uint32_t, size_t> meshToBatch;
+
+    for (auto& inst : m_instances) {
+        if (!inst.visible) continue;
+
+        auto it = meshToBatch.find(inst.meshIdx);
+        if (it == meshToBatch.end()) {
+            meshToBatch[inst.meshIdx] = m_cachedBatches.size();
+            m_cachedBatches.push_back({inst.meshIdx, {}, {}});
+            it = meshToBatch.find(inst.meshIdx);
+        }
+        auto& batch = m_cachedBatches[it->second];
+
+        InstanceData d;
+        std::memcpy(d.mtx, inst.transform, 64);
+        d.idR = float((inst.id >>  0) & 0xFF) / 255.0f;
+        d.idG = float((inst.id >>  8) & 0xFF) / 255.0f;
+        d.idB = float((inst.id >> 16) & 0xFF) / 255.0f;
+        d.flags = inst.selected ? 1.0f : (inst.hovered ? 2.0f : 0.0f);
+
+        batch.allData.push_back(d);
+
+        if (inst.selected || inst.hovered) {
+            InstanceData md = d;
+            md.flags = inst.selected ? 1.0f : 2.0f;
+            batch.maskData.push_back(md);
+            m_hasMaskInstances = true;
+        }
+    }
+
+    m_instancesDirty = false;
+}
+
 // ── Upload / fit ───────────────────────────────────────────────────────
 
 void Viewport::uploadPendingScene() {
@@ -523,6 +588,8 @@ void Viewport::uploadPendingScene() {
     m_pendingScene.instances.clear();
     m_pendingScene.meshIdToIdx.clear();
     m_pendingScene.ready = false;
+
+    markInstancesDirty();
 
     printf("Scene uploaded: %zu meshes, %zu instances (radius %.1f)\n",
            m_meshes.size(), m_instances.size(), m_sceneRadius);
@@ -598,7 +665,7 @@ void Viewport::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_F)
         fitAll();
     else if (event->key() == Qt::Key_Escape)
-        m_selectedId = -1;
+        clearSelection();
 }
 
 void Viewport::mousePressEvent(QMouseEvent* event) {
@@ -609,12 +676,28 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
 void Viewport::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
         if ((event->pos() - m_pressPos).manhattanLength() < 5) {
-            int prev = m_selectedId;
-            m_selectedId = m_hoveredId;
-            if (m_selectedId != prev) {
-                if (m_selectedId > 0) printf("Selected object %d\n", m_selectedId);
-                else                  printf("Selection cleared\n");
-                fflush(stdout);
+            auto prev = m_selectedIds;
+            bool toggle = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
+
+            if (m_hoveredId > 0) {
+                uint32_t hid = (uint32_t)m_hoveredId;
+                if (toggle) {
+                    if (m_selectedIds.count(hid))
+                        m_selectedIds.erase(hid);
+                    else
+                        m_selectedIds.insert(hid);
+                } else {
+                    m_selectedIds.clear();
+                    m_selectedIds.insert(hid);
+                }
+            } else {
+                if (!toggle)
+                    m_selectedIds.clear();
+            }
+
+            if (m_selectedIds != prev) {
+                syncSelectionFlags();
+                emitSelectionChanged();
             }
         }
     }

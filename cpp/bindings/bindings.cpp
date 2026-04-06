@@ -1,11 +1,32 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <pybind11/functional.h>
 #include <QGuiApplication>
 #include "render/viewport.h"
 
 namespace py = pybind11;
 
 static Viewport* s_viewport = nullptr;
+
+// GIL-safe wrappers: Qt callbacks fire from the event loop where the GIL
+// may not be held, so we acquire it before entering Python.
+static void wrapHoverCallback(Viewport* vp, py::function pyFn) {
+    auto shared = std::make_shared<py::function>(std::move(pyFn));
+    vp->setHoverCallback([shared](int id) {
+        py::gil_scoped_acquire gil;
+        try { (*shared)(id); }
+        catch (py::error_already_set& e) { e.discard_as_unraisable(__func__); }
+    });
+}
+
+static void wrapSelectionCallback(Viewport* vp, py::function pyFn) {
+    auto shared = std::make_shared<py::function>(std::move(pyFn));
+    vp->setSelectionCallback([shared](const std::vector<uint32_t>& ids) {
+        py::gil_scoped_acquire gil;
+        try { (*shared)(ids); }
+        catch (py::error_already_set& e) { e.discard_as_unraisable(__func__); }
+    });
+}
 
 PYBIND11_MODULE(olp_renderer, m) {
     m.doc() = "Minimal 3D viewport for robotics OLP";
@@ -132,13 +153,40 @@ PYBIND11_MODULE(olp_renderer, m) {
             s_viewport->fitAll();
     });
 
-    m.def("get_selected_id", []() -> int {
-        return s_viewport ? s_viewport->selectedId() : -1;
+    m.def("get_selected_ids", []() -> std::vector<uint32_t> {
+        if (!s_viewport) return {};
+        auto& ids = s_viewport->selectedIds();
+        return std::vector<uint32_t>(ids.begin(), ids.end());
+    });
+
+    m.def("set_selected_ids", [](std::vector<uint32_t> ids) {
+        if (s_viewport)
+            s_viewport->setSelectedIds(ids);
+    },
+    py::arg("ids"));
+
+    m.def("clear_selection", []() {
+        if (s_viewport)
+            s_viewport->clearSelection();
     });
 
     m.def("get_hovered_id", []() -> int {
         return s_viewport ? s_viewport->hoveredId() : -1;
     });
+
+    // ── Event callbacks (C++ → Python) ──
+
+    m.def("on_hover_changed", [](py::function callback) {
+        if (s_viewport)
+            wrapHoverCallback(s_viewport, std::move(callback));
+    },
+    py::arg("callback"));
+
+    m.def("on_selection_changed", [](py::function callback) {
+        if (s_viewport)
+            wrapSelectionCallback(s_viewport, std::move(callback));
+    },
+    py::arg("callback"));
 
     m.def("shutdown", []() {
         if (s_viewport) {
