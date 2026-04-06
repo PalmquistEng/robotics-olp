@@ -117,10 +117,25 @@ class BgfxViewer:
         pass
 
     def set_orthographic(self, enabled: bool) -> None:
-        pass
+        import olp_renderer
+
+        olp_renderer.set_projection(enabled)
 
     def set_view_preset(self, preset: ViewPreset) -> None:
-        pass
+        import olp_renderer
+
+        _PRESET_MAP = {
+            ViewPreset.FRONT: 1,
+            ViewPreset.BACK: 2,
+            ViewPreset.RIGHT: 3,
+            ViewPreset.LEFT: 4,
+            ViewPreset.TOP: 5,
+            ViewPreset.BOTTOM: 6,
+            ViewPreset.ISOMETRIC: 7,
+        }
+        code = _PRESET_MAP.get(preset)
+        if code is not None:
+            olp_renderer.set_view_preset(code)
 
     def update_camera(self) -> None:
         pass

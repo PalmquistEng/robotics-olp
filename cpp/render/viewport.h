@@ -70,6 +70,12 @@ public:
     void recomputeSceneBounds();
     void shutdown();
 
+    // View interactions
+    void setViewPreset(int preset);       // 0=Free,1=Front,...,7=Isometric
+    void setProjectionMode(bool ortho);
+    void toggleProjection();
+    bool isOrthographic() const { return m_camera.projection == ProjectionMode::Orthographic; }
+
     // Selection (multi-select)
     const std::unordered_set<uint32_t>& selectedIds() const { return m_selectedIds; }
     void setSelectedIds(const std::vector<uint32_t>& ids);

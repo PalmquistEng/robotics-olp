@@ -207,6 +207,30 @@ PYBIND11_MODULE(olp_renderer, m) {
     },
     py::arg("callback"));
 
+    // ── View interactions ──
+
+    m.def("set_view_preset", [](int preset) {
+        if (s_viewport)
+            s_viewport->setViewPreset(preset);
+    },
+    py::arg("preset"),
+    "Set a view preset: 0=Free,1=Front,2=Back,3=Right,4=Left,5=Top,6=Bottom,7=Isometric");
+
+    m.def("set_projection", [](bool ortho) {
+        if (s_viewport)
+            s_viewport->setProjectionMode(ortho);
+    },
+    py::arg("ortho"));
+
+    m.def("toggle_projection", []() {
+        if (s_viewport)
+            s_viewport->toggleProjection();
+    });
+
+    m.def("is_orthographic", []() -> bool {
+        return s_viewport && s_viewport->isOrthographic();
+    });
+
     m.def("shutdown", []() {
         if (s_viewport) {
             s_viewport->shutdown();

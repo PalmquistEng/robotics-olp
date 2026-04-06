@@ -70,13 +70,8 @@ Viewport::Viewport() {
 
         float view[16], proj[16];
         m_camera.getViewMatrix(view);
-
-        float nearPlane = std::max(m_camera.distance * 0.001f, 0.001f);
-        float farPlane  = std::max(m_camera.distance * 20.0f, 100.0f);
-        bx::mtxProj(proj, 60.0f,
-            float(width()) / float(height()),
-            nearPlane, farPlane,
-            bgfx::getCaps()->homogeneousDepth);
+        float aspect = float(width()) / float(height());
+        m_camera.getProjMatrix(proj, aspect);
 
         // === View 0: Scene ===
         bgfx::setViewClear(0, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x303030ff, 1.0f, 0);
@@ -632,6 +627,22 @@ void Viewport::fitAll() {
         m_camera.zoomTo(m_sceneCenter, m_sceneRadius);
 }
 
+// ── View interactions ───────────────────────────────────────────────────
+
+void Viewport::setViewPreset(int preset) {
+    if (preset < 0 || preset > 7) return;
+    m_camera.setViewPreset(static_cast<ViewPreset>(preset));
+}
+
+void Viewport::setProjectionMode(bool ortho) {
+    m_camera.setProjection(ortho ? ProjectionMode::Orthographic
+                                 : ProjectionMode::Perspective);
+}
+
+void Viewport::toggleProjection() {
+    m_camera.toggleProjection();
+}
+
 // ── Qt events ──────────────────────────────────────────────────────────
 
 void Viewport::exposeEvent(QExposeEvent*) {
@@ -694,10 +705,26 @@ void Viewport::exposeEvent(QExposeEvent*) {
 }
 
 void Viewport::keyPressEvent(QKeyEvent* event) {
-    if (event->key() == Qt::Key_F)
-        fitAll();
-    else if (event->key() == Qt::Key_Escape)
-        clearSelection();
+    bool ctrl = event->modifiers() & Qt::ControlModifier;
+
+    switch (event->key()) {
+    case Qt::Key_F:       fitAll();          break;
+    case Qt::Key_Escape:  clearSelection();  break;
+    case Qt::Key_5:       toggleProjection(); break;
+    case Qt::Key_1:
+        setViewPreset(ctrl ? 2 : 1);  // Ctrl+1=Back, 1=Front
+        break;
+    case Qt::Key_3:
+        setViewPreset(ctrl ? 4 : 3);  // Ctrl+3=Left, 3=Right
+        break;
+    case Qt::Key_7:
+        setViewPreset(ctrl ? 6 : 5);  // Ctrl+7=Bottom, 7=Top
+        break;
+    case Qt::Key_0:
+        setViewPreset(7);  // Isometric
+        break;
+    default: break;
+    }
 }
 
 void Viewport::mousePressEvent(QMouseEvent* event) {
@@ -739,16 +766,17 @@ void Viewport::mouseMoveEvent(QMouseEvent* event) {
     m_mousePos = event->pos();
     QPoint delta = event->pos() - m_lastMouse;
     m_lastMouse = event->pos();
-    if (event->buttons() & Qt::LeftButton)
+    if (event->buttons() & Qt::LeftButton) {
         m_camera.orbit(delta.x(), delta.y());
-    else if (event->buttons() & Qt::MiddleButton)
+    } else if (event->buttons() & Qt::MiddleButton) {
         m_camera.pan(delta.x(), delta.y());
+    }
 }
 
 void Viewport::wheelEvent(QWheelEvent* event) {
     float ndcX =  2.0f * float(event->position().x()) / float(width())  - 1.0f;
     float ndcY =  1.0f - 2.0f * float(event->position().y()) / float(height());
-    m_camera.zoom(event->angleDelta().y() / 120.0f, ndcX, ndcY, 60.0f,
+    m_camera.zoom(event->angleDelta().y() / 120.0f, ndcX, ndcY,
                   float(width()) / float(height()));
 }
 
