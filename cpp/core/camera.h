@@ -11,6 +11,41 @@ public:
     float yaw        = 0.0f;
     float pitch      = 0.5f;
 
+    void update(float dt) {
+        if (!m_anim.active) return;
+
+        m_anim.t += dt / m_anim.duration;
+        float t = bx::clamp(m_anim.t, 0.0f, 1.0f);
+        float s = t * t * (3.0f - 2.0f * t);
+
+        for (int i = 0; i < 3; ++i)
+            target[i] = bx::lerp(m_anim.startTarget[i], m_anim.endTarget[i], s);
+
+        distance = bx::lerp(m_anim.startDistance, m_anim.endDistance, s);
+
+        if (t >= 1.0f)
+            m_anim.active = false;
+    }
+
+    void zoomTo(const float* center, float radius, float fovYDeg = 60.0f) {
+        m_anim.startTarget[0] = target[0];
+        m_anim.startTarget[1] = target[1];
+        m_anim.startTarget[2] = target[2];
+        m_anim.startDistance = distance;
+
+        m_anim.endTarget[0] = center[0];
+        m_anim.endTarget[1] = center[1];
+        m_anim.endTarget[2] = center[2];
+
+        float fitDist = radius / sinf(bx::toRad(fovYDeg) * 0.5f);
+        m_anim.endDistance = fitDist * 1.2f;
+
+        m_anim.t = 0.0f;
+        m_anim.active = true;
+    }
+
+    bool isAnimating() const { return m_anim.active; }
+
     void orbit(float dx, float dy) {
         constexpr float speed = 0.01f;
         yaw   += dx * speed;
@@ -60,6 +95,16 @@ public:
     }
 
 private:
+    struct Anim {
+        bool  active = false;
+        float t = 0.0f;
+        float duration = 0.4f;
+        float startTarget[3] = {};
+        float endTarget[3] = {};
+        float startDistance = 0.0f;
+        float endDistance = 0.0f;
+    } m_anim;
+
     bx::Vec3 computeEye() const {
         return {
             target[0] + distance * cosf(pitch) * cosf(yaw),

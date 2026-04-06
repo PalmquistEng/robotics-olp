@@ -5,6 +5,7 @@
 #include <bgfx/bgfx.h>
 #include <bx/math.h>
 #include <cstdio>
+#include <algorithm>
 
 static constexpr int NUM_CUBES = 5;
 
@@ -17,13 +18,26 @@ static PosColorVertex s_cubeVertices[] = {
 };
 
 static const uint16_t s_cubeIndices[] = {
-    0,3,2, 2,1,0,   // bottom (z=-1), normal facing down
-    4,5,6, 6,7,4,   // top    (z=+1), normal facing up
-    0,1,5, 5,4,0,   // front  (y=-1)
-    2,3,7, 7,6,2,   // back   (y=+1)
-    1,2,6, 6,5,1,   // right  (x=+1)
-    3,0,4, 4,7,3,   // left   (x=-1)
+    0,3,2, 2,1,0,
+    4,5,6, 6,7,4,
+    0,1,5, 5,4,0,
+    2,3,7, 7,6,2,
+    1,2,6, 6,5,1,
+    3,0,4, 4,7,3,
 };
+
+namespace {
+    struct ScreenVertex {
+        float x, y, z;
+        static bgfx::VertexLayout layout;
+        static void init() {
+            layout.begin()
+                .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+                .end();
+        }
+    };
+    bgfx::VertexLayout ScreenVertex::layout;
+}
 
 bgfx::VertexLayout PosColorVertex::layout;
 
@@ -34,7 +48,9 @@ Viewport::Viewport() {
     connect(timer, &QTimer::timeout, [this]() {
         if (!m_initialized) return;
 
-        // --- Camera matrices ---
+        constexpr float dt = 1.0f / 60.0f;
+        m_camera.update(dt);
+
         float view[16];
         float proj[16];
         m_camera.getViewMatrix(view);
@@ -46,7 +62,6 @@ Viewport::Viewport() {
             bgfx::getCaps()->homogeneousDepth
         );
 
-        // --- Pre-compute cube transforms ---
         m_time += 0.01f;
         float cubeTransforms[NUM_CUBES][16];
         for (int i = 0; i < NUM_CUBES; ++i) {
@@ -67,9 +82,6 @@ Viewport::Viewport() {
 
         for (int i = 0; i < NUM_CUBES; ++i) {
             float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-            if (i + 1 == m_selectedId) {
-                tint[0] = 2.0f; tint[1] = 1.5f; tint[2] = 0.5f;
-            }
             bgfx::setUniform(m_uTint, tint);
             bgfx::setTransform(cubeTransforms[i]);
             bgfx::setVertexBuffer(0, m_cubeVbh);
@@ -85,51 +97,99 @@ Viewport::Viewport() {
             bgfx::submit(0, m_program);
         }
 
-        // === View 1: Pick pass (only when a pick is requested) ===
-        if (m_pickPending) {
-            bgfx::setViewFrameBuffer(1, m_pickFbo);
-            bgfx::setViewRect(1, 0, 0, width(), height());
-            bgfx::setViewClear(1, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
-            bgfx::setViewTransform(1, view, proj);
+        // === View 1: Pick pass (every frame for hover) ===
+        bgfx::setViewFrameBuffer(1, m_pickFbo);
+        bgfx::setViewRect(1, 0, 0, m_pickW, m_pickH);
+        bgfx::setViewClear(1, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
+        bgfx::setViewTransform(1, view, proj);
 
-            for (int i = 0; i < NUM_CUBES; ++i) {
-                uint32_t id = i + 1;
-                float idColor[4] = {
-                    float((id >>  0) & 0xFF) / 255.0f,
-                    float((id >>  8) & 0xFF) / 255.0f,
-                    float((id >> 16) & 0xFF) / 255.0f,
-                    1.0f
-                };
-                bgfx::setUniform(m_uIdColor, idColor);
-                bgfx::setTransform(cubeTransforms[i]);
-                bgfx::setVertexBuffer(0, m_cubeVbh);
-                bgfx::setIndexBuffer(m_cubeIbh);
-                bgfx::setState(0
-                    | BGFX_STATE_WRITE_RGB
-                    | BGFX_STATE_WRITE_Z
-                    | BGFX_STATE_DEPTH_TEST_LESS
-                    | BGFX_STATE_CULL_CCW
-                );
-                bgfx::submit(1, m_pickProgram);
-            }
+        for (int i = 0; i < NUM_CUBES; ++i) {
+            uint32_t id = i + 1;
+            float idColor[4] = {
+                float((id >>  0) & 0xFF) / 255.0f,
+                float((id >>  8) & 0xFF) / 255.0f,
+                float((id >> 16) & 0xFF) / 255.0f,
+                1.0f
+            };
+            bgfx::setUniform(m_uIdColor, idColor);
+            bgfx::setTransform(cubeTransforms[i]);
+            bgfx::setVertexBuffer(0, m_cubeVbh);
+            bgfx::setIndexBuffer(m_cubeIbh);
+            bgfx::setState(0
+                | BGFX_STATE_WRITE_RGB
+                | BGFX_STATE_WRITE_Z
+                | BGFX_STATE_DEPTH_TEST_LESS
+                | BGFX_STATE_CULL_CCW
+            );
+            bgfx::submit(1, m_pickProgram);
+        }
 
-            uint16_t px = (uint16_t)m_pickCoords.x();
-            uint16_t py = (uint16_t)m_pickCoords.y();
-
+        // === View 2: Hover readback ===
+        if (m_hoverReadFrame == 0) {
+            uint16_t px = (uint16_t)std::clamp(m_mousePos.x(), 0, (int)m_pickW  - 1);
+            uint16_t py = (uint16_t)std::clamp(m_mousePos.y(), 0, (int)m_pickH - 1);
             bgfx::blit(2, m_blitTex, 0, 0, bgfx::getTexture(m_pickFbo, 0), px, py, 1, 1);
-            m_pickReadFrame = bgfx::readTexture(m_blitTex, m_pickData);
-            m_pickPending = false;
+            m_hoverReadFrame = bgfx::readTexture(m_blitTex, m_hoverData);
+        }
+
+        // === View 3: Mask pass (selected=R, hovered=G) ===
+        bgfx::setViewFrameBuffer(3, m_maskFbo);
+        bgfx::setViewRect(3, 0, 0, m_pickW, m_pickH);
+        bgfx::setViewClear(3, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
+        bgfx::setViewTransform(3, view, proj);
+
+        for (int i = 0; i < NUM_CUBES; ++i) {
+            bool selected = (i + 1 == m_selectedId);
+            bool hovered  = (i + 1 == m_hoveredId && !selected);
+            if (!selected && !hovered) continue;
+
+            float maskColor[4] = {
+                selected ? 1.0f : 0.0f,
+                hovered  ? 1.0f : 0.0f,
+                0.0f, 1.0f
+            };
+            bgfx::setUniform(m_uIdColor, maskColor);
+            bgfx::setTransform(cubeTransforms[i]);
+            bgfx::setVertexBuffer(0, m_cubeVbh);
+            bgfx::setIndexBuffer(m_cubeIbh);
+            bgfx::setState(0
+                | BGFX_STATE_WRITE_RGB
+                | BGFX_STATE_WRITE_Z
+                | BGFX_STATE_DEPTH_TEST_LESS
+                | BGFX_STATE_CULL_CCW
+            );
+            bgfx::submit(3, m_pickProgram);
+        }
+
+        // === View 4: Edge outline (fullscreen, alpha-blended onto backbuffer) ===
+        if (m_selectedId > 0 || m_hoveredId > 0) {
+            bgfx::setViewRect(4, 0, 0, width(), height());
+
+            float selColor[4] = {0.4f, 0.7f, 1.0f, 1.0f};
+            float hovColor[4] = {1.0f, 0.8f, 0.2f, 1.0f};
+            float params[4]   = {2.0f, 0.0f, 0.0f, 0.0f};
+            bgfx::setUniform(m_uOutlineSel, selColor);
+            bgfx::setUniform(m_uOutlineHov, hovColor);
+            bgfx::setUniform(m_uOutlineParams, params);
+
+            bgfx::setTexture(0, m_sMaskTex, bgfx::getTexture(m_maskFbo, 0));
+            bgfx::setVertexBuffer(0, m_screenVbh);
+            bgfx::setState(0
+                | BGFX_STATE_WRITE_RGB
+                | BGFX_STATE_WRITE_A
+                | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA)
+            );
+            bgfx::submit(4, m_edgeProgram);
         }
 
         uint32_t currentFrame = bgfx::frame();
 
-        if (m_pickReadFrame > 0 && currentFrame >= m_pickReadFrame) {
-            uint32_t id = m_pickData[0]
-                        | (uint32_t(m_pickData[1]) << 8)
-                        | (uint32_t(m_pickData[2]) << 16);
-            m_selectedId = (id > 0) ? (int)id : -1;
-            printf("Pick: id=%d\n", m_selectedId);
-            m_pickReadFrame = 0;
+        if (m_hoverReadFrame > 0 && currentFrame >= m_hoverReadFrame) {
+            uint32_t id = m_hoverData[0]
+                        | (uint32_t(m_hoverData[1]) << 8)
+                        | (uint32_t(m_hoverData[2]) << 16);
+            m_hoveredId = (id > 0) ? (int)id : -1;
+            m_hoverReadFrame = 0;
         }
     });
 
@@ -138,12 +198,19 @@ Viewport::Viewport() {
 
 Viewport::~Viewport() {
     if (m_initialized) {
+        bgfx::destroy(m_uOutlineParams);
+        bgfx::destroy(m_uOutlineHov);
+        bgfx::destroy(m_uOutlineSel);
+        bgfx::destroy(m_sMaskTex);
         bgfx::destroy(m_uTint);
         bgfx::destroy(m_uIdColor);
         bgfx::destroy(m_blitTex);
+        bgfx::destroy(m_maskFbo);
         bgfx::destroy(m_pickFbo);
+        bgfx::destroy(m_edgeProgram);
         bgfx::destroy(m_pickProgram);
         bgfx::destroy(m_program);
+        bgfx::destroy(m_screenVbh);
         bgfx::destroy(m_cubeIbh);
         bgfx::destroy(m_cubeVbh);
         m_grid.shutdown();
@@ -160,8 +227,12 @@ void Viewport::exposeEvent(QExposeEvent*) {
 
     bgfx::setViewMode(0, bgfx::ViewMode::Sequential);
 
-    m_uTint    = bgfx::createUniform("u_tint",    bgfx::UniformType::Vec4);
-    m_uIdColor = bgfx::createUniform("u_idColor", bgfx::UniformType::Vec4);
+    m_uTint         = bgfx::createUniform("u_tint",         bgfx::UniformType::Vec4);
+    m_uIdColor      = bgfx::createUniform("u_idColor",      bgfx::UniformType::Vec4);
+    m_uOutlineSel   = bgfx::createUniform("u_outlineSel",   bgfx::UniformType::Vec4);
+    m_uOutlineHov   = bgfx::createUniform("u_outlineHov",   bgfx::UniformType::Vec4);
+    m_uOutlineParams = bgfx::createUniform("u_outlineParams", bgfx::UniformType::Vec4);
+    m_sMaskTex      = bgfx::createUniform("s_maskTex",      bgfx::UniformType::Sampler);
 
     m_program = m_renderer.loadProgram("vs_simple", "fs_simple");
     if (!bgfx::isValid(m_program))
@@ -169,6 +240,10 @@ void Viewport::exposeEvent(QExposeEvent*) {
 
     m_pickProgram = m_renderer.loadProgram("vs_simple", "fs_pick");
     if (!bgfx::isValid(m_pickProgram))
+        return;
+
+    m_edgeProgram = m_renderer.loadProgram("vs_grid", "fs_edge");
+    if (!bgfx::isValid(m_edgeProgram))
         return;
 
     auto gridProgram = m_renderer.loadProgram("vs_grid", "fs_grid");
@@ -184,19 +259,16 @@ void Viewport::exposeEvent(QExposeEvent*) {
         bgfx::copy(s_cubeIndices, sizeof(s_cubeIndices))
     );
 
-    // Pick framebuffer (RGBA8 color + D24S8 depth)
-    bgfx::TextureHandle pickTextures[2];
-    pickTextures[0] = bgfx::createTexture2D(
-        width(), height(), false, 1,
-        bgfx::TextureFormat::RGBA8,
-        BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP
+    ScreenVertex::init();
+    static const ScreenVertex screenVerts[] = {
+        {-1.0f, -1.0f, 0.0f},
+        { 3.0f, -1.0f, 0.0f},
+        {-1.0f,  3.0f, 0.0f},
+    };
+    m_screenVbh = bgfx::createVertexBuffer(
+        bgfx::copy(screenVerts, sizeof(screenVerts)),
+        ScreenVertex::layout
     );
-    pickTextures[1] = bgfx::createTexture2D(
-        width(), height(), false, 1,
-        bgfx::TextureFormat::D24S8,
-        BGFX_TEXTURE_RT_WRITE_ONLY
-    );
-    m_pickFbo = bgfx::createFrameBuffer(2, pickTextures, true);
 
     m_blitTex = bgfx::createTexture2D(
         1, 1, false, 1,
@@ -207,9 +279,43 @@ void Viewport::exposeEvent(QExposeEvent*) {
         | BGFX_SAMPLER_MAG_POINT
     );
 
+    recreateFBOs((uint16_t)width(), (uint16_t)height());
+
     m_grid.init(gridProgram, m_program);
 
     m_initialized = true;
+}
+
+void Viewport::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_F) {
+        if (m_selectedId > 0) {
+            int idx = m_selectedId - 1;
+            float center[3] = {idx * 3.0f - 6.0f, 0.0f, 1.0f};
+            constexpr float halfExtent = 1.0f;
+            constexpr float radius = halfExtent * 1.732f;
+            m_camera.zoomTo(center, radius);
+        } else {
+            float mn[3] = { 1e9f,  1e9f,  1e9f};
+            float mx[3] = {-1e9f, -1e9f, -1e9f};
+            for (int i = 0; i < NUM_CUBES; ++i) {
+                float cx = i * 3.0f - 6.0f, cy = 0.0f, cz = 1.0f;
+                float lo[3] = {cx - 1.0f, cy - 1.0f, cz - 1.0f};
+                float hi[3] = {cx + 1.0f, cy + 1.0f, cz + 1.0f};
+                for (int j = 0; j < 3; ++j) {
+                    if (lo[j] < mn[j]) mn[j] = lo[j];
+                    if (hi[j] > mx[j]) mx[j] = hi[j];
+                }
+            }
+            float center[3] = {
+                (mn[0] + mx[0]) * 0.5f,
+                (mn[1] + mx[1]) * 0.5f,
+                (mn[2] + mx[2]) * 0.5f,
+            };
+            float dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+            float radius = 0.5f * sqrtf(dx*dx + dy*dy + dz*dz);
+            m_camera.zoomTo(center, radius);
+        }
+    }
 }
 
 void Viewport::mousePressEvent(QMouseEvent* event) {
@@ -220,14 +326,14 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
 void Viewport::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
         QPoint delta = event->pos() - m_pressPos;
-        if (delta.manhattanLength() < 5) {
-            m_pickPending = true;
-            m_pickCoords  = event->pos();
-        }
+        if (delta.manhattanLength() < 5)
+            m_selectedId = m_hoveredId;
     }
 }
 
 void Viewport::mouseMoveEvent(QMouseEvent* event) {
+    m_mousePos = event->pos();
+
     QPoint delta = event->pos() - m_lastMouse;
     m_lastMouse = event->pos();
 
@@ -244,4 +350,43 @@ void Viewport::wheelEvent(QWheelEvent* event) {
     const float aspect = float(width()) / float(height());
 
     m_camera.zoom(event->angleDelta().y() / 120.0f, ndcX, ndcY, 60.0f, aspect);
+}
+
+void Viewport::resizeEvent(QResizeEvent*) {
+    if (!m_initialized) return;
+
+    uint16_t w = (uint16_t)width();
+    uint16_t h = (uint16_t)height();
+    if (w == 0 || h == 0) return;
+
+    bgfx::reset(w, h, BGFX_RESET_VSYNC);
+    recreateFBOs(w, h);
+}
+
+void Viewport::recreateFBOs(uint16_t w, uint16_t h) {
+    if (bgfx::isValid(m_pickFbo))
+        bgfx::destroy(m_pickFbo);
+    if (bgfx::isValid(m_maskFbo))
+        bgfx::destroy(m_maskFbo);
+
+    m_pickW = w;
+    m_pickH = h;
+    m_hoverReadFrame = 0;
+
+    auto makeRGBA = [&]() {
+        return bgfx::createTexture2D(w, h, false, 1,
+            bgfx::TextureFormat::RGBA8,
+            BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    };
+    auto makeDepth = [&]() {
+        return bgfx::createTexture2D(w, h, false, 1,
+            bgfx::TextureFormat::D24S8,
+            BGFX_TEXTURE_RT_WRITE_ONLY);
+    };
+
+    bgfx::TextureHandle pickTex[2] = { makeRGBA(), makeDepth() };
+    m_pickFbo = bgfx::createFrameBuffer(2, pickTex, true);
+
+    bgfx::TextureHandle maskTex[2] = { makeRGBA(), makeDepth() };
+    m_maskFbo = bgfx::createFrameBuffer(2, maskTex, true);
 }

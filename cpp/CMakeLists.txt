@@ -65,6 +65,24 @@ add_custom_command(
         --profile metal
         -i ${BGFX_SHADER_INCLUDE}
         --varyingdef ${VARYING_DEF}
+    # --- outline shader ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_outline.sc
+        -o ${SHADER_OUT_DIR}/fs_outline.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_DEF}
+    # --- edge detection shader ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_edge.sc
+        -o ${SHADER_OUT_DIR}/fs_edge.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_GRID_DEF}
     # --- infinite grid shaders ---
     COMMAND $<TARGET_FILE:shaderc>
         -f ${SHADER_SRC_DIR}/vs_grid.sc
