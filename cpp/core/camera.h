@@ -70,7 +70,7 @@ public:
         const float oldDist = distance;
         constexpr float speed = 0.1f;
         distance *= (1.0f - delta * speed);
-        if (distance < 0.1f) distance = 0.1f;
+        if (distance < 0.01f) distance = 0.01f;
 
         const float factor = 1.0f - distance / oldDist;
         for (int i = 0; i < 3; ++i)

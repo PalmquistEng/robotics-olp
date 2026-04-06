@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMouseEvent>
+#include <QTimer>
 #include <QWindow>
 #include <bgfx/bgfx.h>
 #include <vector>
@@ -18,6 +19,9 @@ public:
                   std::vector<float> normals,
                   std::vector<uint32_t> indices);
 
+    void fitAll();
+    void shutdown();
+
     void setShaderDir(const std::string& dir) { m_renderer.setShaderDir(dir); }
 
 protected:
@@ -34,6 +38,7 @@ private:
     void uploadPendingMesh();
 
     bool m_initialized = false;
+    QTimer*  m_timer    = nullptr;
     Renderer m_renderer;
     Camera m_camera;
     Grid m_grid;
@@ -47,6 +52,9 @@ private:
     bgfx::VertexBufferHandle m_screenVbh    = BGFX_INVALID_HANDLE;
 
     Mesh m_mesh;
+    float m_meshCenter[3] = {0, 0, 0};
+    float m_meshRadius    = 1.0f;
+    bool  m_shuttingDown  = false;
 
     struct PendingMesh {
         std::vector<float>    vertices;

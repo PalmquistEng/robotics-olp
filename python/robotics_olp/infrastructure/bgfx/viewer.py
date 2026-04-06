@@ -1,0 +1,196 @@
+"""Bgfx-backed viewer: replaces OffscreenPandaViewer for rendering.
+
+Provides the same public API that MainController and its mixins expect.
+Most methods are no-ops in this initial version; only load_assembly
+actually does work (extracts mesh data and sends it to the C++ viewport).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
+from robotics_olp.domain.model.poi import POIGeometryCache, POIEntry
+from robotics_olp.domain.model.selection import (
+    InspectionMode,
+    PickMode,
+    PickResult,
+    ViewMode,
+    ViewPreset,
+)
+from robotics_olp.infrastructure.bgfx.mesh_extract import extract_assembly_mesh
+
+if TYPE_CHECKING:
+    from robotics_olp.core_types import Point3
+    from robotics_olp.domain.model.material import Material
+    from robotics_olp.domain.model.part import PartDefinition
+
+log = logging.getLogger(__name__)
+
+
+class BgfxViewer:
+    """Drop-in replacement for OffscreenPandaViewer backed by the C++ bgfx viewport."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self._width = width
+        self._height = height
+        self._poi_cache = POIGeometryCache()
+        self._assembly: Assembly | None = None
+
+    # -- Assembly loading (the critical path) ------------------------------
+
+    def load_assembly(self, assembly: Assembly) -> None:
+        import olp_renderer
+
+        self._assembly = assembly
+        vertices, normals, indices = extract_assembly_mesh(assembly)
+        if not vertices:
+            log.warning("Assembly produced no mesh data")
+            return
+        log.info(
+            "Sending mesh to bgfx: %d verts, %d indices",
+            len(vertices) // 3,
+            len(indices),
+        )
+        olp_renderer.load_mesh(vertices, normals, indices)
+        olp_renderer.fit_all()
+
+    # -- Camera / view (handled by C++ viewport natively) ------------------
+
+    def orbit(self, dx: float, dy: float) -> None:
+        pass
+
+    def pan(self, dx: float, dy: float) -> None:
+        pass
+
+    def zoom(self, factor: float) -> None:
+        pass
+
+    def fit_all(self) -> None:
+        import olp_renderer
+
+        olp_renderer.fit_all()
+
+    def fit_to_selection(self, instance_ids: set[UUID]) -> None:
+        pass
+
+    def set_orthographic(self, enabled: bool) -> None:
+        pass
+
+    def set_view_preset(self, preset: ViewPreset) -> None:
+        pass
+
+    def update_camera(self) -> None:
+        pass
+
+    # -- Rendering / frame -------------------------------------------------
+
+    def get_qimage(self) -> None:
+        return None
+
+    def resize_offscreen(self, width: int, height: int) -> None:
+        self._width = width
+        self._height = height
+
+    def set_view_mode(self, mode: ViewMode) -> None:
+        pass
+
+    # -- Picking (not yet implemented in bgfx) -----------------------------
+
+    def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
+        return None
+
+    def pick_topology_priority(self, x: int, y: int, cancelled: Any = None) -> PickResult | None:
+        return None
+
+    def pick_hover_topology(
+        self,
+        x: int,
+        y: int,
+        face_result: PickResult | None = None,
+        cancelled: Any = None,
+    ) -> PickResult | None:
+        return None
+
+    def pick_all(self, x: int, y: int, **kwargs: Any) -> list[PickResult]:
+        return []
+
+    # -- Highlighting (not yet implemented) --------------------------------
+
+    def set_hover_highlight(self, result: PickResult | None) -> None:
+        pass
+
+    def set_selection_highlight(self, result: PickResult | None) -> None:
+        pass
+
+    def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
+        pass
+
+    # -- Visibility / isolation / inspection (not yet implemented) ---------
+
+    def update_visibility(self, instance_id: UUID, visible: bool) -> None:
+        pass
+
+    def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
+        pass
+
+    def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
+        pass
+
+    def set_inspection_mode(self, mode: InspectionMode, active_id: UUID | None) -> None:
+        pass
+
+    def set_user_transparency(self, instance_id: UUID, alpha: float | None) -> None:
+        pass
+
+    # -- Materials (not yet implemented) -----------------------------------
+
+    def apply_material_pbr(self, instance_id: UUID, material: Material | None) -> None:
+        pass
+
+    # -- Measurement / snap (not yet implemented) --------------------------
+
+    def clear_snap(self) -> None:
+        pass
+
+    def set_snap_hover(self, world_pos: Point3 | None) -> None:
+        pass
+
+    def set_snap_points(self, points: list[Point3]) -> None:
+        pass
+
+    def set_snap_hover_and_points(
+        self,
+        hover_pos: Point3 | None,
+        points: list[Point3],
+        candidates: list[Point3] | None = None,
+    ) -> None:
+        pass
+
+    # -- Edge / boundary resolution (not yet implemented) ------------------
+
+    def resolve_brep_edge_index(self, part: PartDefinition, boundary_edge_index: int) -> int | None:
+        return None
+
+    def get_boundary_polyline(self, part: PartDefinition, boundary_edge_index: int) -> list[Point3] | None:
+        return None
+
+    def project_world_to_screen(self, world_pos: Point3) -> tuple[float, float] | None:
+        return None
+
+    # -- POI cache ---------------------------------------------------------
+
+    def get_poi_cache(self) -> POIGeometryCache:
+        return self._poi_cache
+
+    def get_pois_for_instance(self, instance_id: UUID) -> list[POIEntry]:
+        return []
+
+    # -- Lifecycle ---------------------------------------------------------
+
+    def shutdown(self) -> None:
+        import olp_renderer
+
+        olp_renderer.shutdown()

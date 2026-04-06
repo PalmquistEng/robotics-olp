@@ -1,5 +1,5 @@
 """Main window — loads layout from main_window.ui, replaces the viewport
-placeholder with the live PandaViewport widget at runtime."""
+placeholder with the bgfx viewport widget at runtime."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from robotics_olp.ui.widgets.panda_viewport import PandaViewport
+from robotics_olp.ui.widgets.bgfx_viewport import BgfxViewport
 from robotics_olp.ui.widgets.property_panel import PropertyPanel
 
 _UI_PATH = Path(__file__).parent / "main_window.ui"
@@ -27,7 +27,7 @@ _UI_PATH = Path(__file__).parent / "main_window.ui"
 
 class MainWindow:
     """Loads the .ui file, then swaps the native viewportContainer placeholder
-    with a real :class:`PandaViewport` inside the splitter."""
+    with a :class:`BgfxViewport` inside the splitter."""
 
     def __init__(self) -> None:
         loader = QUiLoader()
@@ -205,16 +205,16 @@ class MainWindow:
         toolbar.addAction(action)
         return action
 
-    def _replace_viewport_placeholder(self) -> PandaViewport:
-        """Swap the plain QWidget placeholder from the .ui file with a
-        PandaViewport, keeping its position in the splitter."""
+    def _replace_viewport_placeholder(self) -> BgfxViewport:
+        """Swap the plain QWidget placeholder from the .ui file with the
+        bgfx viewport, keeping its position in the splitter."""
         placeholder: QWidget = self._window.findChild(QWidget, "viewportContainer")  # type: ignore[assignment]
         main_splitter: QSplitter = self._window.findChild(QSplitter, "mainSplitter")  # type: ignore[assignment]
         left_splitter: QSplitter = self._window.findChild(QSplitter, "leftSplitter")  # type: ignore[assignment]
 
         idx = main_splitter.indexOf(placeholder)
 
-        viewport = PandaViewport()
+        viewport = BgfxViewport()
         viewport.setObjectName("viewportContainer")
         viewport.setMinimumSize(placeholder.minimumSize())
 

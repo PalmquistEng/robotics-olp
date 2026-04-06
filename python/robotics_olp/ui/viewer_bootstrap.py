@@ -1,7 +1,9 @@
-"""Panda3D viewer creation and wiring — isolated from Qt lifecycle.
+"""Viewer creation — bgfx backend (replaces Panda3D).
 
-Separates the Panda3D/OpenGL initialisation from the Qt event loop so
-that each concern can be tested and modified independently.
+The bgfx viewport QWindow is already created and embedded by the
+BgfxViewport widget in main_window.py.  This module only creates the
+Python-side BgfxViewer that the MainController uses for load_assembly,
+pick, highlight, etc.
 """
 
 from __future__ import annotations
@@ -9,25 +11,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from robotics_olp.config.models import ViewerConfig
-from robotics_olp.infrastructure.panda3d import init_graphics
+from robotics_olp.infrastructure.bgfx.viewer import BgfxViewer
 
 if TYPE_CHECKING:
-    from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
     from robotics_olp.ui.main_window import MainWindow
 
 
-def create_viewer(window: MainWindow, config: ViewerConfig) -> OffscreenPandaViewer:
-    """Initialise the Panda3D graphics backend and return a wired viewer.
-
-    1. Applies PRC settings via ``init_graphics``.
-    2. Creates an ``OffscreenPandaViewer`` sized to the viewport.
-    3. Connects the viewer to the viewport widget.
-    """
-    init_graphics(config, offscreen=True)
-
-    from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
-
+def create_viewer(window: MainWindow, config: ViewerConfig) -> BgfxViewer:
+    """Create a BgfxViewer sized to the current viewport."""
     pw, ph = window.viewport._pixel_size()
-    viewer = OffscreenPandaViewer(width=pw, height=ph, config=config)
-    window.viewport.set_viewer(viewer)
-    return viewer
+    return BgfxViewer(width=pw, height=ph)

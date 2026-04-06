@@ -44,11 +44,9 @@ bgfx::VertexLayout PosColorVertex::layout;
 bgfx::VertexLayout MeshVertex::layout;
 
 Viewport::Viewport() {
-    resize(800, 600);
-
-    auto* timer = new QTimer(this);
-    connect(timer, &QTimer::timeout, [this]() {
-        if (!m_initialized) return;
+    m_timer = new QTimer(this);
+    connect(m_timer, &QTimer::timeout, [this]() {
+        if (!m_initialized || m_shuttingDown) return;
 
         if (m_pendingMesh.ready)
             uploadPendingMesh();
@@ -59,11 +57,14 @@ Viewport::Viewport() {
         float view[16];
         float proj[16];
         m_camera.getViewMatrix(view);
+
+        float nearPlane = std::max(m_camera.distance * 0.001f, 0.001f);
+        float farPlane  = std::max(m_camera.distance * 20.0f, 100.0f);
         bx::mtxProj(proj,
             60.0f,
             float(width()) / float(height()),
-            0.1f,
-            1000.0f,
+            nearPlane,
+            farPlane,
             bgfx::getCaps()->homogeneousDepth
         );
 
@@ -218,30 +219,68 @@ Viewport::Viewport() {
         }
     });
 
-    timer->start(16);
+    m_timer->start(16);
 }
 
 Viewport::~Viewport() {
-    if (m_initialized) {
-        m_mesh.destroy();
-        bgfx::destroy(m_uOutlineParams);
-        bgfx::destroy(m_uOutlineHov);
-        bgfx::destroy(m_uOutlineSel);
-        bgfx::destroy(m_sMaskTex);
-        bgfx::destroy(m_uTint);
-        bgfx::destroy(m_uIdColor);
-        bgfx::destroy(m_blitTex);
-        bgfx::destroy(m_maskFbo);
-        bgfx::destroy(m_pickFbo);
-        bgfx::destroy(m_edgeProgram);
-        bgfx::destroy(m_meshProgram);
-        bgfx::destroy(m_pickProgram);
-        bgfx::destroy(m_program);
-        bgfx::destroy(m_screenVbh);
-        bgfx::destroy(m_cubeIbh);
-        bgfx::destroy(m_cubeVbh);
-        m_grid.shutdown();
-        m_renderer.shutdown();
+    shutdown();
+}
+
+void Viewport::shutdown() {
+    if (!m_initialized || m_shuttingDown)
+        return;
+
+    m_shuttingDown = true;
+    if (m_timer) {
+        m_timer->stop();
+        m_timer = nullptr;
+    }
+
+    m_mesh.destroy();
+    bgfx::destroy(m_uOutlineParams);
+    bgfx::destroy(m_uOutlineHov);
+    bgfx::destroy(m_uOutlineSel);
+    bgfx::destroy(m_sMaskTex);
+    bgfx::destroy(m_uTint);
+    bgfx::destroy(m_uIdColor);
+    bgfx::destroy(m_blitTex);
+    bgfx::destroy(m_maskFbo);
+    bgfx::destroy(m_pickFbo);
+    bgfx::destroy(m_edgeProgram);
+    bgfx::destroy(m_meshProgram);
+    bgfx::destroy(m_pickProgram);
+    bgfx::destroy(m_program);
+    bgfx::destroy(m_screenVbh);
+    bgfx::destroy(m_cubeIbh);
+    bgfx::destroy(m_cubeVbh);
+    m_grid.shutdown();
+    m_renderer.shutdown();
+
+    m_initialized = false;
+}
+
+void Viewport::fitAll() {
+    if (m_pendingMesh.ready) {
+        auto& pm = m_pendingMesh;
+        size_t vertCount = pm.vertices.size() / 3;
+        if (vertCount > 0) {
+            float mn[3] = { 1e30f,  1e30f,  1e30f};
+            float mx[3] = {-1e30f, -1e30f, -1e30f};
+            for (size_t i = 0; i < vertCount; ++i) {
+                for (int a = 0; a < 3; ++a) {
+                    float v = pm.vertices[i * 3 + a];
+                    if (v < mn[a]) mn[a] = v;
+                    if (v > mx[a]) mx[a] = v;
+                }
+            }
+            for (int a = 0; a < 3; ++a)
+                m_meshCenter[a] = (mn[a] + mx[a]) * 0.5f;
+            float dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+            m_meshRadius = 0.5f * sqrtf(dx*dx + dy*dy + dz*dz);
+        }
+    }
+    if (m_mesh.isValid() || m_pendingMesh.ready) {
+        m_camera.zoomTo(m_meshCenter, m_meshRadius);
     }
 }
 
@@ -287,9 +326,25 @@ void Viewport::uploadPendingMesh() {
     );
 
     m_mesh.numIndices = (uint32_t)pm.indices.size();
+
+    float mn[3] = { 1e30f,  1e30f,  1e30f};
+    float mx[3] = {-1e30f, -1e30f, -1e30f};
+    for (size_t i = 0; i < vertCount; ++i) {
+        for (int a = 0; a < 3; ++a) {
+            float v = pm.vertices[i * 3 + a];
+            if (v < mn[a]) mn[a] = v;
+            if (v > mx[a]) mx[a] = v;
+        }
+    }
+    for (int a = 0; a < 3; ++a)
+        m_meshCenter[a] = (mn[a] + mx[a]) * 0.5f;
+    float dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+    m_meshRadius = 0.5f * sqrtf(dx*dx + dy*dy + dz*dz);
+
     pm.ready = false;
 
-    printf("Mesh uploaded: %zu vertices, %u indices\n", vertCount, m_mesh.numIndices);
+    printf("Mesh uploaded: %zu vertices, %u indices (radius %.1f)\n",
+           vertCount, m_mesh.numIndices, m_meshRadius);
     fflush(stdout);
 }
 
@@ -362,8 +417,7 @@ void Viewport::exposeEvent(QExposeEvent*) {
 void Viewport::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_F) {
         if (m_mesh.isValid()) {
-            float center[3] = {0.0f, 0.0f, 0.0f};
-            m_camera.zoomTo(center, 5.0f);
+            m_camera.zoomTo(m_meshCenter, m_meshRadius);
         } else if (m_selectedId > 0) {
             int idx = m_selectedId - 1;
             float center[3] = {idx * 3.0f - 6.0f, 0.0f, 1.0f};

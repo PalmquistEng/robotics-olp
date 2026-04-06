@@ -5,26 +5,20 @@
 
 namespace py = pybind11;
 
-static QGuiApplication* s_app = nullptr;
 static Viewport* s_viewport = nullptr;
 
 PYBIND11_MODULE(olp_renderer, m) {
     m.doc() = "Minimal 3D viewport for robotics OLP";
 
-    m.def("init", [](const std::string& shader_dir) {
-        static int    argc = 1;
-        static char   arg0[] = "olp";
-        static char*  argv[] = {arg0, nullptr};
-
-        s_app = new QGuiApplication(argc, argv);
+    m.def("create_viewport", []() -> uintptr_t {
         s_viewport = new Viewport();
+        return reinterpret_cast<uintptr_t>(static_cast<QWindow*>(s_viewport));
+    }, "Create the bgfx viewport QWindow and return its pointer for embedding.");
 
-        if (!shader_dir.empty())
-            s_viewport->setShaderDir(shader_dir);
-
-        s_viewport->show();
-    },
-    py::arg("shader_dir") = std::string());
+    m.def("set_shader_dir", [](const std::string& dir) {
+        if (s_viewport)
+            s_viewport->setShaderDir(dir);
+    }, py::arg("shader_dir"));
 
     m.def("load_mesh", [](std::vector<float> vertices,
                           std::vector<float> normals,
@@ -38,8 +32,39 @@ PYBIND11_MODULE(olp_renderer, m) {
     py::arg("normals"),
     py::arg("indices"));
 
+    m.def("fit_all", []() {
+        if (s_viewport)
+            s_viewport->fitAll();
+    });
+
+    m.def("shutdown", []() {
+        if (s_viewport) {
+            s_viewport->shutdown();
+            s_viewport = nullptr;
+        }
+    });
+
+    // Standalone mode (for run_mesh.py and other test scripts)
+    m.def("init", [](const std::string& shader_dir) {
+        if (!qApp) {
+            static int    argc = 1;
+            static char   arg0[] = "olp";
+            static char*  argv[] = {arg0, nullptr};
+            new QGuiApplication(argc, argv);
+        }
+        s_viewport = new Viewport();
+        s_viewport->resize(800, 600);
+
+        if (!shader_dir.empty())
+            s_viewport->setShaderDir(shader_dir);
+
+        s_viewport->show();
+    },
+    py::arg("shader_dir") = std::string());
+
     m.def("run", []() {
-        if (s_app)
-            s_app->exec();
+        auto* app = qApp;
+        if (app)
+            app->exec();
     });
 }
