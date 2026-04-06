@@ -19,6 +19,10 @@ bool Renderer::init(void* nativeWindowHandle, uint16_t width, uint16_t height) {
     }
 
     PosColorVertex::init();
+
+    if (m_shaderDir.empty())
+        m_shaderDir = QCoreApplication::applicationDirPath().toStdString() + "/shaders";
+
     m_initialized = true;
     return true;
 }
@@ -31,12 +35,11 @@ void Renderer::shutdown() {
 }
 
 bgfx::ProgramHandle Renderer::loadProgram(const char* vsName, const char* fsName) {
-    QString appDir = QCoreApplication::applicationDirPath();
-    QString vsPath = appDir + "/shaders/" + vsName + ".bin";
-    QString fsPath = appDir + "/shaders/" + fsName + ".bin";
+    std::string vsPath = m_shaderDir + "/" + vsName + ".bin";
+    std::string fsPath = m_shaderDir + "/" + fsName + ".bin";
 
-    auto vs = loadShader(vsPath.toUtf8().constData());
-    auto fs = loadShader(fsPath.toUtf8().constData());
+    auto vs = loadShader(vsPath.c_str());
+    auto fs = loadShader(fsPath.c_str());
 
     if (!bgfx::isValid(vs) || !bgfx::isValid(fs)) {
         printf("Failed to load shaders: %s, %s\n", vsName, fsName);

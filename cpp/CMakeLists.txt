@@ -12,12 +12,17 @@ set(BGFX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BGFX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(external/bgfx.cmake)
 
-# ---- executable ----
-add_executable(test_app
-        main.cpp
+# ---- core sources (shared between targets) ----
+set(CORE_SOURCES
         render/viewport.cpp
         render/renderer.cpp
         render/grid.cpp
+)
+
+# ---- standalone executable ----
+add_executable(test_app
+        main.cpp
+        ${CORE_SOURCES}
 )
 
 target_include_directories(test_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -29,15 +34,46 @@ target_link_libraries(test_app
         Qt6::Widgets
 )
 
+# ---- pybind11 module (optional) ----
+find_package(pybind11 QUIET)
+if(pybind11_FOUND)
+    pybind11_add_module(olp_renderer
+            bindings/bindings.cpp
+            ${CORE_SOURCES}
+    )
+
+    target_include_directories(olp_renderer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+    target_link_libraries(olp_renderer PRIVATE
+            bgfx
+            bx
+            bimg
+            Qt6::Widgets
+    )
+
+    # Copy shaders next to the .so after build
+    add_custom_command(TARGET olp_renderer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_BINARY_DIR}/shaders
+            $<TARGET_FILE_DIR:olp_renderer>/shaders
+    )
+    add_dependencies(olp_renderer compile_shaders)
+
+    message(STATUS "pybind11 found — building olp_renderer Python module")
+else()
+    message(STATUS "pybind11 not found — skipping Python module (pip install pybind11)")
+endif()
+
 # ---- shader compilation ----
 set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
-set(SHADER_OUT_DIR $<TARGET_FILE_DIR:test_app>/shaders)
+set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(BGFX_SHADER_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx.cmake/bgfx/src)
 set(VARYING_DEF      ${SHADER_SRC_DIR}/varying.def.sc)
 set(VARYING_GRID_DEF ${SHADER_SRC_DIR}/varying_grid.def.sc)
+set(VARYING_MESH_DEF ${SHADER_SRC_DIR}/varying_mesh.def.sc)
 
-add_custom_command(
-    TARGET test_app POST_BUILD
+add_custom_target(compile_shaders ALL
+    DEPENDS shaderc
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT_DIR}
     # --- simple color shaders ---
     COMMAND $<TARGET_FILE:shaderc>
@@ -100,6 +136,31 @@ add_custom_command(
         --profile metal
         -i ${BGFX_SHADER_INCLUDE}
         --varyingdef ${VARYING_GRID_DEF}
+    # --- mesh shaders ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/vs_mesh.sc
+        -o ${SHADER_OUT_DIR}/vs_mesh.bin
+        --type vertex
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_MESH_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_mesh.sc
+        -o ${SHADER_OUT_DIR}/fs_mesh.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_MESH_DEF}
     COMMENT "Compiling shaders for Metal..."
 )
-add_dependencies(test_app shaderc)
+
+add_dependencies(test_app compile_shaders)
+
+# Copy compiled shaders next to the test_app executable
+add_custom_command(TARGET test_app POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${SHADER_OUT_DIR}
+        $<TARGET_FILE_DIR:test_app>/shaders
+)

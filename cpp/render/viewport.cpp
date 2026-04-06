@@ -1,5 +1,6 @@
 #include "viewport.h"
 #include "core/vertex.h"
+#include "core/mesh.h"
 
 #include <QTimer>
 #include <bgfx/bgfx.h>
@@ -40,6 +41,7 @@ namespace {
 }
 
 bgfx::VertexLayout PosColorVertex::layout;
+bgfx::VertexLayout MeshVertex::layout;
 
 Viewport::Viewport() {
     resize(800, 600);
@@ -47,6 +49,9 @@ Viewport::Viewport() {
     auto* timer = new QTimer(this);
     connect(timer, &QTimer::timeout, [this]() {
         if (!m_initialized) return;
+
+        if (m_pendingMesh.ready)
+            uploadPendingMesh();
 
         constexpr float dt = 1.0f / 60.0f;
         m_camera.update(dt);
@@ -58,19 +63,9 @@ Viewport::Viewport() {
             60.0f,
             float(width()) / float(height()),
             0.1f,
-            100.0f,
+            1000.0f,
             bgfx::getCaps()->homogeneousDepth
         );
-
-        m_time += 0.01f;
-        float cubeTransforms[NUM_CUBES][16];
-        for (int i = 0; i < NUM_CUBES; ++i) {
-            float rot[16];
-            bx::mtxRotateZ(rot, m_time * (1.0f + i * 0.2f));
-            float trans[16];
-            bx::mtxTranslate(trans, i * 3.0f - 6.0f, 0.0f, 1.0f);
-            bx::mtxMul(cubeTransforms[i], rot, trans);
-        }
 
         // === View 0: Normal scene ===
         bgfx::setViewClear(0, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x303030ff, 1.0f, 0);
@@ -80,12 +75,15 @@ Viewport::Viewport() {
 
         m_grid.submit(0, m_uTint);
 
-        for (int i = 0; i < NUM_CUBES; ++i) {
-            float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        if (m_mesh.isValid()) {
+            float model[16];
+            bx::mtxIdentity(model);
+
+            float tint[4] = {0.7f, 0.75f, 0.8f, 1.0f};
             bgfx::setUniform(m_uTint, tint);
-            bgfx::setTransform(cubeTransforms[i]);
-            bgfx::setVertexBuffer(0, m_cubeVbh);
-            bgfx::setIndexBuffer(m_cubeIbh);
+            bgfx::setTransform(model);
+            bgfx::setVertexBuffer(0, m_mesh.vbh);
+            bgfx::setIndexBuffer(m_mesh.ibh);
             bgfx::setState(0
                 | BGFX_STATE_WRITE_RGB
                 | BGFX_STATE_WRITE_A
@@ -94,97 +92,124 @@ Viewport::Viewport() {
                 | BGFX_STATE_CULL_CCW
                 | BGFX_STATE_MSAA
             );
-            bgfx::submit(0, m_program);
-        }
+            bgfx::submit(0, m_meshProgram);
+        } else {
+            m_time += 0.01f;
+            float cubeTransforms[NUM_CUBES][16];
+            for (int i = 0; i < NUM_CUBES; ++i) {
+                float rot[16];
+                bx::mtxRotateZ(rot, m_time * (1.0f + i * 0.2f));
+                float trans[16];
+                bx::mtxTranslate(trans, i * 3.0f - 6.0f, 0.0f, 1.0f);
+                bx::mtxMul(cubeTransforms[i], rot, trans);
+            }
 
-        // === View 1: Pick pass (every frame for hover) ===
-        bgfx::setViewFrameBuffer(1, m_pickFbo);
-        bgfx::setViewRect(1, 0, 0, m_pickW, m_pickH);
-        bgfx::setViewClear(1, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
-        bgfx::setViewTransform(1, view, proj);
+            for (int i = 0; i < NUM_CUBES; ++i) {
+                float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                bgfx::setUniform(m_uTint, tint);
+                bgfx::setTransform(cubeTransforms[i]);
+                bgfx::setVertexBuffer(0, m_cubeVbh);
+                bgfx::setIndexBuffer(m_cubeIbh);
+                bgfx::setState(0
+                    | BGFX_STATE_WRITE_RGB
+                    | BGFX_STATE_WRITE_A
+                    | BGFX_STATE_WRITE_Z
+                    | BGFX_STATE_DEPTH_TEST_LESS
+                    | BGFX_STATE_CULL_CCW
+                    | BGFX_STATE_MSAA
+                );
+                bgfx::submit(0, m_program);
+            }
 
-        for (int i = 0; i < NUM_CUBES; ++i) {
-            uint32_t id = i + 1;
-            float idColor[4] = {
-                float((id >>  0) & 0xFF) / 255.0f,
-                float((id >>  8) & 0xFF) / 255.0f,
-                float((id >> 16) & 0xFF) / 255.0f,
-                1.0f
-            };
-            bgfx::setUniform(m_uIdColor, idColor);
-            bgfx::setTransform(cubeTransforms[i]);
-            bgfx::setVertexBuffer(0, m_cubeVbh);
-            bgfx::setIndexBuffer(m_cubeIbh);
-            bgfx::setState(0
-                | BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_Z
-                | BGFX_STATE_DEPTH_TEST_LESS
-                | BGFX_STATE_CULL_CCW
-            );
-            bgfx::submit(1, m_pickProgram);
-        }
+            // === View 1: Pick pass (cubes only) ===
+            bgfx::setViewFrameBuffer(1, m_pickFbo);
+            bgfx::setViewRect(1, 0, 0, m_pickW, m_pickH);
+            bgfx::setViewClear(1, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
+            bgfx::setViewTransform(1, view, proj);
 
-        // === View 2: Hover readback ===
-        if (m_hoverReadFrame == 0) {
-            uint16_t px = (uint16_t)std::clamp(m_mousePos.x(), 0, (int)m_pickW  - 1);
-            uint16_t py = (uint16_t)std::clamp(m_mousePos.y(), 0, (int)m_pickH - 1);
-            bgfx::blit(2, m_blitTex, 0, 0, bgfx::getTexture(m_pickFbo, 0), px, py, 1, 1);
-            m_hoverReadFrame = bgfx::readTexture(m_blitTex, m_hoverData);
-        }
+            for (int i = 0; i < NUM_CUBES; ++i) {
+                uint32_t id = i + 1;
+                float idColor[4] = {
+                    float((id >>  0) & 0xFF) / 255.0f,
+                    float((id >>  8) & 0xFF) / 255.0f,
+                    float((id >> 16) & 0xFF) / 255.0f,
+                    1.0f
+                };
+                bgfx::setUniform(m_uIdColor, idColor);
+                bgfx::setTransform(cubeTransforms[i]);
+                bgfx::setVertexBuffer(0, m_cubeVbh);
+                bgfx::setIndexBuffer(m_cubeIbh);
+                bgfx::setState(0
+                    | BGFX_STATE_WRITE_RGB
+                    | BGFX_STATE_WRITE_Z
+                    | BGFX_STATE_DEPTH_TEST_LESS
+                    | BGFX_STATE_CULL_CCW
+                );
+                bgfx::submit(1, m_pickProgram);
+            }
 
-        // === View 3: Mask pass (selected=R, hovered=G) ===
-        bgfx::setViewFrameBuffer(3, m_maskFbo);
-        bgfx::setViewRect(3, 0, 0, m_pickW, m_pickH);
-        bgfx::setViewClear(3, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
-        bgfx::setViewTransform(3, view, proj);
+            // === View 2: Hover readback ===
+            if (m_hoverReadFrame == 0) {
+                uint16_t px = (uint16_t)std::clamp(m_mousePos.x(), 0, (int)m_pickW  - 1);
+                uint16_t py = (uint16_t)std::clamp(m_mousePos.y(), 0, (int)m_pickH - 1);
+                bgfx::blit(2, m_blitTex, 0, 0, bgfx::getTexture(m_pickFbo, 0), px, py, 1, 1);
+                m_hoverReadFrame = bgfx::readTexture(m_blitTex, m_hoverData);
+            }
 
-        for (int i = 0; i < NUM_CUBES; ++i) {
-            bool selected = (i + 1 == m_selectedId);
-            bool hovered  = (i + 1 == m_hoveredId && !selected);
-            if (!selected && !hovered) continue;
+            // === View 3: Mask pass (selected=R, hovered=G) ===
+            bgfx::setViewFrameBuffer(3, m_maskFbo);
+            bgfx::setViewRect(3, 0, 0, m_pickW, m_pickH);
+            bgfx::setViewClear(3, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
+            bgfx::setViewTransform(3, view, proj);
 
-            float maskColor[4] = {
-                selected ? 1.0f : 0.0f,
-                hovered  ? 1.0f : 0.0f,
-                0.0f, 1.0f
-            };
-            bgfx::setUniform(m_uIdColor, maskColor);
-            bgfx::setTransform(cubeTransforms[i]);
-            bgfx::setVertexBuffer(0, m_cubeVbh);
-            bgfx::setIndexBuffer(m_cubeIbh);
-            bgfx::setState(0
-                | BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_Z
-                | BGFX_STATE_DEPTH_TEST_LESS
-                | BGFX_STATE_CULL_CCW
-            );
-            bgfx::submit(3, m_pickProgram);
-        }
+            for (int i = 0; i < NUM_CUBES; ++i) {
+                bool selected = (i + 1 == m_selectedId);
+                bool hovered  = (i + 1 == m_hoveredId && !selected);
+                if (!selected && !hovered) continue;
 
-        // === View 4: Edge outline (fullscreen, alpha-blended onto backbuffer) ===
-        if (m_selectedId > 0 || m_hoveredId > 0) {
-            bgfx::setViewRect(4, 0, 0, width(), height());
+                float maskColor[4] = {
+                    selected ? 1.0f : 0.0f,
+                    hovered  ? 1.0f : 0.0f,
+                    0.0f, 1.0f
+                };
+                bgfx::setUniform(m_uIdColor, maskColor);
+                bgfx::setTransform(cubeTransforms[i]);
+                bgfx::setVertexBuffer(0, m_cubeVbh);
+                bgfx::setIndexBuffer(m_cubeIbh);
+                bgfx::setState(0
+                    | BGFX_STATE_WRITE_RGB
+                    | BGFX_STATE_WRITE_Z
+                    | BGFX_STATE_DEPTH_TEST_LESS
+                    | BGFX_STATE_CULL_CCW
+                );
+                bgfx::submit(3, m_pickProgram);
+            }
 
-            float selColor[4] = {0.4f, 0.7f, 1.0f, 1.0f};
-            float hovColor[4] = {1.0f, 0.8f, 0.2f, 1.0f};
-            float params[4]   = {2.0f, 0.0f, 0.0f, 0.0f};
-            bgfx::setUniform(m_uOutlineSel, selColor);
-            bgfx::setUniform(m_uOutlineHov, hovColor);
-            bgfx::setUniform(m_uOutlineParams, params);
+            // === View 4: Edge outline ===
+            if (m_selectedId > 0 || m_hoveredId > 0) {
+                bgfx::setViewRect(4, 0, 0, width(), height());
 
-            bgfx::setTexture(0, m_sMaskTex, bgfx::getTexture(m_maskFbo, 0));
-            bgfx::setVertexBuffer(0, m_screenVbh);
-            bgfx::setState(0
-                | BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_A
-                | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA)
-            );
-            bgfx::submit(4, m_edgeProgram);
+                float selColor[4] = {0.4f, 0.7f, 1.0f, 1.0f};
+                float hovColor[4] = {1.0f, 0.8f, 0.2f, 1.0f};
+                float params[4]   = {2.0f, 0.0f, 0.0f, 0.0f};
+                bgfx::setUniform(m_uOutlineSel, selColor);
+                bgfx::setUniform(m_uOutlineHov, hovColor);
+                bgfx::setUniform(m_uOutlineParams, params);
+
+                bgfx::setTexture(0, m_sMaskTex, bgfx::getTexture(m_maskFbo, 0));
+                bgfx::setVertexBuffer(0, m_screenVbh);
+                bgfx::setState(0
+                    | BGFX_STATE_WRITE_RGB
+                    | BGFX_STATE_WRITE_A
+                    | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA)
+                );
+                bgfx::submit(4, m_edgeProgram);
+            }
         }
 
         uint32_t currentFrame = bgfx::frame();
 
-        if (m_hoverReadFrame > 0 && currentFrame >= m_hoverReadFrame) {
+        if (!m_mesh.isValid() && m_hoverReadFrame > 0 && currentFrame >= m_hoverReadFrame) {
             uint32_t id = m_hoverData[0]
                         | (uint32_t(m_hoverData[1]) << 8)
                         | (uint32_t(m_hoverData[2]) << 16);
@@ -198,6 +223,7 @@ Viewport::Viewport() {
 
 Viewport::~Viewport() {
     if (m_initialized) {
+        m_mesh.destroy();
         bgfx::destroy(m_uOutlineParams);
         bgfx::destroy(m_uOutlineHov);
         bgfx::destroy(m_uOutlineSel);
@@ -208,6 +234,7 @@ Viewport::~Viewport() {
         bgfx::destroy(m_maskFbo);
         bgfx::destroy(m_pickFbo);
         bgfx::destroy(m_edgeProgram);
+        bgfx::destroy(m_meshProgram);
         bgfx::destroy(m_pickProgram);
         bgfx::destroy(m_program);
         bgfx::destroy(m_screenVbh);
@@ -216,6 +243,54 @@ Viewport::~Viewport() {
         m_grid.shutdown();
         m_renderer.shutdown();
     }
+}
+
+void Viewport::loadMesh(std::vector<float> vertices,
+                        std::vector<float> normals,
+                        std::vector<uint32_t> indices) {
+    m_pendingMesh.vertices = std::move(vertices);
+    m_pendingMesh.normals  = std::move(normals);
+    m_pendingMesh.indices  = std::move(indices);
+    m_pendingMesh.ready    = true;
+}
+
+void Viewport::uploadPendingMesh() {
+    auto& pm = m_pendingMesh;
+    size_t vertCount = pm.vertices.size() / 3;
+    if (vertCount == 0 || pm.normals.size() / 3 != vertCount) {
+        printf("Invalid mesh data: %zu verts, %zu normals\n",
+               pm.vertices.size(), pm.normals.size());
+        pm.ready = false;
+        return;
+    }
+
+    std::vector<MeshVertex> verts(vertCount);
+    for (size_t i = 0; i < vertCount; ++i) {
+        verts[i].px = pm.vertices[i * 3 + 0];
+        verts[i].py = pm.vertices[i * 3 + 1];
+        verts[i].pz = pm.vertices[i * 3 + 2];
+        verts[i].nx = pm.normals[i * 3 + 0];
+        verts[i].ny = pm.normals[i * 3 + 1];
+        verts[i].nz = pm.normals[i * 3 + 2];
+    }
+
+    m_mesh.destroy();
+
+    m_mesh.vbh = bgfx::createVertexBuffer(
+        bgfx::copy(verts.data(), (uint32_t)(verts.size() * sizeof(MeshVertex))),
+        MeshVertex::layout
+    );
+
+    m_mesh.ibh = bgfx::createIndexBuffer(
+        bgfx::copy(pm.indices.data(), (uint32_t)(pm.indices.size() * sizeof(uint32_t))),
+        BGFX_BUFFER_INDEX32
+    );
+
+    m_mesh.numIndices = (uint32_t)pm.indices.size();
+    pm.ready = false;
+
+    printf("Mesh uploaded: %zu vertices, %u indices\n", vertCount, m_mesh.numIndices);
+    fflush(stdout);
 }
 
 void Viewport::exposeEvent(QExposeEvent*) {
@@ -227,34 +302,32 @@ void Viewport::exposeEvent(QExposeEvent*) {
 
     bgfx::setViewMode(0, bgfx::ViewMode::Sequential);
 
-    m_uTint         = bgfx::createUniform("u_tint",         bgfx::UniformType::Vec4);
-    m_uIdColor      = bgfx::createUniform("u_idColor",      bgfx::UniformType::Vec4);
-    m_uOutlineSel   = bgfx::createUniform("u_outlineSel",   bgfx::UniformType::Vec4);
-    m_uOutlineHov   = bgfx::createUniform("u_outlineHov",   bgfx::UniformType::Vec4);
+    m_uTint          = bgfx::createUniform("u_tint",          bgfx::UniformType::Vec4);
+    m_uIdColor       = bgfx::createUniform("u_idColor",       bgfx::UniformType::Vec4);
+    m_uOutlineSel    = bgfx::createUniform("u_outlineSel",    bgfx::UniformType::Vec4);
+    m_uOutlineHov    = bgfx::createUniform("u_outlineHov",    bgfx::UniformType::Vec4);
     m_uOutlineParams = bgfx::createUniform("u_outlineParams", bgfx::UniformType::Vec4);
-    m_sMaskTex      = bgfx::createUniform("s_maskTex",      bgfx::UniformType::Sampler);
+    m_sMaskTex       = bgfx::createUniform("s_maskTex",       bgfx::UniformType::Sampler);
 
-    m_program = m_renderer.loadProgram("vs_simple", "fs_simple");
-    if (!bgfx::isValid(m_program))
-        return;
-
+    m_program     = m_renderer.loadProgram("vs_simple", "fs_simple");
     m_pickProgram = m_renderer.loadProgram("vs_simple", "fs_pick");
-    if (!bgfx::isValid(m_pickProgram))
-        return;
+    m_edgeProgram = m_renderer.loadProgram("vs_grid",   "fs_edge");
+    m_meshProgram = m_renderer.loadProgram("vs_mesh",   "fs_mesh");
 
-    m_edgeProgram = m_renderer.loadProgram("vs_grid", "fs_edge");
-    if (!bgfx::isValid(m_edgeProgram))
+    if (!bgfx::isValid(m_program) || !bgfx::isValid(m_pickProgram)
+     || !bgfx::isValid(m_edgeProgram) || !bgfx::isValid(m_meshProgram))
         return;
 
     auto gridProgram = m_renderer.loadProgram("vs_grid", "fs_grid");
     if (!bgfx::isValid(gridProgram))
         return;
 
+    MeshVertex::init();
+
     m_cubeVbh = bgfx::createVertexBuffer(
         bgfx::copy(s_cubeVertices, sizeof(s_cubeVertices)),
         PosColorVertex::layout
     );
-
     m_cubeIbh = bgfx::createIndexBuffer(
         bgfx::copy(s_cubeIndices, sizeof(s_cubeIndices))
     );
@@ -288,7 +361,10 @@ void Viewport::exposeEvent(QExposeEvent*) {
 
 void Viewport::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_F) {
-        if (m_selectedId > 0) {
+        if (m_mesh.isValid()) {
+            float center[3] = {0.0f, 0.0f, 0.0f};
+            m_camera.zoomTo(center, 5.0f);
+        } else if (m_selectedId > 0) {
             int idx = m_selectedId - 1;
             float center[3] = {idx * 3.0f - 6.0f, 0.0f, 1.0f};
             constexpr float halfExtent = 1.0f;
