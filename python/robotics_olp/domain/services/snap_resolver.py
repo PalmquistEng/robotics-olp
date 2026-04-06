@@ -1,7 +1,7 @@
 """
 SnapResolver: centralized snap target resolution from POIs.
 
-Pure domain logic (no Qt, no Panda3D). Resolves snap targets from POIs,
+Pure domain logic (no Qt, no rendering). Resolves snap targets from POIs,
 applies priority rules, and maintains hover-lock stability.
 """
 

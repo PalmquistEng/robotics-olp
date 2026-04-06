@@ -97,12 +97,14 @@ Viewport::Viewport() {
                 rebuildInstanceCache();
 
             // ── Set tint uniforms (constant across frame) ──
-            float tintBase[4] = {0.7f, 0.75f, 0.8f, 1.0f};
-            float tintSel[4]  = {0.45f, 0.65f, 1.0f, 1.0f};
-            float tintHov[4]  = {0.82f, 0.85f, 0.90f, 1.0f};
-            bgfx::setUniform(m_uTintBase, tintBase);
-            bgfx::setUniform(m_uTintSel,  tintSel);
-            bgfx::setUniform(m_uTintHov,  tintHov);
+            float tintBase[4]  = {0.7f,  0.75f, 0.8f,  1.0f};
+            float tintSel[4]   = {0.45f, 0.65f, 1.0f,  1.0f};
+            float tintHov[4]   = {0.82f, 0.85f, 0.90f, 1.0f};
+            float tintGhost[4] = {0.85f, 0.85f, 0.87f, 1.0f};
+            bgfx::setUniform(m_uTintBase,  tintBase);
+            bgfx::setUniform(m_uTintSel,   tintSel);
+            bgfx::setUniform(m_uTintHov,   tintHov);
+            bgfx::setUniform(m_uTintGhost, tintGhost);
 
             // === View 1: Pick pass setup ===
             bgfx::setViewFrameBuffer(1, m_pickFbo);
@@ -392,6 +394,28 @@ void Viewport::setVisibility(uint32_t instanceId, bool visible) {
     }
 }
 
+void Viewport::setGhosted(uint32_t instanceId, bool ghosted) {
+    auto it = m_instanceIdToIdx.find(instanceId);
+    if (it == m_instanceIdToIdx.end()) return;
+    if (m_instances[it->second].ghosted != ghosted) {
+        m_instances[it->second].ghosted = ghosted;
+        markInstancesDirty();
+    }
+}
+
+void Viewport::setGhostedIds(const std::vector<uint32_t>& ids) {
+    std::unordered_set<uint32_t> ghostSet(ids.begin(), ids.end());
+    bool changed = false;
+    for (auto& inst : m_instances) {
+        bool g = ghostSet.count(inst.id) > 0;
+        if (inst.ghosted != g) {
+            inst.ghosted = g;
+            changed = true;
+        }
+    }
+    if (changed) markInstancesDirty();
+}
+
 // ── Selection / hover state ────────────────────────────────────────────
 
 void Viewport::setHoveredIdInternal(int newId) {
@@ -409,6 +433,10 @@ void Viewport::setHoveredIdInternal(int newId) {
             m_instances[it->second].hovered = true;
     }
     markInstancesDirty();
+}
+
+void Viewport::setHoveredId(int instanceId) {
+    setHoveredIdInternal(instanceId);
 }
 
 void Viewport::syncSelectionFlags() {
@@ -522,7 +550,10 @@ void Viewport::rebuildInstanceCache() {
         d.idR = float((inst.id >>  0) & 0xFF) / 255.0f;
         d.idG = float((inst.id >>  8) & 0xFF) / 255.0f;
         d.idB = float((inst.id >> 16) & 0xFF) / 255.0f;
-        d.flags = inst.selected ? 1.0f : (inst.hovered ? 2.0f : 0.0f);
+        d.flags = inst.selected ? 1.0f
+               : inst.hovered  ? 2.0f
+               : inst.ghosted  ? 3.0f
+               : 0.0f;
 
         batch.allData.push_back(d);
 
@@ -614,6 +645,7 @@ void Viewport::exposeEvent(QExposeEvent*) {
     m_uTintBase      = bgfx::createUniform("u_tintBase",      bgfx::UniformType::Vec4);
     m_uTintSel       = bgfx::createUniform("u_tintSel",       bgfx::UniformType::Vec4);
     m_uTintHov       = bgfx::createUniform("u_tintHov",       bgfx::UniformType::Vec4);
+    m_uTintGhost     = bgfx::createUniform("u_tintGhost",     bgfx::UniformType::Vec4);
     m_uIdColor       = bgfx::createUniform("u_idColor",       bgfx::UniformType::Vec4);
     m_uOutlineSel    = bgfx::createUniform("u_outlineSel",    bgfx::UniformType::Vec4);
     m_uOutlineHov    = bgfx::createUniform("u_outlineHov",    bgfx::UniformType::Vec4);

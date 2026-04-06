@@ -21,6 +21,7 @@ def launch(config: AppConfig) -> None:
     window.show()
 
     viewer = create_viewer(window, config.viewer)
+    window.viewport.set_viewer(viewer)
     controller = MainController(window, viewer, config)
 
     def _on_about_to_quit() -> None:

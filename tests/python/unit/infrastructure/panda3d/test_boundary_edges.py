@@ -6,7 +6,7 @@ import pytest
 
 from robotics_olp.domain.model.brep_model import BRepModel, Edge, Face, SurfaceType
 from robotics_olp.domain.model.mesh_model import MeshRepresentation
-from robotics_olp.infrastructure.panda3d.boundary_edges import (
+from robotics_olp.geometry.boundary_edges import (
     boundary_polylines,
     build_boundary_to_brep_map,
     face_boundary_polylines,

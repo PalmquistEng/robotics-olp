@@ -1,4 +1,4 @@
-"""Main controller: wires UI signals to app services and the Panda3D viewer."""
+"""Main controller: wires UI signals to app services and the bgfx viewer."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from robotics_olp.config.models import AppConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import (
     InspectionMode,
+    PickMode,
     PickResult,
     ProjectionMode,
     SelectionScope,
@@ -22,7 +23,7 @@ from robotics_olp.domain.model.selection import (
     ViewPreset,
     VisibilityMode,
 )
-from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
+from robotics_olp.domain.selection.state_machine import Action, EventType, SelectionEvent
 from robotics_olp.domain.services.material_library import MaterialLibrary
 from robotics_olp.domain.services.snap_resolver import SnapResolver
 
@@ -35,7 +36,7 @@ from robotics_olp.ui.controllers.tree_mixin import TreeMixin
 from robotics_olp.ui.controllers.viewport_context_mixin import ViewportContextMenuMixin
 
 if TYPE_CHECKING:
-    from robotics_olp.infrastructure.panda3d.offscreen_viewer import OffscreenPandaViewer
+    from robotics_olp.infrastructure.bgfx.viewer import BgfxViewer
     from robotics_olp.ui.main_window import MainWindow
 
 
@@ -48,12 +49,12 @@ class MainController(
     MaterialMixin,
     ViewportContextMenuMixin,
 ):
-    """Connects MainWindow signals to the app layer and OffscreenPandaViewer."""
+    """Connects MainWindow signals to the app layer and the bgfx viewer."""
 
     def __init__(
         self,
         window: MainWindow,
-        viewer: OffscreenPandaViewer,
+        viewer: BgfxViewer,
         config: AppConfig,
         parent: QObject | None = None,
     ) -> None:
@@ -165,6 +166,26 @@ class MainController(
             "QTreeView::item:selected { background: transparent; color: inherit; }"
             "QTreeView::item:hover { background: transparent; }"
         )
+
+    # -- bgfx: push selection to C++ viewport from state machine actions ----
+
+    def _execute_action(self, action: Action, payload: object) -> None:
+        """Extend mixin action handling to sync selection to the C++ viewport.
+
+        The SelectionMixin calls set_selection_highlight(None) for every
+        instance-mode pick (a legacy pattern), discarding the actual
+        PickResult.  We intercept SET_SELECTION_HIGHLIGHT here where the
+        original payload is still available, and push the selection to C++
+        — but only when the event originated from Python (tree click, etc.),
+        not from a C++ viewport callback (where C++ already has the state).
+        """
+        if action == Action.SET_SELECTION_HIGHLIGHT and not self._viewer._cpp_drives_selection:
+            if payload is not None and isinstance(payload, PickResult):
+                self._viewer.scene_controller.set_selection({payload.instance_id})
+            else:
+                self._viewer.scene_controller.clear_selection()
+
+        super()._execute_action(action, payload)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         tree = self._window.assembly_tree

@@ -1,4 +1,4 @@
-"""Viewer creation — bgfx backend (replaces Panda3D).
+"""Viewer creation — bgfx backend.
 
 The bgfx viewport QWindow is already created and embedded by the
 BgfxViewport widget in main_window.py.  This module only creates the

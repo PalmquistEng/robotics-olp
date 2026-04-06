@@ -11,19 +11,15 @@ from robotics_olp.domain.model.base import StrictBaseModel
 
 
 class ViewerGraphicsConfig(StrictBaseModel):
-    """OpenGL and anti-aliasing settings for the render backend."""
+    """Anti-aliasing and backend settings."""
 
-    gl_version: str = Field(default="4,1", description="OpenGL major,minor (env: OLP_GL_VERSION)")
-    load_display: str = "pandagl"
-    framebuffer_multisample: bool = True
     multisamples: int = 4
-    antialias_type: str = "multisample"
 
 
 class ViewerCameraConfig(StrictBaseModel):
     """Camera projection and initial orbit position."""
 
-    fov: float = 36.0  # Horizontal field of view in degrees (Panda3D setFov semantics)
+    fov: float = 36.0  # Horizontal field of view in degrees
     near: float = 10.0  # Near clipping plane distance (fallback before fit_all)
     far: float = 100_000.0  # Far clipping plane distance (fallback before fit_all)
     fit_padding: float = 1.05  # Padding factor when fitting camera to geometry
@@ -131,7 +127,7 @@ class ViewerEdgesConfig(StrictBaseModel):
     thickness: float = 1.5  # Screen-space pixel width
     color: ColorRGBA = (0.30, 0.30, 0.32, 1.0)  # Soft dark grey (not black)
     depth_offset: int = 2  # Z-bias to prevent edge/face fighting
-    bin_name: str = "fixed"  # Panda3D render bin for draw ordering
+    bin_name: str = "fixed"  # Render bin for draw ordering
     bin_sort: int = 20  # Sort key within the bin
 
 
@@ -274,8 +270,6 @@ class AppConfig(StrictBaseModel):
 
 def load_config(env_prefix: str = "OLP_") -> AppConfig:
     cfg = AppConfig()
-    if gl := os.environ.get(f"{env_prefix}GL_VERSION"):
-        cfg.viewer.graphics.gl_version = gl
     if step := os.environ.get(f"{env_prefix}STEP_PATH"):
         cfg.step_path = step.strip().strip('"').strip("'")
     return cfg

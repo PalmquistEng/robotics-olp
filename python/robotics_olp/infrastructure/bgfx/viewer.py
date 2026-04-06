@@ -1,8 +1,8 @@
-"""Bgfx-backed viewer: replaces OffscreenPandaViewer for rendering.
+"""Bgfx-backed viewer for the C++ bgfx viewport.
 
-Provides the same public API that MainController and its mixins expect.
-Most methods are no-ops in this initial version; only load_assembly
-actually does work (extracts mesh data and sends it to the C++ viewport).
+Provides the public API that MainController and its mixins expect.
+load_assembly extracts mesh data and sends it to the C++ viewport;
+other methods delegate to olp_renderer or are stubs for future features.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from robotics_olp.domain.model.selection import (
     ViewPreset,
 )
 from robotics_olp.infrastructure.bgfx.mesh_extract import extract_scene
+from robotics_olp.infrastructure.bgfx.scene_controller import SceneController
 
 if TYPE_CHECKING:
     from robotics_olp.core_types import Point3
@@ -31,7 +32,7 @@ log = logging.getLogger(__name__)
 
 
 class BgfxViewer:
-    """Drop-in replacement for OffscreenPandaViewer backed by the C++ bgfx viewport."""
+    """Python-side viewer backed by the C++ bgfx viewport."""
 
     def __init__(self, width: int, height: int) -> None:
         self._width = width
@@ -40,6 +41,13 @@ class BgfxViewer:
         self._assembly: Assembly | None = None
         self._id_to_instance: dict[int, ComponentInstance] = {}
         self._uuid_to_render_id: dict[UUID, int] = {}
+        self.scene_controller = SceneController(self)
+
+        # When True, C++ already owns the hover/selection state (viewport
+        # click / GPU readback originated the event).  Python-side methods
+        # that would push the same state back to C++ become no-ops.
+        self._cpp_drives_hover = False
+        self._cpp_drives_selection = False
 
     # -- Assembly loading (the critical path) ------------------------------
 
@@ -162,16 +170,37 @@ class BgfxViewer:
         result = self.pick(x, y, PickMode.INSTANCE)
         return [result] if result is not None else []
 
-    # -- Highlighting (driven by C++ viewport outline/tint) -----------------
+    # -- Highlighting -------------------------------------------------------
+    #
+    # When _cpp_drives_hover/_cpp_drives_selection are True the call
+    # originated from a C++ callback (viewport click / GPU readback) and
+    # the C++ viewport already has the correct state — pushing it back
+    # would be redundant or harmful.  When False the call originates from
+    # Python (tree click/hover) and we must push to C++.
+    #
+    # Note: SelectionMixin calls set_selection_highlight(None) for all
+    # instance-mode picks.  The actual selection payload is intercepted
+    # at the _execute_action level in MainController instead.
 
     def set_hover_highlight(self, result: PickResult | None) -> None:
-        pass  # C++ viewport handles hover highlight via GPU hover readback
+        if self._cpp_drives_hover:
+            return
+        import olp_renderer
+
+        if result is None:
+            olp_renderer.set_hovered_id(-1)
+        else:
+            rid = self._instance_uuid_to_render_id(result.instance_id)
+            olp_renderer.set_hovered_id(rid if rid is not None else -1)
 
     def set_selection_highlight(self, result: PickResult | None) -> None:
-        pass  # C++ viewport handles selection highlight via outline shader
+        # Selection push is handled by MainController._execute_action
+        # which has access to the original payload before the mixin
+        # strips it to None for instance-mode picks.
+        pass
 
     def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
-        pass
+        pass  # single-instance hover only; C++ doesn't support multi-hover yet
 
     # -- Visibility / isolation / inspection --------------------------------
 
@@ -183,13 +212,21 @@ class BgfxViewer:
             olp_renderer.set_visibility(render_id, visible)
 
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
-        pass
+        pass  # ghost rendering available in C++ but disabled for now
 
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
-        pass
+        """Show only visible_ids (None = show all)."""
+        import olp_renderer
+
+        if visible_ids is None:
+            for rid in self._id_to_instance:
+                olp_renderer.set_visibility(rid, True)
+        else:
+            for rid, ci in self._id_to_instance.items():
+                olp_renderer.set_visibility(rid, ci.id in visible_ids)
 
     def set_inspection_mode(self, mode: InspectionMode, active_id: UUID | None) -> None:
-        pass
+        pass  # transparency not yet implemented in bgfx
 
     def set_user_transparency(self, instance_id: UUID, alpha: float | None) -> None:
         pass

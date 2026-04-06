@@ -109,6 +109,19 @@ PYBIND11_MODULE(olp_renderer, m) {
     py::arg("instance_id"),
     py::arg("visible"));
 
+    m.def("set_ghosted", [](uint32_t instanceId, bool ghosted) {
+        if (s_viewport)
+            s_viewport->setGhosted(instanceId, ghosted);
+    },
+    py::arg("instance_id"),
+    py::arg("ghosted"));
+
+    m.def("set_ghosted_ids", [](std::vector<uint32_t> ids) {
+        if (s_viewport)
+            s_viewport->setGhostedIds(ids);
+    },
+    py::arg("ids"));
+
     m.def("recompute_scene_bounds", []() {
         if (s_viewport)
             s_viewport->recomputeSceneBounds();
@@ -173,6 +186,12 @@ PYBIND11_MODULE(olp_renderer, m) {
     m.def("get_hovered_id", []() -> int {
         return s_viewport ? s_viewport->hoveredId() : -1;
     });
+
+    m.def("set_hovered_id", [](int instanceId) {
+        if (s_viewport)
+            s_viewport->setHoveredId(instanceId);
+    },
+    py::arg("instance_id"));
 
     // ── Event callbacks (C++ → Python) ──
 

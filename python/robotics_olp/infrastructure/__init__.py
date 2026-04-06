@@ -1,1 +1,1 @@
-"""Infrastructure: external integrations (Panda3D, persistence, etc.)."""
+"""Infrastructure: external integrations (bgfx renderer, persistence, etc.)."""

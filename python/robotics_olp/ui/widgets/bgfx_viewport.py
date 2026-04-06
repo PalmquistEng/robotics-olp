@@ -30,14 +30,11 @@ def _find_shader_dir() -> str:
 
 
 class BgfxViewport(QWidget):
-    """Drop-in replacement for PandaViewport that renders via bgfx.
+    """Qt widget embedding the C++ bgfx viewport QWindow.
 
-    Signal interface matches PandaViewport so the MainController can
-    connect without changes.  Camera orbit/pan/zoom are handled natively
-    by the C++ QWindow.
-
-    C++ fires callbacks on hover/selection change; this widget translates
-    them into the Qt signals the controller expects.
+    Camera orbit/pan/zoom are handled natively by the C++ QWindow.
+    C++ fires callbacks on hover/selection change; this widget routes them
+    through the SceneController and then emits Qt signals for the UI layer.
     """
 
     pick_requested = Signal(int, int)
@@ -65,30 +62,56 @@ class BgfxViewport(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._last_hover_id: int = -1
+        self._scene_controller = None
+        self._viewer_ref = None
 
         olp_renderer.on_hover_changed(self._on_cpp_hover)
         olp_renderer.on_selection_changed(self._on_cpp_selection)
 
-    # -- C++ → Qt signal bridge --------------------------------------------
-
-    def _on_cpp_hover(self, instance_id: int) -> None:
-        if instance_id > 0:
-            self.hover_requested.emit(instance_id, 0)
-        elif self._last_hover_id > 0:
-            self.hover_cleared.emit()
-        self._last_hover_id = instance_id
-
-    def _on_cpp_selection(self, ids: list[int]) -> None:
-        self.selection_changed.emit(ids)
-        if ids:
-            self.pick_requested.emit(ids[-1], 0)
-        else:
-            self.pick_requested.emit(0, 0)
-
-    # -- Stub interface matching PandaViewport -----------------------------
+    # -- C++ → SceneController → Qt signal bridge --------------------------
 
     def set_viewer(self, viewer: object) -> None:
-        pass
+        from robotics_olp.infrastructure.bgfx.viewer import BgfxViewer
+
+        if isinstance(viewer, BgfxViewer):
+            self._viewer_ref = viewer
+            self._scene_controller = viewer.scene_controller
+
+    def _on_cpp_hover(self, instance_id: int) -> None:
+        if self._scene_controller is not None:
+            self._scene_controller.on_hover_changed(instance_id)
+
+        viewer = self._viewer_ref
+        if viewer is not None:
+            viewer._cpp_drives_hover = True
+        try:
+            if instance_id > 0:
+                self.hover_requested.emit(instance_id, 0)
+            elif self._last_hover_id > 0:
+                self.hover_cleared.emit()
+            self._last_hover_id = instance_id
+        finally:
+            if viewer is not None:
+                viewer._cpp_drives_hover = False
+
+    def _on_cpp_selection(self, ids: list[int]) -> None:
+        if self._scene_controller is not None:
+            self._scene_controller.on_selection_changed(ids)
+
+        viewer = self._viewer_ref
+        if viewer is not None:
+            viewer._cpp_drives_selection = True
+        try:
+            self.selection_changed.emit(ids)
+            if ids:
+                self.pick_requested.emit(ids[-1], 0)
+            else:
+                self.pick_requested.emit(0, 0)
+        finally:
+            if viewer is not None:
+                viewer._cpp_drives_selection = False
+
+    # -- Compatibility stubs (unused by bgfx path) -------------------------
 
     def set_image(self, image: object) -> None:
         pass

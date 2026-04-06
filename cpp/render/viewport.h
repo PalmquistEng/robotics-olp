@@ -27,6 +27,7 @@ struct SceneInstance {
     bool     visible  = true;
     bool     selected = false;
     bool     hovered  = false;
+    bool     ghosted  = false;
 };
 
 struct InstanceData {
@@ -62,6 +63,8 @@ public:
     void updateInstanceTransform(uint32_t instanceId,
                                  const std::vector<float>& transform);
     void setVisibility(uint32_t instanceId, bool visible);
+    void setGhosted(uint32_t instanceId, bool ghosted);
+    void setGhostedIds(const std::vector<uint32_t>& ids);
 
     void fitAll();
     void recomputeSceneBounds();
@@ -71,7 +74,10 @@ public:
     const std::unordered_set<uint32_t>& selectedIds() const { return m_selectedIds; }
     void setSelectedIds(const std::vector<uint32_t>& ids);
     void clearSelection();
+
+    // Hover (Python-driven)
     int  hoveredId()  const { return m_hoveredId; }
+    void setHoveredId(int instanceId);
 
     // Event callbacks (C++ → Python bridge)
     using HoverCallback     = std::function<void(int)>;
@@ -163,6 +169,7 @@ private:
     bgfx::UniformHandle m_uTintBase      = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uTintSel       = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uTintHov       = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_uTintGhost     = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uOutlineSel    = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uOutlineHov    = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uOutlineParams = BGFX_INVALID_HANDLE;
