@@ -20,7 +20,7 @@ from robotics_olp.domain.model.selection import (
     ViewMode,
     ViewPreset,
 )
-from robotics_olp.infrastructure.bgfx.mesh_extract import extract_assembly_mesh
+from robotics_olp.infrastructure.bgfx.mesh_extract import extract_scene
 
 if TYPE_CHECKING:
     from robotics_olp.core_types import Point3
@@ -38,6 +38,7 @@ class BgfxViewer:
         self._height = height
         self._poi_cache = POIGeometryCache()
         self._assembly: Assembly | None = None
+        self._id_to_instance: dict[int, ComponentInstance] = {}
 
     # -- Assembly loading (the critical path) ------------------------------
 
@@ -45,17 +46,45 @@ class BgfxViewer:
         import olp_renderer
 
         self._assembly = assembly
-        vertices, normals, indices = extract_assembly_mesh(assembly)
-        if not vertices:
-            log.warning("Assembly produced no mesh data")
+        self._id_to_instance.clear()
+
+        scene = extract_scene(assembly)
+        if not scene.instances:
+            log.warning("Assembly produced no renderable instances")
             return
+
         log.info(
-            "Sending mesh to bgfx: %d verts, %d indices",
-            len(vertices) // 3,
-            len(indices),
+            "Uploading scene: %d shared meshes, %d instances",
+            len(scene.meshes),
+            len(scene.instances),
         )
-        olp_renderer.load_mesh(vertices, normals, indices)
+
+        olp_renderer.begin_scene()
+
+        for em in scene.meshes:
+            olp_renderer.register_mesh(em.mesh_id, em.vertices, em.normals, em.indices)
+
+        for inst in scene.instances:
+            olp_renderer.add_instance(inst.instance_id, inst.mesh_id, inst.transform)
+            ci = self._find_instance(assembly, inst.component_id)
+            if ci is not None:
+                self._id_to_instance[inst.instance_id] = ci
+
+        olp_renderer.end_scene()
         olp_renderer.fit_all()
+
+    @staticmethod
+    def _find_instance(
+        root: Assembly | ComponentInstance, target_id: UUID
+    ) -> ComponentInstance | None:
+        """Walk tree to find an instance by UUID."""
+        if isinstance(root, ComponentInstance):
+            return root if root.id == target_id else None
+        for child in root.nodes:
+            result = BgfxViewer._find_instance(child, target_id)
+            if result is not None:
+                return result
+        return None
 
     # -- Camera / view (handled by C++ viewport natively) ------------------
 
@@ -128,10 +157,14 @@ class BgfxViewer:
     def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
         pass
 
-    # -- Visibility / isolation / inspection (not yet implemented) ---------
+    # -- Visibility / isolation / inspection --------------------------------
 
     def update_visibility(self, instance_id: UUID, visible: bool) -> None:
-        pass
+        import olp_renderer
+
+        render_id = self._instance_uuid_to_render_id(instance_id)
+        if render_id is not None:
+            olp_renderer.set_visibility(render_id, visible)
 
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
         pass
@@ -187,6 +220,14 @@ class BgfxViewer:
 
     def get_pois_for_instance(self, instance_id: UUID) -> list[POIEntry]:
         return []
+
+    # -- Internal ----------------------------------------------------------
+
+    def _instance_uuid_to_render_id(self, uuid: UUID) -> int | None:
+        for rid, ci in self._id_to_instance.items():
+            if ci.id == uuid:
+                return rid
+        return None
 
     # -- Lifecycle ---------------------------------------------------------
 

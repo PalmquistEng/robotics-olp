@@ -4,11 +4,33 @@
 #include <QTimer>
 #include <QWindow>
 #include <bgfx/bgfx.h>
+#include <unordered_map>
 #include <vector>
 #include "core/camera.h"
 #include "core/mesh.h"
 #include "grid.h"
 #include "renderer.h"
+
+struct RegisteredMesh {
+    Mesh gpu;
+    uint32_t meshId = 0;
+    float localMin[3] = {};
+    float localMax[3] = {};
+};
+
+struct SceneInstance {
+    uint32_t id       = 0;
+    uint32_t meshIdx  = 0;
+    float    transform[16];
+    bool     visible  = true;
+};
+
+struct InstanceData {
+    float    mtx[16];       // 64 bytes — model matrix (4 vec4s)
+    float    idR, idG, idB; // 12 bytes — pre-encoded pick ID as RGB [0..1]
+    float    flags;         //  4 bytes — 0=normal, 1=selected, 2=hovered
+};  // 80 bytes = 5 vec4s
+static_assert(sizeof(InstanceData) == 80, "InstanceData must be 80 bytes (5 vec4s)");
 
 class Viewport : public QWindow {
 public:
@@ -19,8 +41,30 @@ public:
                   std::vector<float> normals,
                   std::vector<uint32_t> indices);
 
+    // Batch scene build (full rebuild)
+    void beginScene();
+    void registerMesh(uint32_t meshId,
+                      std::vector<float> vertices,
+                      std::vector<float> normals,
+                      std::vector<uint32_t> indices);
+    void addInstance(uint32_t instanceId, uint32_t meshId,
+                     const std::vector<float>& transform);
+    void endScene();
+
+    // Runtime mutation (no rebuild)
+    void addInstanceRuntime(uint32_t instanceId, uint32_t meshId,
+                            const std::vector<float>& transform);
+    void removeInstance(uint32_t instanceId);
+    void updateInstanceTransform(uint32_t instanceId,
+                                 const std::vector<float>& transform);
+    void setVisibility(uint32_t instanceId, bool visible);
+
     void fitAll();
+    void recomputeSceneBounds();
     void shutdown();
+
+    int  selectedId() const { return m_selectedId; }
+    int  hoveredId()  const { return m_hoveredId; }
 
     void setShaderDir(const std::string& dir) { m_renderer.setShaderDir(dir); }
 
@@ -35,35 +79,61 @@ protected:
 
 private:
     void recreateFBOs(uint16_t w, uint16_t h);
-    void uploadPendingMesh();
+    void uploadPendingScene();
+    void computeSceneBoundsFromPending();
 
-    bool m_initialized = false;
-    QTimer*  m_timer    = nullptr;
+    bool     m_initialized  = false;
+    bool     m_shuttingDown = false;
+    QTimer*  m_timer        = nullptr;
     Renderer m_renderer;
-    Camera m_camera;
-    Grid m_grid;
+    Camera   m_camera;
+    Grid     m_grid;
 
+    // Non-instanced programs (demo cubes / grid)
     bgfx::ProgramHandle      m_program      = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_pickProgram  = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_edgeProgram  = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_meshProgram  = BGFX_INVALID_HANDLE;
+
+    // Instanced programs (scene rendering)
+    bgfx::ProgramHandle      m_meshInstProgram = BGFX_INVALID_HANDLE;
+    bgfx::ProgramHandle      m_pickInstProgram = BGFX_INVALID_HANDLE;
+    bgfx::ProgramHandle      m_maskInstProgram = BGFX_INVALID_HANDLE;
+
     bgfx::VertexBufferHandle m_cubeVbh      = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle  m_cubeIbh      = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle m_screenVbh    = BGFX_INVALID_HANDLE;
 
-    Mesh m_mesh;
-    float m_meshCenter[3] = {0, 0, 0};
-    float m_meshRadius    = 1.0f;
-    bool  m_shuttingDown  = false;
+    // ── Scene ──
+    std::vector<RegisteredMesh> m_meshes;
+    std::vector<SceneInstance>  m_instances;
+    std::unordered_map<uint32_t, size_t> m_meshIdToIdx;
+    std::unordered_map<uint32_t, size_t> m_instanceIdToIdx;
+    float m_sceneCenter[3] = {0, 0, 0};
+    float m_sceneRadius    = 1.0f;
 
     struct PendingMesh {
+        uint32_t              meshId;
         std::vector<float>    vertices;
         std::vector<float>    normals;
         std::vector<uint32_t> indices;
+        float localMin[3];
+        float localMax[3];
+    };
+    struct PendingInstance {
+        uint32_t id;
+        uint32_t meshId;
+        float    transform[16];
+    };
+    struct PendingScene {
+        std::vector<PendingMesh>     meshes;
+        std::vector<PendingInstance>  instances;
+        std::unordered_map<uint32_t, size_t> meshIdToIdx;
         bool ready = false;
     };
-    PendingMesh m_pendingMesh;
+    PendingScene m_pendingScene;
 
+    // ── Pick / hover / selection ──
     bgfx::FrameBufferHandle m_pickFbo  = BGFX_INVALID_HANDLE;
     bgfx::FrameBufferHandle m_maskFbo  = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle     m_blitTex  = BGFX_INVALID_HANDLE;
@@ -72,13 +142,17 @@ private:
 
     bgfx::UniformHandle m_uIdColor       = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uTint          = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_uTintBase      = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_uTintSel       = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_uTintHov       = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uOutlineSel    = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uOutlineHov    = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uOutlineParams = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_sMaskTex       = BGFX_INVALID_HANDLE;
 
-    uint8_t  m_hoverData[4] = {};
+    uint8_t  m_hoverData[4]   = {};
     uint32_t m_hoverReadFrame = 0;
+    QPoint   m_hoverReadPos;
     int      m_hoveredId  = -1;
     int      m_selectedId = -1;
 

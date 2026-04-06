@@ -70,7 +70,8 @@ set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(BGFX_SHADER_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx.cmake/bgfx/src)
 set(VARYING_DEF      ${SHADER_SRC_DIR}/varying.def.sc)
 set(VARYING_GRID_DEF ${SHADER_SRC_DIR}/varying_grid.def.sc)
-set(VARYING_MESH_DEF ${SHADER_SRC_DIR}/varying_mesh.def.sc)
+set(VARYING_MESH_DEF      ${SHADER_SRC_DIR}/varying_mesh.def.sc)
+set(VARYING_MESH_INST_DEF ${SHADER_SRC_DIR}/varying_mesh_inst.def.sc)
 
 add_custom_target(compile_shaders ALL
     DEPENDS shaderc
@@ -153,6 +154,39 @@ add_custom_target(compile_shaders ALL
         --profile metal
         -i ${BGFX_SHADER_INCLUDE}
         --varyingdef ${VARYING_MESH_DEF}
+    # --- instanced mesh shaders ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/vs_mesh_inst.sc
+        -o ${SHADER_OUT_DIR}/vs_mesh_inst.bin
+        --type vertex
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_MESH_INST_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_mesh_inst.sc
+        -o ${SHADER_OUT_DIR}/fs_mesh_inst.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_MESH_INST_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_pick_inst.sc
+        -o ${SHADER_OUT_DIR}/fs_pick_inst.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_MESH_INST_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_mask_inst.sc
+        -o ${SHADER_OUT_DIR}/fs_mask_inst.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_MESH_INST_DEF}
     COMMENT "Compiling shaders for Metal..."
 )
 

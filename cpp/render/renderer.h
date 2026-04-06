@@ -17,5 +17,6 @@ private:
     static bgfx::ShaderHandle loadShader(const char* path);
 
     bool m_initialized = false;
+    bool m_initAttempted = false;
     std::string m_shaderDir;
 };

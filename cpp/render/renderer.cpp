@@ -6,6 +6,20 @@
 #include <cstdio>
 
 bool Renderer::init(void* nativeWindowHandle, uint16_t width, uint16_t height) {
+    if (!nativeWindowHandle || width == 0 || height == 0) {
+        printf("bgfx init skipped: nwh=%p size=%dx%d\n",
+               nativeWindowHandle, width, height);
+        return false;
+    }
+
+    if (m_initAttempted) return false;
+    m_initAttempted = true;
+
+    // Signal single-threaded mode before init.
+    // On macOS, bgfx otherwise creates a render thread that conflicts
+    // with Qt's main-thread Metal/event loop.
+    bgfx::renderFrame();
+
     bgfx::Init bgfxInit{};
     bgfxInit.platformData.nwh = nativeWindowHandle;
     bgfxInit.type = bgfx::RendererType::Metal;
@@ -14,7 +28,8 @@ bool Renderer::init(void* nativeWindowHandle, uint16_t width, uint16_t height) {
     bgfxInit.resolution.reset = BGFX_RESET_VSYNC;
 
     if (!bgfx::init(bgfxInit)) {
-        printf("bgfx init failed\n");
+        printf("bgfx init failed: nwh=%p size=%dx%d\n",
+               nativeWindowHandle, width, height);
         return false;
     }
 
@@ -42,11 +57,19 @@ bgfx::ProgramHandle Renderer::loadProgram(const char* vsName, const char* fsName
     auto fs = loadShader(fsPath.c_str());
 
     if (!bgfx::isValid(vs) || !bgfx::isValid(fs)) {
-        printf("Failed to load shaders: %s, %s\n", vsName, fsName);
+        printf("Failed to load shaders: %s (valid=%d), %s (valid=%d) dir=%s\n",
+               vsName, bgfx::isValid(vs), fsName, bgfx::isValid(fs),
+               m_shaderDir.c_str());
         return BGFX_INVALID_HANDLE;
     }
 
-    return bgfx::createProgram(vs, fs, true);
+    auto prog = bgfx::createProgram(vs, fs, true);
+    if (!bgfx::isValid(prog)) {
+        printf("Failed to link program: %s + %s\n", vsName, fsName);
+        return BGFX_INVALID_HANDLE;
+    }
+
+    return prog;
 }
 
 bgfx::ShaderHandle Renderer::loadShader(const char* path) {

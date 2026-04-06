@@ -20,6 +20,99 @@ PYBIND11_MODULE(olp_renderer, m) {
             s_viewport->setShaderDir(dir);
     }, py::arg("shader_dir"));
 
+    // ── Instanced scene API (preferred) ──
+
+    m.def("begin_scene", []() {
+        if (s_viewport)
+            s_viewport->beginScene();
+    });
+
+    m.def("register_mesh", [](uint32_t meshId,
+                              std::vector<float> vertices,
+                              std::vector<float> normals,
+                              std::vector<uint32_t> indices) {
+        if (s_viewport)
+            s_viewport->registerMesh(meshId,
+                                     std::move(vertices),
+                                     std::move(normals),
+                                     std::move(indices));
+    },
+    py::arg("mesh_id"),
+    py::arg("vertices"),
+    py::arg("normals"),
+    py::arg("indices"));
+
+    m.def("add_instance", [](uint32_t instanceId, uint32_t meshId,
+                             std::vector<float> transform) {
+        if (s_viewport)
+            s_viewport->addInstance(instanceId, meshId, transform);
+    },
+    py::arg("instance_id"),
+    py::arg("mesh_id"),
+    py::arg("transform"));
+
+    m.def("end_scene", []() {
+        if (s_viewport)
+            s_viewport->endScene();
+    });
+
+    // ── Runtime mutation (no rebuild) ──
+
+    m.def("add_instance_runtime", [](uint32_t instanceId, uint32_t meshId,
+                                     std::vector<float> transform) {
+        if (s_viewport)
+            s_viewport->addInstanceRuntime(instanceId, meshId, transform);
+    },
+    py::arg("instance_id"),
+    py::arg("mesh_id"),
+    py::arg("transform"));
+
+    m.def("remove_instance", [](uint32_t instanceId) {
+        if (s_viewport)
+            s_viewport->removeInstance(instanceId);
+    },
+    py::arg("instance_id"));
+
+    m.def("update_instance_transform", [](uint32_t instanceId,
+                                          std::vector<float> transform) {
+        if (s_viewport)
+            s_viewport->updateInstanceTransform(instanceId, transform);
+    },
+    py::arg("instance_id"),
+    py::arg("transform"));
+
+    m.def("set_visibility", [](uint32_t instanceId, bool visible) {
+        if (s_viewport)
+            s_viewport->setVisibility(instanceId, visible);
+    },
+    py::arg("instance_id"),
+    py::arg("visible"));
+
+    m.def("recompute_scene_bounds", []() {
+        if (s_viewport)
+            s_viewport->recomputeSceneBounds();
+    });
+
+    // ── Legacy flat API (kept for backwards compat) ──
+
+    m.def("add_object", [](uint32_t id,
+                           std::vector<float> vertices,
+                           std::vector<float> normals,
+                           std::vector<uint32_t> indices,
+                           std::vector<float> transform) {
+        if (s_viewport) {
+            s_viewport->registerMesh(id, std::move(vertices),
+                                     std::move(normals),
+                                     std::move(indices));
+            s_viewport->addInstance(id, id, transform);
+        }
+    },
+    py::arg("id"),
+    py::arg("vertices"),
+    py::arg("normals"),
+    py::arg("indices"),
+    py::arg("transform"));
+
     m.def("load_mesh", [](std::vector<float> vertices,
                           std::vector<float> normals,
                           std::vector<uint32_t> indices) {
@@ -32,9 +125,19 @@ PYBIND11_MODULE(olp_renderer, m) {
     py::arg("normals"),
     py::arg("indices"));
 
+    // ── View / query ──
+
     m.def("fit_all", []() {
         if (s_viewport)
             s_viewport->fitAll();
+    });
+
+    m.def("get_selected_id", []() -> int {
+        return s_viewport ? s_viewport->selectedId() : -1;
+    });
+
+    m.def("get_hovered_id", []() -> int {
+        return s_viewport ? s_viewport->hoveredId() : -1;
     });
 
     m.def("shutdown", []() {
@@ -44,7 +147,8 @@ PYBIND11_MODULE(olp_renderer, m) {
         }
     });
 
-    // Standalone mode (for run_mesh.py and other test scripts)
+    // ── Standalone mode (test scripts) ──
+
     m.def("init", [](const std::string& shader_dir) {
         if (!qApp) {
             static int    argc = 1;
