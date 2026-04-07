@@ -73,7 +73,11 @@ Viewport::Viewport() {
         float aspect = float(width()) / float(height());
         m_camera.getProjMatrix(proj, aspect);
 
-        // === View 0: Scene ===
+        bool useFxaa = bgfx::isValid(m_fxaaProgram) && bgfx::isValid(m_sceneFbo);
+
+        // === View 0: Scene → scene FBO (or backbuffer as fallback) ===
+        if (useFxaa)
+            bgfx::setViewFrameBuffer(0, m_sceneFbo);
         bgfx::setViewClear(0, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x303030ff, 1.0f, 0);
         bgfx::setViewRect(0, 0, 0, width(), height());
         bgfx::setViewTransform(0, view, proj);
@@ -82,7 +86,7 @@ Viewport::Viewport() {
 
         constexpr uint64_t meshState =
             BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
-            | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_CULL_CCW | BGFX_STATE_MSAA;
+            | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_CULL_CCW;
         constexpr uint64_t pickState =
             BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_Z
             | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_CULL_CCW;
@@ -161,8 +165,10 @@ Viewport::Viewport() {
                 m_hoverReadPos = m_mousePos;
             }
 
-            // === View 4: Edge outline ===
+            // === View 4: Edge outline → scene FBO ===
             if (m_hasMaskInstances) {
+                if (useFxaa)
+                    bgfx::setViewFrameBuffer(4, m_sceneFbo);
                 bgfx::setViewRect(4, 0, 0, width(), height());
 
                 float selColor[4] = {0.4f, 0.7f, 1.0f, 1.0f};
@@ -199,6 +205,23 @@ Viewport::Viewport() {
                 bgfx::setState(meshState);
                 bgfx::submit(0, m_program);
             }
+        }
+
+        // === View 5: FXAA → backbuffer ===
+        if (useFxaa) {
+            bgfx::setViewFrameBuffer(5, BGFX_INVALID_HANDLE);
+            bgfx::setViewRect(5, 0, 0, width(), height());
+
+            float texel[4] = {
+                1.0f / float(width()),
+                1.0f / float(height()),
+                0.0f, 0.0f
+            };
+            bgfx::setUniform(m_uTexelSize, texel);
+            bgfx::setTexture(0, m_sTexColor, bgfx::getTexture(m_sceneFbo, 0));
+            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+            bgfx::setVertexBuffer(0, m_screenVbh);
+            bgfx::submit(5, m_fxaaProgram);
         }
 
         uint32_t currentFrame = bgfx::frame();
@@ -239,20 +262,23 @@ void Viewport::shutdown() {
     bgfx::destroy(m_uOutlineHov);
     bgfx::destroy(m_uOutlineSel);
     bgfx::destroy(m_sMaskTex);
+    bgfx::destroy(m_uTexelSize);
+    bgfx::destroy(m_sTexColor);
     bgfx::destroy(m_uTint);
     bgfx::destroy(m_uTintBase);
     bgfx::destroy(m_uTintSel);
     bgfx::destroy(m_uTintHov);
+    bgfx::destroy(m_uTintGhost);
     bgfx::destroy(m_uIdColor);
     bgfx::destroy(m_blitTex);
+    bgfx::destroy(m_sceneFbo);
     bgfx::destroy(m_maskFbo);
     bgfx::destroy(m_pickFbo);
+    bgfx::destroy(m_fxaaProgram);
     bgfx::destroy(m_edgeProgram);
     bgfx::destroy(m_maskInstProgram);
     bgfx::destroy(m_pickInstProgram);
     bgfx::destroy(m_meshInstProgram);
-    bgfx::destroy(m_meshProgram);
-    bgfx::destroy(m_pickProgram);
     bgfx::destroy(m_program);
     bgfx::destroy(m_screenVbh);
     bgfx::destroy(m_cubeIbh);
@@ -662,12 +688,12 @@ void Viewport::exposeEvent(QExposeEvent*) {
     m_uOutlineHov    = bgfx::createUniform("u_outlineHov",    bgfx::UniformType::Vec4);
     m_uOutlineParams = bgfx::createUniform("u_outlineParams", bgfx::UniformType::Vec4);
     m_sMaskTex       = bgfx::createUniform("s_maskTex",       bgfx::UniformType::Sampler);
+    m_uTexelSize     = bgfx::createUniform("u_texelSize",     bgfx::UniformType::Vec4);
+    m_sTexColor      = bgfx::createUniform("s_texColor",      bgfx::UniformType::Sampler);
 
-    // Non-instanced (demo cubes, grid, legacy)
     m_program     = m_renderer.loadProgram("vs_simple", "fs_simple");
-    m_pickProgram = m_renderer.loadProgram("vs_simple", "fs_pick");
     m_edgeProgram = m_renderer.loadProgram("vs_grid",   "fs_edge");
-    m_meshProgram = m_renderer.loadProgram("vs_mesh",   "fs_mesh");
+    m_fxaaProgram = m_renderer.loadProgram("vs_fxaa",   "fs_fxaa");
 
     auto gridProgram = m_renderer.loadProgram("vs_grid", "fs_grid");
     if (!bgfx::isValid(m_program) || !bgfx::isValid(gridProgram)) {
@@ -675,7 +701,9 @@ void Viewport::exposeEvent(QExposeEvent*) {
         return;
     }
 
-    // Instanced (scene) — non-fatal if these fail
+    if (!bgfx::isValid(m_fxaaProgram))
+        printf("WARNING: FXAA shader failed to load — anti-aliasing disabled\n");
+
     m_meshInstProgram = m_renderer.loadProgram("vs_mesh_inst", "fs_mesh_inst");
     m_pickInstProgram = m_renderer.loadProgram("vs_mesh_inst", "fs_pick_inst");
     m_maskInstProgram = m_renderer.loadProgram("vs_mesh_inst", "fs_mask_inst");
@@ -789,12 +817,18 @@ void Viewport::resizeEvent(QResizeEvent*) {
 }
 
 void Viewport::recreateFBOs(uint16_t w, uint16_t h) {
-    if (bgfx::isValid(m_pickFbo)) bgfx::destroy(m_pickFbo);
-    if (bgfx::isValid(m_maskFbo)) bgfx::destroy(m_maskFbo);
+    if (bgfx::isValid(m_sceneFbo)) bgfx::destroy(m_sceneFbo);
+    if (bgfx::isValid(m_pickFbo))  bgfx::destroy(m_pickFbo);
+    if (bgfx::isValid(m_maskFbo))  bgfx::destroy(m_maskFbo);
     m_pickW = w; m_pickH = h; m_hoverReadFrame = 0;
 
-    auto makeRGBA  = [&]() { return bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP); };
-    auto makeDepth = [&]() { return bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT_WRITE_ONLY); };
+    auto makeRGBA  = [&]() { return bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::RGBA8,  BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP); };
+    auto makeDepth = [&]() { return bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::D24S8,  BGFX_TEXTURE_RT_WRITE_ONLY); };
+
+    // Scene FBO: BGRA8 color (sampled by FXAA) + depth
+    auto makeSceneColor = [&]() { return bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::BGRA8, BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP); };
+    bgfx::TextureHandle sceneTex[2] = { makeSceneColor(), makeDepth() };
+    m_sceneFbo = bgfx::createFrameBuffer(2, sceneTex, true);
 
     bgfx::TextureHandle pickTex[2] = { makeRGBA(), makeDepth() };
     m_pickFbo = bgfx::createFrameBuffer(2, pickTex, true);

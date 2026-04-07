@@ -121,14 +121,15 @@ private:
 
     // Non-instanced programs (demo cubes / grid)
     bgfx::ProgramHandle      m_program      = BGFX_INVALID_HANDLE;
-    bgfx::ProgramHandle      m_pickProgram  = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_edgeProgram  = BGFX_INVALID_HANDLE;
-    bgfx::ProgramHandle      m_meshProgram  = BGFX_INVALID_HANDLE;
 
     // Instanced programs (scene rendering)
     bgfx::ProgramHandle      m_meshInstProgram = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_pickInstProgram = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_maskInstProgram = BGFX_INVALID_HANDLE;
+
+    // FXAA post-process
+    bgfx::ProgramHandle      m_fxaaProgram  = BGFX_INVALID_HANDLE;
 
     bgfx::VertexBufferHandle m_cubeVbh      = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle  m_cubeIbh      = BGFX_INVALID_HANDLE;
@@ -163,6 +164,9 @@ private:
     };
     PendingScene m_pendingScene;
 
+    // ── Scene FBO (render-to-texture for FXAA) ──
+    bgfx::FrameBufferHandle m_sceneFbo = BGFX_INVALID_HANDLE;
+
     // ── Pick / hover / selection ──
     bgfx::FrameBufferHandle m_pickFbo  = BGFX_INVALID_HANDLE;
     bgfx::FrameBufferHandle m_maskFbo  = BGFX_INVALID_HANDLE;
@@ -180,6 +184,8 @@ private:
     bgfx::UniformHandle m_uOutlineHov    = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uOutlineParams = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_sMaskTex       = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_uTexelSize     = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_sTexColor      = BGFX_INVALID_HANDLE;
 
     uint8_t  m_hoverData[4]   = {};
     uint32_t m_hoverReadFrame = 0;

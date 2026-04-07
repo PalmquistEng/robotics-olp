@@ -64,7 +64,6 @@ void Grid::submit(bgfx::ViewId view, bgfx::UniformHandle uTint) const {
         | BGFX_STATE_WRITE_A
         | BGFX_STATE_WRITE_Z
         | BGFX_STATE_DEPTH_TEST_LESS
-        | BGFX_STATE_MSAA
     );
     bgfx::submit(view, m_lineProgram);
 }

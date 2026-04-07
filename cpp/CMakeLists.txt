@@ -72,6 +72,7 @@ set(VARYING_DEF      ${SHADER_SRC_DIR}/varying.def.sc)
 set(VARYING_GRID_DEF ${SHADER_SRC_DIR}/varying_grid.def.sc)
 set(VARYING_MESH_DEF      ${SHADER_SRC_DIR}/varying_mesh.def.sc)
 set(VARYING_MESH_INST_DEF ${SHADER_SRC_DIR}/varying_mesh_inst.def.sc)
+set(VARYING_FXAA_DEF      ${SHADER_SRC_DIR}/varying_fxaa.def.sc)
 
 add_custom_target(compile_shaders ALL
     DEPENDS shaderc
@@ -187,6 +188,23 @@ add_custom_target(compile_shaders ALL
         --profile metal
         -i ${BGFX_SHADER_INCLUDE}
         --varyingdef ${VARYING_MESH_INST_DEF}
+    # --- FXAA post-process shaders ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/vs_fxaa.sc
+        -o ${SHADER_OUT_DIR}/vs_fxaa.bin
+        --type vertex
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_FXAA_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_fxaa.sc
+        -o ${SHADER_OUT_DIR}/fs_fxaa.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_FXAA_DEF}
     COMMENT "Compiling shaders for Metal..."
 )
 
