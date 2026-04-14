@@ -1,4 +1,4 @@
-"""AIS-backed viewer: displays OCC shapes directly via AIS_Shape.
+"""AIS-backed viewer: displays OCC shapes via AIS_ColoredShape with per-face colors.
 
 Provides the public API that MainController and its mixins expect.
 """
@@ -10,10 +10,20 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import numpy as np
-from OCC.Core.AIS import AIS_Shape, AIS_Shaded, AIS_WireFrame
-from OCC.Core.Graphic3d import Graphic3d_Camera
-from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCC.Core.AIS import AIS_ColoredShape, AIS_Shape, AIS_Shaded, AIS_WireFrame
+from OCC.Core.Aspect import Aspect_TOL_SOLID
+from OCC.Core.Graphic3d import (
+    Graphic3d_Camera,
+    Graphic3d_MaterialAspect,
+    Graphic3d_PBRMaterial,
+    Graphic3d_TOSM_PBR,
+)
+from OCC.Core.Prs3d import Prs3d_IsoAspect
+from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
+from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
+from OCC.Core.TopoDS import topods
 from OCC.Core.V3d import (
     V3d_Xneg,
     V3d_Xpos,
@@ -37,7 +47,7 @@ from robotics_olp.domain.model.selection import (
 from robotics_olp.infrastructure.occ_viewer.scene_controller import OccSceneController
 
 if TYPE_CHECKING:
-    from robotics_olp.core_types import Point3
+    from robotics_olp.core_types import ColorRGBA, Point3
     from robotics_olp.domain.model.material import Material
     from robotics_olp.domain.model.part import PartDefinition
     from robotics_olp.infrastructure.occ_viewer.viewport_widget import OccViewport
@@ -46,8 +56,8 @@ log = logging.getLogger(__name__)
 
 
 def _rgba_to_quantity_color(rgba: tuple[float, ...]) -> Quantity_Color:
-    r, g, b = rgba[0], rgba[1], rgba[2]
-    return Quantity_Color(r, g, b, Quantity_TOC_RGB)
+    """Convert an sRGB RGBA tuple (0-1) to OCC Quantity_Color (sRGB)."""
+    return Quantity_Color(rgba[0], rgba[1], rgba[2], Quantity_TOC_sRGB)
 
 
 def _np_4x4_to_gp_trsf(mat: np.ndarray) -> gp_Trsf:
@@ -59,6 +69,46 @@ def _np_4x4_to_gp_trsf(mat: np.ndarray) -> gp_Trsf:
         mat[2, 0], mat[2, 1], mat[2, 2], mat[2, 3],
     )
     return trsf
+
+
+_BLACK = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
+
+
+def _default_material() -> Graphic3d_MaterialAspect:
+    """CAD-viewer PBR material: smooth plastic with visible specular highlights."""
+    mat = Graphic3d_MaterialAspect()
+    pbr = Graphic3d_PBRMaterial()
+    pbr.SetMetallic(0.0)
+    pbr.SetRoughness(0.30)
+    pbr.SetIOR(1.5)
+    mat.SetPBRMaterial(pbr)
+    mat.SetShininess(0.4)
+    return mat
+
+
+def _setup_face_boundaries(ais: AIS_ColoredShape, shape: Any) -> None:
+    """Enable black BRep edges and suppress isolines on the object's drawer."""
+    drawer = ais.Attributes()
+    drawer.SetFaceBoundaryDraw(True)
+    drawer.SetupOwnFaceBoundaryAspect()
+    drawer.FaceBoundaryAspect().SetColor(_BLACK)
+    drawer.FaceBoundaryAspect().SetWidth(2.0)
+
+    no_iso = Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0)
+    drawer.SetUIsoAspect(no_iso)
+    drawer.SetVIsoAspect(Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0))
+    drawer.SetIsoOnPlane(False)
+    drawer.SetIsoOnTriangulation(False)
+
+    exp = TopExp_Explorer(shape, TopAbs_FACE)
+    while exp.More():
+        face = topods.Face(exp.Current())
+        ca = ais.CustomAspects(face)
+        ca.SetFaceBoundaryDraw(True)
+        ca.SetupOwnFaceBoundaryAspect()
+        ca.FaceBoundaryAspect().SetColor(_BLACK)
+        ca.FaceBoundaryAspect().SetWidth(2.0)
+        exp.Next()
 
 
 class OccViewer:
@@ -73,6 +123,8 @@ class OccViewer:
         self._uuid_to_instance: dict[UUID, ComponentInstance] = {}
 
         self._hover_hilighted: list[AIS_Shape] = []
+        self._ghosted_uids: set[UUID] = set()
+        self._selected_uids: set[UUID] = set()
 
         self.scene_controller = OccSceneController(self)
 
@@ -94,7 +146,10 @@ class OccViewer:
         self._uuid_to_ais.clear()
         self._uuid_to_instance.clear()
         self._hover_hilighted.clear()
+        self._ghosted_uids.clear()
+        self._selected_uids.clear()
 
+        default_mat = _default_material()
         instance_count = 0
 
         def _walk(node: Assembly | ComponentInstance, parent_xform: np.ndarray) -> None:
@@ -105,17 +160,19 @@ class OccViewer:
                 if shape is None:
                     return
 
-                ais = AIS_Shape(shape)
+                ais = AIS_ColoredShape(shape)
+                ais.SetMaterial(default_mat)
 
-                color = node.effective_visual().color
-                ctx.SetColor(ais, _rgba_to_quantity_color(color), False)
-                transparency = node.effective_visual().transparency
-                if transparency > 0:
-                    ctx.SetTransparency(ais, transparency, False)
+                vis = node.effective_visual()
+                ctx.SetColor(ais, _rgba_to_quantity_color(vis.color), False)
+                if vis.transparency > 0:
+                    ctx.SetTransparency(ais, vis.transparency, False)
+
+                self._apply_face_colors(ais, shape, node)
+                _setup_face_boundaries(ais, shape)
 
                 trsf = _np_4x4_to_gp_trsf(world)
-                loc = TopLoc_Location(trsf)
-                ctx.SetLocation(ais, loc)
+                ctx.SetLocation(ais, TopLoc_Location(trsf))
 
                 ctx.Display(ais, False)
                 instance_count += 1
@@ -132,6 +189,29 @@ class OccViewer:
 
         log.info("AIS scene: %d instances displayed", instance_count)
         self.fit_all()
+
+    @staticmethod
+    def _apply_face_colors(
+        ais: AIS_ColoredShape,
+        shape: Any,
+        node: ComponentInstance,
+    ) -> None:
+        """Apply per-face colors from the part definition if available."""
+        face_colors: list[ColorRGBA | None] | None = node.part.face_colors
+        if face_colors is None:
+            return
+        if node.color_override is not None:
+            return
+        exp = TopExp_Explorer(shape, TopAbs_FACE)
+        idx = 0
+        while exp.More():
+            if idx < len(face_colors):
+                fc = face_colors[idx]
+                if fc is not None:
+                    face = topods.Face(exp.Current())
+                    ais.SetCustomColor(face, _rgba_to_quantity_color(fc))
+            exp.Next()
+            idx += 1
 
     # -- Camera / view -------------------------------------------------------
 
@@ -151,19 +231,13 @@ class OccViewer:
         if not instance_ids:
             return
         ctx = self._viewport.context
-        saved = [uid for uid, ais in self._uuid_to_ais.items() if ctx.IsSelected(ais)]
         ctx.ClearSelected(False)
         for uid in instance_ids:
             ais = self._uuid_to_ais.get(uid)
             if ais is not None:
                 ctx.AddOrRemoveSelected(ais, False)
         ctx.FitSelected(self._viewport.view, 0.05, True)
-        ctx.ClearSelected(False)
-        for uid in saved:
-            ais = self._uuid_to_ais.get(uid)
-            if ais is not None:
-                ctx.AddOrRemoveSelected(ais, False)
-        ctx.UpdateCurrentViewer()
+        ctx.ClearSelected(True)
 
     def set_orthographic(self, enabled: bool) -> None:
         camera = self._viewport.view.Camera()
@@ -202,15 +276,16 @@ class OccViewer:
     def set_view_mode(self, mode: ViewMode) -> None:
         ctx = self._viewport.context
         view = self._viewport.view
+        drawer = ctx.DefaultDrawer()
         if mode == ViewMode.SHADED:
             view.SetComputedMode(False)
             ctx.SetDisplayMode(AIS_Shaded, True)
-            drawer = ctx.DefaultDrawer()
+            view.SetShadingModel(Graphic3d_TOSM_PBR)
             drawer.SetFaceBoundaryDraw(False)
         elif mode == ViewMode.SHADED_WITH_EDGES:
             view.SetComputedMode(False)
             ctx.SetDisplayMode(AIS_Shaded, True)
-            drawer = ctx.DefaultDrawer()
+            view.SetShadingModel(Graphic3d_TOSM_PBR)
             drawer.SetFaceBoundaryDraw(True)
         elif mode == ViewMode.WIREFRAME:
             view.SetComputedMode(False)
@@ -308,15 +383,53 @@ class OccViewer:
             ctx.Erase(ais, False)
         ctx.UpdateCurrentViewer()
 
+    _GHOST_COLOR = Quantity_Color(0.98, 0.98, 0.98, Quantity_TOC_sRGB)
+
+    def _restore_instance_appearance(self, uid: UUID) -> None:
+        """Restore original color, per-face colors, and black boundaries."""
+        ais = self._uuid_to_ais.get(uid)
+        ci = self._uuid_to_instance.get(uid)
+        if ais is None or ci is None or ci.part.occ_shape is None:
+            return
+        ctx = self._viewport.context
+        shape = ci.part.occ_shape
+        vis = ci.effective_visual()
+
+        ais.SetColor(_rgba_to_quantity_color(vis.color))
+        ais.SetMaterial(_default_material())
+        self._apply_face_colors(ais, shape, ci)
+        _setup_face_boundaries(ais, shape)
+        ctx.Redisplay(ais, False)
+        if vis.transparency > 0:
+            ctx.SetTransparency(ais, vis.transparency, False)
+        else:
+            ctx.UnsetTransparency(ais, False)
+
     def set_ghosted_instances(self, ghosted_ids: set[UUID]) -> None:
         ctx = self._viewport.context
-        for uid, ais in self._uuid_to_ais.items():
-            if uid in ghosted_ids:
+        newly_ghosted = ghosted_ids - self._ghosted_uids
+        newly_restored = self._ghosted_uids - ghosted_ids
+        still_ghosted = ghosted_ids & self._ghosted_uids
+
+        for uid in newly_ghosted:
+            ais = self._uuid_to_ais.get(uid)
+            if ais is None:
+                continue
+            ais.ClearCustomAspects()
+            ais.Attributes().SetFaceBoundaryDraw(False)
+            ais.SetColor(self._GHOST_COLOR)
+            ctx.Redisplay(ais, False)
+            ctx.SetTransparency(ais, 0.85, False)
+
+        for uid in still_ghosted:
+            ais = self._uuid_to_ais.get(uid)
+            if ais is not None:
                 ctx.SetTransparency(ais, 0.85, False)
-            else:
-                ci = self._uuid_to_instance.get(uid)
-                orig_t = ci.effective_visual().transparency if ci else 0.0
-                ctx.SetTransparency(ais, orig_t, False)
+
+        for uid in newly_restored:
+            self._restore_instance_appearance(uid)
+
+        self._ghosted_uids = set(ghosted_ids)
         ctx.UpdateCurrentViewer()
 
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
@@ -336,9 +449,14 @@ class OccViewer:
         elif mode == InspectionMode.OFF:
             ctx = self._viewport.context
             for uid, ais in self._uuid_to_ais.items():
+                if uid in self._ghosted_uids:
+                    continue
                 ci = self._uuid_to_instance.get(uid)
                 orig_t = ci.effective_visual().transparency if ci else 0.0
-                ctx.SetTransparency(ais, orig_t, False)
+                if orig_t > 0:
+                    ctx.SetTransparency(ais, orig_t, False)
+                else:
+                    ctx.UnsetTransparency(ais, False)
             ctx.UpdateCurrentViewer()
 
     def set_user_transparency(self, instance_id: UUID, alpha: float | None) -> None:
@@ -417,22 +535,29 @@ class OccViewer:
         self._viewport.context.UpdateCurrentViewer()
 
     def _set_ais_selection(self, uuids: set[UUID]) -> None:
-        ctx = self._viewport.context
-        ctx.ClearSelected(False)
-        for uid in uuids:
-            ais = self._uuid_to_ais.get(uid)
-            if ais is not None:
-                ctx.AddOrRemoveSelected(ais, False)
-        ctx.UpdateCurrentViewer()
+        self._selected_uids = set(uuids)
 
     def _clear_ais_selection(self) -> None:
-        ctx = self._viewport.context
-        ctx.ClearSelected(True)
+        self._selected_uids = set()
 
     def find_selected_uuids(self) -> list[UUID]:
-        """Return UUIDs of all currently AIS-selected objects."""
+        """Return UUIDs of all currently selected objects."""
+        return list(self._selected_uids)
+
+    def _read_ais_selected_uuids(self) -> list[UUID]:
+        """Read selected UUIDs directly from the AIS context (for click detection)."""
         ctx = self._viewport.context
-        return [uid for uid, ais in self._uuid_to_ais.items() if ctx.IsSelected(ais)]
+        result: list[UUID] = []
+        ctx.InitSelected()
+        while ctx.MoreSelected():
+            owner = ctx.SelectedOwner()
+            if owner is not None and owner.HasSelectable():
+                for uid, ais in self._uuid_to_ais.items():
+                    if owner.IsSameSelectable(ais):
+                        result.append(uid)
+                        break
+            ctx.NextSelected()
+        return result
 
     def find_detected_uuid(self) -> UUID | None:
         """Return UUID of the currently AIS-detected (hovered) object."""
@@ -441,4 +566,9 @@ class OccViewer:
     # -- Lifecycle -----------------------------------------------------------
 
     def shutdown(self) -> None:
-        pass
+        self._uuid_to_ais.clear()
+        self._uuid_to_instance.clear()
+        self._hover_hilighted.clear()
+        self._ghosted_uids.clear()
+        self._selected_uids.clear()
+        self._viewport.cleanup()

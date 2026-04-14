@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
+from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
 from robotics_olp.config.models import AppConfig
@@ -12,8 +14,21 @@ from robotics_olp.ui.main_window import MainWindow
 from robotics_olp.ui.viewer_bootstrap import create_viewer
 
 
+def _setup_gl_format() -> None:
+    """Request an OpenGL 4.1 Core context with MSAA (macOS max)."""
+    fmt = QSurfaceFormat()
+    fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
+    fmt.setVersion(4, 1)
+    fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    fmt.setDepthBufferSize(24)
+    fmt.setStencilBufferSize(8)
+    fmt.setSamples(8)
+    QSurfaceFormat.setDefaultFormat(fmt)
+
+
 def launch(config: AppConfig) -> None:
     """Create the Qt app, AIS viewer, wire controllers, and run."""
+    _setup_gl_format()
     app = QApplication.instance() or QApplication(sys.argv)
 
     window = MainWindow()
@@ -25,6 +40,7 @@ def launch(config: AppConfig) -> None:
 
     def _on_about_to_quit() -> None:
         viewer.shutdown()
+        os._exit(0)
 
     app.aboutToQuit.connect(_on_about_to_quit)
 

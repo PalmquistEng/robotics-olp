@@ -16,11 +16,29 @@ Mouse interaction:
 from __future__ import annotations
 
 import logging
+import math
 
+from OCC.Core.AIS import AIS_WireFrame
+from OCC.Core.Aspect import Aspect_TOHM_COLOR, Aspect_TOL_SOLID
+from OCC.Core.Graphic3d import (
+    Graphic3d_RM_RASTERIZATION,
+    Graphic3d_RTM_BLEND_OIT,
+    Graphic3d_TOSM_PBR,
+    Graphic3d_ToneMappingMethod_Disabled,
+)
+from OCC.Core.Prs3d import (
+    Prs3d_IsoAspect,
+    Prs3d_TypeOfHighlight_Dynamic,
+    Prs3d_TypeOfHighlight_LocalDynamic,
+    Prs3d_TypeOfHighlight_LocalSelected,
+    Prs3d_TypeOfHighlight_Selected,
+)
+from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
+from OCC.Core.V3d import V3d_AmbientLight, V3d_DirectionalLight
+from OCC.Core.gp import gp_Dir
+from OCC.Display.OCCViewer import Viewer3d
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QWidget
-
-from OCC.Display.OCCViewer import Viewer3d
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +77,16 @@ class OccViewport(QWidget):
         self.setAutoFillBackground(False)
         self.setMinimumSize(400, 300)
 
+    def cleanup(self) -> None:
+        """Release OCC resources in the correct order to avoid segfault on exit."""
+        if not self._inited:
+            return
+        self._inited = False
+        try:
+            self._display.Context.RemoveAll(False)
+        except Exception:
+            pass
+
     # -- Lazy initialisation (needs a valid winId) -------------------------
 
     def _ensure_init(self) -> None:
@@ -70,16 +98,124 @@ class OccViewport(QWidget):
         )
         self._display.SetModeShaded()
         self._display.set_bg_gradient_color(
-            [206, 215, 222], [128, 128, 128],
+            [230, 232, 235], [160, 165, 172],
         )
         self._display.display_triedron()
-        self._display.EnableAntiAliasing()
-        self._display.View.SetShadingModel(
-            __import__("OCC.Core.Graphic3d", fromlist=["Graphic3d_TOSM_FRAGMENT"]).Graphic3d_TOSM_FRAGMENT,
-        )
-        drawer = self._display.Context.DefaultDrawer()
-        drawer.SetFaceBoundaryDraw(True)
+
+        self._configure_rendering()
+        self._configure_drawer()
+        self._configure_highlight_styles()
         self._inited = True
+
+    def _configure_drawer(self) -> None:
+        """Configure default drawer: edges, tessellation quality, suppress isolines."""
+        black = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
+        drawer = self._display.Context.DefaultDrawer()
+
+        drawer.SetDeviationCoefficient(0.0005)
+        drawer.SetDeviationAngle(math.radians(12.0))
+        drawer.SetMaximalChordialDeviation(0.01)
+
+        drawer.SetFaceBoundaryDraw(True)
+        drawer.SetupOwnFaceBoundaryAspect()
+        fba = drawer.FaceBoundaryAspect()
+        fba.SetColor(black)
+        fba.SetWidth(2.0)
+
+        no_iso = Prs3d_IsoAspect(black, Aspect_TOL_SOLID, 1.0, 0)
+        drawer.SetUIsoAspect(no_iso)
+        drawer.SetVIsoAspect(Prs3d_IsoAspect(black, Aspect_TOL_SOLID, 1.0, 0))
+        drawer.SetIsoOnPlane(False)
+        drawer.SetIsoOnTriangulation(False)
+
+    def _configure_highlight_styles(self) -> None:
+        """Yellow wireframe hover; selection visually invisible."""
+        ctx = self._display.Context
+        hover_color = Quantity_Color(1.0, 1.0, 0.0, Quantity_TOC_sRGB)
+
+        for hl_type in (
+            Prs3d_TypeOfHighlight_Dynamic,
+            Prs3d_TypeOfHighlight_LocalDynamic,
+        ):
+            style = ctx.HighlightStyle(hl_type)
+            style.SetMethod(Aspect_TOHM_COLOR)
+            style.SetDisplayMode(AIS_WireFrame)
+            style.SetColor(hover_color)
+            no_iso = Prs3d_IsoAspect(hover_color, Aspect_TOL_SOLID, 1.0, 0)
+            style.SetUIsoAspect(no_iso)
+            style.SetVIsoAspect(Prs3d_IsoAspect(hover_color, Aspect_TOL_SOLID, 1.0, 0))
+            style.SetIsoOnPlane(False)
+            style.SetIsoOnTriangulation(False)
+
+        for hl_type in (
+            Prs3d_TypeOfHighlight_Selected,
+            Prs3d_TypeOfHighlight_LocalSelected,
+        ):
+            style = ctx.HighlightStyle(hl_type)
+            style.SetMethod(Aspect_TOHM_COLOR)
+            style.SetColor(hover_color)
+            style.SetTransparency(1.0)
+            style.SetDisplayMode(-1)
+
+    def _configure_rendering(self) -> None:
+        """Set up high-quality rendering: PBR shading, MSAA, lighting."""
+        view = self._display.View
+        viewer = self._display.Viewer
+
+        view.SetShadingModel(Graphic3d_TOSM_PBR)
+
+        params = view.ChangeRenderingParams()
+        params.NbMsaaSamples = 8
+        params.Method = Graphic3d_RM_RASTERIZATION
+        params.IsAntialiasingEnabled = True
+        params.IsShadowEnabled = True
+        params.ShadowMapResolution = 2048
+        params.ShadowMapBias = 0.005
+        params.ToEnableDepthPrepass = True
+        params.ToEnableAlphaToCoverage = True
+        params.TransparencyMethod = Graphic3d_RTM_BLEND_OIT
+        params.OitDepthFactor = 0.0
+        params.ToneMappingMethod = Graphic3d_ToneMappingMethod_Disabled
+        params.RenderResolutionScale = 1.0
+
+        to_remove = []
+        viewer.InitDefinedLights()
+        while viewer.MoreDefinedLights():
+            to_remove.append(viewer.DefinedLight())
+            viewer.NextDefinedLights()
+        for light in to_remove:
+            viewer.DelLight(light)
+
+        key_light = V3d_DirectionalLight(
+            gp_Dir(0.5, -1.0, -0.7),
+            Quantity_Color(1.0, 0.98, 0.95, Quantity_TOC_sRGB),
+        )
+        key_light.SetIntensity(2.5)
+        key_light.SetEnabled(True)
+        viewer.AddLight(key_light)
+
+        fill_light = V3d_DirectionalLight(
+            gp_Dir(-0.8, 0.4, 0.5),
+            Quantity_Color(0.88, 0.92, 1.0, Quantity_TOC_sRGB),
+        )
+        fill_light.SetIntensity(1.0)
+        fill_light.SetEnabled(True)
+        viewer.AddLight(fill_light)
+
+        rim_light = V3d_DirectionalLight(
+            gp_Dir(0.0, 1.0, -0.3),
+            Quantity_Color(1.0, 1.0, 1.0, Quantity_TOC_sRGB),
+        )
+        rim_light.SetIntensity(0.5)
+        rim_light.SetEnabled(True)
+        viewer.AddLight(rim_light)
+
+        ambient = V3d_AmbientLight(Quantity_Color(1.0, 1.0, 1.0, Quantity_TOC_sRGB))
+        ambient.SetIntensity(0.25)
+        ambient.SetEnabled(True)
+        viewer.AddLight(ambient)
+
+        viewer.SetLightOn()
 
     # -- Public accessors --------------------------------------------------
 
@@ -142,7 +278,7 @@ class OccViewport(QWidget):
     def wheelEvent(self, event) -> None:  # noqa: N802
         self._ensure_init()
         delta = event.angleDelta().y()
-        zoom_factor = 2.0 if delta > 0 else 0.5
+        zoom_factor = 1.12 if delta > 0 else 1.0 / 1.12
         self._display.ZoomFactor(zoom_factor)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -167,7 +303,6 @@ class OccViewport(QWidget):
 
         if btn == Qt.MouseButton.LeftButton and self._is_click(pos):
             self._display.MoveTo(px, py)
-            self._display.Select(px, py)
             self._emit_selection(px, py)
         elif btn == Qt.MouseButton.RightButton and self._is_click(pos):
             self._display.MoveTo(px, py)
@@ -202,13 +337,14 @@ class OccViewport(QWidget):
     # -- Selection / hover emission ----------------------------------------
 
     def _emit_selection(self, px: int, py: int) -> None:
-        """Translate AIS selection into domain signals."""
+        """Translate AIS detection (click) into domain selection signals."""
         sc = self._scene_controller
         viewer = self._viewer_ref
         if sc is None:
             return
 
-        selected_uuids = sc.read_selected_uuids()
+        clicked_uid = sc.read_detected_uuid()
+        selected_uuids = [clicked_uid] if clicked_uid is not None else []
 
         if viewer is not None:
             viewer._ais_drives_selection = True
