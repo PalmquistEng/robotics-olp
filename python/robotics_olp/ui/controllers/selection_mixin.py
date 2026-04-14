@@ -36,9 +36,11 @@ class SelectionMixin:
             return
         self._viewer.set_inspection_mode(self._inspection_mode, self._active_node_id)
         if self._selection_scope == SelectionScope.GLOBAL:
+            self._viewer.set_focused_instance(None)
             self._viewer.set_ghosted_instances(set())
             return
         if self._selection_scope == SelectionScope.SUBASSEMBLY and self._active_node_id is not None:
+            self._viewer.set_focused_instance(None)
             active = self._instances_in_subtree(self._active_node_id)
             all_iids = set(self._instance_lookup.keys())
             ghosted = all_iids - active
@@ -48,10 +50,10 @@ class SelectionMixin:
             all_iids = set(self._instance_lookup.keys())
             ghosted = all_iids - {self._active_node_id}
             self._viewer.set_ghosted_instances(ghosted)
+            self._viewer.set_focused_instance(self._active_node_id)
             return
+        self._viewer.set_focused_instance(None)
         self._viewer.set_ghosted_instances(set())
-
-    _HEAVY_ACTIONS = frozenset({Action.APPLY_GHOST, Action.APPLY_ISOLATE})
 
     def _dispatch_selection_event(self, event: SelectionEvent) -> None:
         """Run state machine transition and execute returned actions.
@@ -74,20 +76,9 @@ class SelectionMixin:
         self._visibility_mode = t.visibility_mode
         self._inspection_mode = t.inspection_mode
 
-        deferred: list[tuple[Action, object]] = []
         for act, payload in t.actions:
-            if act in self._HEAVY_ACTIONS:
-                deferred.append((act, payload))
-            else:
-                self._execute_action(act, payload)
-
-        if deferred:
-            self._update_isolate_ui()
-            QCoreApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
-            for act, payload in deferred:
-                self._execute_action(act, payload)
-        else:
-            self._update_isolate_ui()
+            self._execute_action(act, payload)
+        self._update_isolate_ui()
 
     def _execute_action(self, action: Action, payload: object) -> None:
         """Execute one action returned by the state machine."""

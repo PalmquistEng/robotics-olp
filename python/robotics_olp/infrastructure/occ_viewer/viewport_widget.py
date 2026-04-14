@@ -343,7 +343,11 @@ class OccViewport(QWidget):
         if sc is None:
             return
 
-        clicked_uid = sc.read_detected_uuid()
+        if viewer is not None and viewer._focused_uid is not None:
+            result = viewer._resolve_detected_subshape()
+            clicked_uid = result.instance_id if result is not None else None
+        else:
+            clicked_uid = sc.read_detected_uuid()
         selected_uuids = [clicked_uid] if clicked_uid is not None else []
 
         if viewer is not None:
@@ -363,7 +367,11 @@ class OccViewport(QWidget):
         if sc is None:
             return
 
-        uid = sc.read_detected_uuid()
+        if viewer is not None and viewer._focused_uid is not None:
+            result = viewer._resolve_detected_subshape()
+            uid = result.instance_id if result is not None else None
+        else:
+            uid = sc.read_detected_uuid()
 
         if viewer is not None:
             viewer._ais_drives_hover = True

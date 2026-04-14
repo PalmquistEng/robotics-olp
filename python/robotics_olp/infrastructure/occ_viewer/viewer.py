@@ -10,19 +10,23 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import numpy as np
-from OCC.Core.AIS import AIS_ColoredShape, AIS_Shape, AIS_Shaded, AIS_WireFrame
-from OCC.Core.Aspect import Aspect_TOL_SOLID
+from OCC.Core.AIS import AIS_ColoredShape, AIS_Point, AIS_Shape, AIS_Shaded, AIS_WireFrame
+from OCC.Core.Aspect import Aspect_TOL_SOLID, Aspect_TOM_PLUS
 from OCC.Core.Graphic3d import (
     Graphic3d_Camera,
     Graphic3d_MaterialAspect,
     Graphic3d_PBRMaterial,
     Graphic3d_TOSM_PBR,
 )
-from OCC.Core.Prs3d import Prs3d_IsoAspect
+from OCC.Core.BRep import BRep_Tool
+from OCC.Core.Geom import Geom_CartesianPoint
+from OCC.Core.Prs3d import Prs3d_IsoAspect, Prs3d_PointAspect
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
-from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.StdSelect import StdSelect_BRepOwner
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
+from OCC.Core.TopTools import TopTools_IndexedMapOfShape
 from OCC.Core.TopoDS import topods
 from OCC.Core.V3d import (
     V3d_Xneg,
@@ -72,6 +76,32 @@ def _np_4x4_to_gp_trsf(mat: np.ndarray) -> gp_Trsf:
 
 
 _BLACK = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
+_SELECT_GREEN = Quantity_Color(0.0, 0.85, 0.3, Quantity_TOC_sRGB)
+
+_AIS_SEL_SHAPE = 0
+_AIS_SEL_VERTEX = 1
+_AIS_SEL_EDGE = 2
+_AIS_SEL_FACE = 4
+
+_PICK_MODE_TO_AIS = {
+    PickMode.VERTEX: _AIS_SEL_VERTEX,
+    PickMode.EDGE: _AIS_SEL_EDGE,
+    PickMode.FACE: _AIS_SEL_FACE,
+}
+
+_TOPABS_TO_PICK_MODE = {
+    TopAbs_FACE: PickMode.FACE,
+    TopAbs_EDGE: PickMode.EDGE,
+    TopAbs_VERTEX: PickMode.VERTEX,
+}
+
+
+def _build_shape_index_map(shape: Any, shape_type: int) -> TopTools_IndexedMapOfShape:
+    """Build a 1-based indexed map of sub-shapes for face/edge/vertex index lookup."""
+    from OCC.Core.TopExp import topexp
+    map_ = TopTools_IndexedMapOfShape()
+    topexp.MapShapes(shape, shape_type, map_)
+    return map_
 
 
 def _default_material() -> Graphic3d_MaterialAspect:
@@ -125,6 +155,12 @@ class OccViewer:
         self._hover_hilighted: list[AIS_Shape] = []
         self._ghosted_uids: set[UUID] = set()
         self._selected_uids: set[UUID] = set()
+        self._focused_uid: UUID | None = None
+        self._selection_overlay: AIS_Shape | None = None
+        self._inspection_active_uid: UUID | None = None
+        self._face_map: TopTools_IndexedMapOfShape | None = None
+        self._edge_map: TopTools_IndexedMapOfShape | None = None
+        self._vertex_map: TopTools_IndexedMapOfShape | None = None
 
         self.scene_controller = OccSceneController(self)
 
@@ -148,6 +184,7 @@ class OccViewer:
         self._hover_hilighted.clear()
         self._ghosted_uids.clear()
         self._selected_uids.clear()
+        self._unfocus_instance()  
 
         default_mat = _default_material()
         instance_count = 0
@@ -312,12 +349,19 @@ class OccViewer:
         return None
 
     def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
+        if self._focused_uid is not None:
+            result = self._resolve_detected_subshape()
+            if result is not None and (mode == PickMode.INSTANCE or result.mode == mode):
+                return result
+            return result
         uid = self._find_detected_uuid()
         if uid is not None:
             return PickResult(mode=mode, instance_id=uid)
         return None
 
     def pick_topology_priority(self, x: int, y: int, cancelled: Any = None) -> PickResult | None:
+        if self._focused_uid is not None:
+            return self._resolve_detected_subshape()
         return self.pick(x, y, PickMode.INSTANCE)
 
     def pick_hover_topology(
@@ -327,9 +371,17 @@ class OccViewer:
         face_result: PickResult | None = None,
         cancelled: Any = None,
     ) -> PickResult | None:
-        return self.pick(x, y, PickMode.INSTANCE) or face_result
+        if self._focused_uid is not None:
+            return self._resolve_detected_subshape() or face_result
+        uid = self._find_detected_uuid()
+        if uid is not None:
+            return PickResult(mode=PickMode.INSTANCE, instance_id=uid)
+        return face_result
 
     def pick_all(self, x: int, y: int, **kwargs: Any) -> list[PickResult]:
+        if self._focused_uid is not None:
+            result = self._resolve_detected_subshape()
+            return [result] if result is not None else []
         result = self.pick(x, y, PickMode.INSTANCE)
         return [result] if result is not None else []
 
@@ -355,7 +407,42 @@ class OccViewer:
         ctx.UpdateCurrentViewer()
 
     def set_selection_highlight(self, result: PickResult | None) -> None:
-        pass
+        ctx = self._viewport.context
+        self._clear_selection_overlay()
+        if result is None or self._focused_uid is None:
+            ctx.UpdateCurrentViewer()
+            return
+        if result.instance_id != self._focused_uid:
+            ctx.UpdateCurrentViewer()
+            return
+
+        sub_shape = self._get_subshape_from_result(result)
+        if sub_shape is None:
+            ctx.UpdateCurrentViewer()
+            return
+
+        ais_obj = self._uuid_to_ais.get(self._focused_uid)
+        if ais_obj is None:
+            ctx.UpdateCurrentViewer()
+            return
+
+        if result.mode == PickMode.VERTEX:
+            pnt = BRep_Tool.Pnt(topods.Vertex(sub_shape))
+            geom_pt = Geom_CartesianPoint(pnt)
+            overlay = AIS_Point(geom_pt)
+            drawer = overlay.Attributes()
+            drawer.SetPointAspect(Prs3d_PointAspect(Aspect_TOM_PLUS, _SELECT_GREEN, 15.0))
+            overlay.SetColor(_SELECT_GREEN)
+        else:
+            overlay = AIS_Shape(sub_shape)
+            overlay.SetColor(_SELECT_GREEN)
+            overlay.SetWidth(3.0)
+
+        ctx.SetLocation(overlay, ctx.Location(ais_obj))
+        ctx.Display(overlay, False)
+        ctx.Deactivate(overlay)
+        self._selection_overlay = overlay
+        ctx.UpdateCurrentViewer()
 
     def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
         if self._ais_drives_hover:
@@ -409,7 +496,6 @@ class OccViewer:
         ctx = self._viewport.context
         newly_ghosted = ghosted_ids - self._ghosted_uids
         newly_restored = self._ghosted_uids - ghosted_ids
-        still_ghosted = ghosted_ids & self._ghosted_uids
 
         for uid in newly_ghosted:
             ais = self._uuid_to_ais.get(uid)
@@ -420,11 +506,6 @@ class OccViewer:
             ais.SetColor(self._GHOST_COLOR)
             ctx.Redisplay(ais, False)
             ctx.SetTransparency(ais, 0.85, False)
-
-        for uid in still_ghosted:
-            ais = self._uuid_to_ais.get(uid)
-            if ais is not None:
-                ctx.SetTransparency(ais, 0.85, False)
 
         for uid in newly_restored:
             self._restore_instance_appearance(uid)
@@ -446,18 +527,19 @@ class OccViewer:
             ais = self._uuid_to_ais.get(active_id)
             if ais is not None:
                 self._viewport.context.SetTransparency(ais, 0.7, True)
-        elif mode == InspectionMode.OFF:
-            ctx = self._viewport.context
-            for uid, ais in self._uuid_to_ais.items():
-                if uid in self._ghosted_uids:
-                    continue
+                self._inspection_active_uid = active_id
+        elif mode == InspectionMode.OFF and getattr(self, "_inspection_active_uid", None) is not None:
+            uid = self._inspection_active_uid
+            self._inspection_active_uid = None
+            if uid not in self._ghosted_uids:
+                ais = self._uuid_to_ais.get(uid)
                 ci = self._uuid_to_instance.get(uid)
-                orig_t = ci.effective_visual().transparency if ci else 0.0
-                if orig_t > 0:
-                    ctx.SetTransparency(ais, orig_t, False)
-                else:
-                    ctx.UnsetTransparency(ais, False)
-            ctx.UpdateCurrentViewer()
+                if ais is not None and ci is not None:
+                    orig_t = ci.effective_visual().transparency
+                    if orig_t > 0:
+                        self._viewport.context.SetTransparency(ais, orig_t, True)
+                    else:
+                        self._viewport.context.UnsetTransparency(ais, True)
 
     def set_user_transparency(self, instance_id: UUID, alpha: float | None) -> None:
         ais = self._uuid_to_ais.get(instance_id)
@@ -470,6 +552,119 @@ class OccViewer:
             ci = self._uuid_to_instance.get(instance_id)
             orig_t = ci.effective_visual().transparency if ci else 0.0
             ctx.SetTransparency(ais, orig_t, True)
+
+    # -- Instance focus (sub-shape selection) ----------------------------------
+
+    def set_focused_instance(self, uid: UUID | None) -> None:
+        """Focus an instance for sub-shape picking, or unfocus (None)."""
+        if uid == self._focused_uid:
+            return
+        self._unfocus_instance()
+        if uid is None:
+            return
+        ais = self._uuid_to_ais.get(uid)
+        ci = self._uuid_to_instance.get(uid)
+        if ais is None or ci is None or ci.part.occ_shape is None:
+            return
+        ctx = self._viewport.context
+        shape = ci.part.occ_shape
+
+        ctx.Deactivate(ais)
+        for mode in (_AIS_SEL_FACE, _AIS_SEL_EDGE, _AIS_SEL_VERTEX):
+            ctx.Activate(ais, mode)
+
+        self._focused_uid = uid
+        self._face_map = _build_shape_index_map(shape, TopAbs_FACE)
+        self._edge_map = _build_shape_index_map(shape, TopAbs_EDGE)
+        self._vertex_map = _build_shape_index_map(shape, TopAbs_VERTEX)
+
+    def _unfocus_instance(self) -> None:
+        """Restore whole-shape selection mode on the previously focused instance."""
+        self._clear_selection_overlay()
+        if self._focused_uid is not None:
+            ais = self._uuid_to_ais.get(self._focused_uid)
+            if ais is not None:
+                ctx = self._viewport.context
+                ctx.Deactivate(ais)
+                ctx.Activate(ais, _AIS_SEL_SHAPE)
+        self._focused_uid = None
+        self._face_map = None
+        self._edge_map = None
+        self._vertex_map = None
+
+    def _resolve_detected_subshape(self) -> PickResult | None:
+        """Read the AIS-detected owner and resolve to a sub-shape PickResult."""
+        ctx = self._viewport.context
+        if not ctx.HasDetected():
+            return None
+        ctx.InitDetected()
+        while ctx.MoreDetected():
+            owner = ctx.DetectedCurrentOwner()
+            if owner is None:
+                ctx.NextDetected()
+                continue
+            brep_owner = StdSelect_BRepOwner.DownCast(owner)
+            if brep_owner is not None and brep_owner.HasShape():
+                sub_shape = brep_owner.Shape()
+                shape_type = sub_shape.ShapeType()
+                pick_mode = _TOPABS_TO_PICK_MODE.get(shape_type)
+                if pick_mode is not None and self._focused_uid is not None:
+                    index = self._find_subshape_index(sub_shape, shape_type)
+                    if index is not None:
+                        kw = {}
+                        if pick_mode == PickMode.FACE:
+                            kw["face_index"] = index
+                        elif pick_mode == PickMode.EDGE:
+                            kw["edge_index"] = index
+                        elif pick_mode == PickMode.VERTEX:
+                            kw["vertex_index"] = index
+                        return PickResult(
+                            mode=pick_mode,
+                            instance_id=self._focused_uid,
+                            **kw,
+                        )
+            if owner.HasSelectable():
+                for uid, ais in self._uuid_to_ais.items():
+                    if owner.IsSameSelectable(ais):
+                        return PickResult(mode=PickMode.INSTANCE, instance_id=uid)
+            ctx.NextDetected()
+        return None
+
+    def _find_subshape_index(self, sub_shape: Any, shape_type: int) -> int | None:
+        """Find the 0-based domain index of a sub-shape in the indexed map."""
+        map_ = {
+            TopAbs_FACE: self._face_map,
+            TopAbs_EDGE: self._edge_map,
+            TopAbs_VERTEX: self._vertex_map,
+        }.get(shape_type)
+        if map_ is None:
+            return None
+        idx = map_.FindIndex(sub_shape)
+        if idx < 1:
+            return None
+        return idx - 1
+
+    def _get_subshape_from_result(self, result: PickResult) -> Any | None:
+        """Look up the TopoDS sub-shape from a PickResult's index."""
+        if result.mode == PickMode.FACE and result.face_index is not None:
+            if self._face_map and 0 <= result.face_index < self._face_map.Size():
+                return self._face_map.FindKey(result.face_index + 1)
+        elif result.mode == PickMode.EDGE and result.edge_index is not None:
+            if self._edge_map and 0 <= result.edge_index < self._edge_map.Size():
+                return self._edge_map.FindKey(result.edge_index + 1)
+        elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
+            if self._vertex_map and 0 <= result.vertex_index < self._vertex_map.Size():
+                return self._vertex_map.FindKey(result.vertex_index + 1)
+        return None
+
+    def _clear_selection_overlay(self) -> None:
+        """Remove the current sub-shape selection overlay from the scene."""
+        if self._selection_overlay is not None:
+            try:
+                self._viewport.context.Remove(self._selection_overlay, False)
+            except Exception:
+                pass
+            self._selection_overlay = None
 
     # -- Materials -----------------------------------------------------------
 
@@ -566,6 +761,11 @@ class OccViewer:
     # -- Lifecycle -----------------------------------------------------------
 
     def shutdown(self) -> None:
+        self._clear_selection_overlay()
+        self._focused_uid = None
+        self._face_map = None
+        self._edge_map = None
+        self._vertex_map = None
         self._uuid_to_ais.clear()
         self._uuid_to_instance.clear()
         self._hover_hilighted.clear()
