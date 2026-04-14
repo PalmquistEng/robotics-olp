@@ -73,6 +73,7 @@ set(VARYING_GRID_DEF ${SHADER_SRC_DIR}/varying_grid.def.sc)
 set(VARYING_MESH_DEF      ${SHADER_SRC_DIR}/varying_mesh.def.sc)
 set(VARYING_MESH_INST_DEF ${SHADER_SRC_DIR}/varying_mesh_inst.def.sc)
 set(VARYING_FXAA_DEF      ${SHADER_SRC_DIR}/varying_fxaa.def.sc)
+set(VARYING_EDGE_INST_DEF ${SHADER_SRC_DIR}/varying_edge_inst.def.sc)
 
 add_custom_target(compile_shaders ALL
     DEPENDS shaderc
@@ -188,6 +189,23 @@ add_custom_target(compile_shaders ALL
         --profile metal
         -i ${BGFX_SHADER_INCLUDE}
         --varyingdef ${VARYING_MESH_INST_DEF}
+    # --- instanced edge line shaders ---
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/vs_edge_inst.sc
+        -o ${SHADER_OUT_DIR}/vs_edge_inst.bin
+        --type vertex
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_EDGE_INST_DEF}
+    COMMAND $<TARGET_FILE:shaderc>
+        -f ${SHADER_SRC_DIR}/fs_edge_inst.sc
+        -o ${SHADER_OUT_DIR}/fs_edge_inst.bin
+        --type fragment
+        --platform osx
+        --profile metal
+        -i ${BGFX_SHADER_INCLUDE}
+        --varyingdef ${VARYING_EDGE_INST_DEF}
     # --- FXAA post-process shaders ---
     COMMAND $<TARGET_FILE:shaderc>
         -f ${SHADER_SRC_DIR}/vs_fxaa.sc

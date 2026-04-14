@@ -51,7 +51,8 @@ public:
     void registerMesh(uint32_t meshId,
                       std::vector<float> vertices,
                       std::vector<float> normals,
-                      std::vector<uint32_t> indices);
+                      std::vector<uint32_t> indices,
+                      std::vector<float> edgeVertices = {});
     void addInstance(uint32_t instanceId, uint32_t meshId,
                      const std::vector<float>& transform);
     void endScene();
@@ -127,6 +128,7 @@ private:
     bgfx::ProgramHandle      m_meshInstProgram = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_pickInstProgram = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle      m_maskInstProgram = BGFX_INVALID_HANDLE;
+    bgfx::ProgramHandle      m_edgeInstProgram = BGFX_INVALID_HANDLE;
 
     // FXAA post-process
     bgfx::ProgramHandle      m_fxaaProgram  = BGFX_INVALID_HANDLE;
@@ -148,6 +150,7 @@ private:
         std::vector<float>    vertices;
         std::vector<float>    normals;
         std::vector<uint32_t> indices;
+        std::vector<float>    edgeVertices;
         float localMin[3];
         float localMax[3];
     };
@@ -186,6 +189,7 @@ private:
     bgfx::UniformHandle m_sMaskTex       = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_uTexelSize     = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle m_sTexColor      = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_uEdgeColor    = BGFX_INVALID_HANDLE;
 
     uint8_t  m_hoverData[4]   = {};
     uint32_t m_hoverReadFrame = 0;

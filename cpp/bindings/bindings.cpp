@@ -51,17 +51,20 @@ PYBIND11_MODULE(olp_renderer, m) {
     m.def("register_mesh", [](uint32_t meshId,
                               std::vector<float> vertices,
                               std::vector<float> normals,
-                              std::vector<uint32_t> indices) {
+                              std::vector<uint32_t> indices,
+                              std::vector<float> edgeVertices) {
         if (s_viewport)
             s_viewport->registerMesh(meshId,
                                      std::move(vertices),
                                      std::move(normals),
-                                     std::move(indices));
+                                     std::move(indices),
+                                     std::move(edgeVertices));
     },
     py::arg("mesh_id"),
     py::arg("vertices"),
     py::arg("normals"),
-    py::arg("indices"));
+    py::arg("indices"),
+    py::arg("edge_vertices") = std::vector<float>());
 
     m.def("add_instance", [](uint32_t instanceId, uint32_t meshId,
                              std::vector<float> transform) {

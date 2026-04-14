@@ -39,6 +39,7 @@ namespace {
 
 bgfx::VertexLayout PosColorVertex::layout;
 bgfx::VertexLayout MeshVertex::layout;
+bgfx::VertexLayout EdgeVertex::layout;
 
 // ── helpers ────────────────────────────────────────────────────────────
 
@@ -117,7 +118,9 @@ Viewport::Viewport() {
             bgfx::setViewClear(3, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 1.0f, 0);
             bgfx::setViewTransform(3, view, proj);
 
-            // ── Per-mesh instanced draw from cache ──
+            bool hasEdgeProgram = bgfx::isValid(m_edgeInstProgram);
+
+            // ── Pass 1: mesh triangles + pick + mask (builds complete depth buffer) ──
             for (auto& batch : m_cachedBatches) {
                 auto& mesh = m_meshes[batch.meshIdx];
                 uint32_t count = (uint32_t)batch.allData.size();
@@ -127,7 +130,7 @@ Viewport::Viewport() {
                 bgfx::allocInstanceDataBuffer(&idb, count, sizeof(InstanceData));
                 std::memcpy(idb.data, batch.allData.data(), count * sizeof(InstanceData));
 
-                // View 0: Beauty
+                // View 0: Beauty (mesh triangles)
                 bgfx::setVertexBuffer(0, mesh.gpu.vbh);
                 bgfx::setIndexBuffer(mesh.gpu.ibh);
                 bgfx::setInstanceDataBuffer(&idb);
@@ -153,6 +156,31 @@ Viewport::Viewport() {
                     bgfx::setInstanceDataBuffer(&maskIdb);
                     bgfx::setState(pickState);
                     bgfx::submit(3, m_maskInstProgram);
+                }
+            }
+
+            // ── Pass 2: edge lines (depth buffer is complete — edges are properly occluded) ──
+            if (hasEdgeProgram) {
+                constexpr uint64_t edgeState =
+                    BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+                    | BGFX_STATE_DEPTH_TEST_LEQUAL | BGFX_STATE_PT_LINES;
+
+                float edgeColor[4] = {0.15f, 0.15f, 0.15f, 1.0f};
+                bgfx::setUniform(m_uEdgeColor, edgeColor);
+
+                for (auto& batch : m_cachedBatches) {
+                    auto& mesh = m_meshes[batch.meshIdx];
+                    uint32_t count = (uint32_t)batch.allData.size();
+                    if (count == 0 || mesh.gpu.numEdgeVerts < 2) continue;
+
+                    bgfx::InstanceDataBuffer idb;
+                    bgfx::allocInstanceDataBuffer(&idb, count, sizeof(InstanceData));
+                    std::memcpy(idb.data, batch.allData.data(), count * sizeof(InstanceData));
+
+                    bgfx::setVertexBuffer(0, mesh.gpu.edgeVbh);
+                    bgfx::setInstanceDataBuffer(&idb);
+                    bgfx::setState(edgeState);
+                    bgfx::submit(0, m_edgeInstProgram);
                 }
             }
 
@@ -264,6 +292,7 @@ void Viewport::shutdown() {
     bgfx::destroy(m_sMaskTex);
     bgfx::destroy(m_uTexelSize);
     bgfx::destroy(m_sTexColor);
+    bgfx::destroy(m_uEdgeColor);
     bgfx::destroy(m_uTint);
     bgfx::destroy(m_uTintBase);
     bgfx::destroy(m_uTintSel);
@@ -276,6 +305,7 @@ void Viewport::shutdown() {
     bgfx::destroy(m_pickFbo);
     bgfx::destroy(m_fxaaProgram);
     bgfx::destroy(m_edgeProgram);
+    bgfx::destroy(m_edgeInstProgram);
     bgfx::destroy(m_maskInstProgram);
     bgfx::destroy(m_pickInstProgram);
     bgfx::destroy(m_meshInstProgram);
@@ -312,12 +342,14 @@ void Viewport::beginScene() {
 void Viewport::registerMesh(uint32_t meshId,
                             std::vector<float> vertices,
                             std::vector<float> normals,
-                            std::vector<uint32_t> indices) {
+                            std::vector<uint32_t> indices,
+                            std::vector<float> edgeVertices) {
     PendingMesh pm;
-    pm.meshId   = meshId;
-    pm.vertices = std::move(vertices);
-    pm.normals  = std::move(normals);
-    pm.indices  = std::move(indices);
+    pm.meshId       = meshId;
+    pm.vertices     = std::move(vertices);
+    pm.normals      = std::move(normals);
+    pm.indices      = std::move(indices);
+    pm.edgeVertices = std::move(edgeVertices);
 
     float mn[3] = { 1e30f,  1e30f,  1e30f};
     float mx[3] = {-1e30f, -1e30f, -1e30f};
@@ -620,6 +652,20 @@ void Viewport::uploadPendingScene() {
             BGFX_BUFFER_INDEX32);
         rm.gpu.numIndices = (uint32_t)pm.indices.size();
 
+        size_t edgeVertCount = pm.edgeVertices.size() / 3;
+        if (edgeVertCount >= 2) {
+            std::vector<EdgeVertex> everts(edgeVertCount);
+            for (size_t i = 0; i < edgeVertCount; ++i) {
+                everts[i].px = pm.edgeVertices[i*3+0];
+                everts[i].py = pm.edgeVertices[i*3+1];
+                everts[i].pz = pm.edgeVertices[i*3+2];
+            }
+            rm.gpu.edgeVbh = bgfx::createVertexBuffer(
+                bgfx::copy(everts.data(), (uint32_t)(everts.size() * sizeof(EdgeVertex))),
+                EdgeVertex::layout);
+            rm.gpu.numEdgeVerts = (uint32_t)edgeVertCount;
+        }
+
         m_meshIdToIdx[pm.meshId] = m_meshes.size();
         m_meshes.push_back(std::move(rm));
     }
@@ -690,6 +736,7 @@ void Viewport::exposeEvent(QExposeEvent*) {
     m_sMaskTex       = bgfx::createUniform("s_maskTex",       bgfx::UniformType::Sampler);
     m_uTexelSize     = bgfx::createUniform("u_texelSize",     bgfx::UniformType::Vec4);
     m_sTexColor      = bgfx::createUniform("s_texColor",      bgfx::UniformType::Sampler);
+    m_uEdgeColor     = bgfx::createUniform("u_edgeColor",     bgfx::UniformType::Vec4);
 
     m_program     = m_renderer.loadProgram("vs_simple", "fs_simple");
     m_edgeProgram = m_renderer.loadProgram("vs_grid",   "fs_edge");
@@ -707,6 +754,7 @@ void Viewport::exposeEvent(QExposeEvent*) {
     m_meshInstProgram = m_renderer.loadProgram("vs_mesh_inst", "fs_mesh_inst");
     m_pickInstProgram = m_renderer.loadProgram("vs_mesh_inst", "fs_pick_inst");
     m_maskInstProgram = m_renderer.loadProgram("vs_mesh_inst", "fs_mask_inst");
+    m_edgeInstProgram = m_renderer.loadProgram("vs_edge_inst", "fs_edge_inst");
 
     if (!bgfx::isValid(m_meshInstProgram) || !bgfx::isValid(m_pickInstProgram)
      || !bgfx::isValid(m_maskInstProgram))
@@ -716,6 +764,7 @@ void Viewport::exposeEvent(QExposeEvent*) {
     fflush(stdout);
 
     MeshVertex::init();
+    EdgeVertex::init();
 
     m_cubeVbh = bgfx::createVertexBuffer(bgfx::copy(s_cubeVertices, sizeof(s_cubeVertices)), PosColorVertex::layout);
     m_cubeIbh = bgfx::createIndexBuffer(bgfx::copy(s_cubeIndices, sizeof(s_cubeIndices)));

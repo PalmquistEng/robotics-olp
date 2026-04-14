@@ -72,7 +72,9 @@ class BgfxViewer:
         olp_renderer.begin_scene()
 
         for em in scene.meshes:
-            olp_renderer.register_mesh(em.mesh_id, em.vertices, em.normals, em.indices)
+            olp_renderer.register_mesh(
+                em.mesh_id, em.vertices, em.normals, em.indices, em.edge_vertices,
+            )
 
         for inst in scene.instances:
             olp_renderer.add_instance(inst.instance_id, inst.mesh_id, inst.transform)

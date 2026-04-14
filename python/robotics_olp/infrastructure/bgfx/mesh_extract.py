@@ -22,6 +22,7 @@ class ExtractedMesh:
     vertices: list[float]
     normals: list[float]
     indices: list[int]
+    edge_vertices: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -68,7 +69,16 @@ def extract_scene(assembly: Assembly) -> ExtractedScene:
                 verts = np.array(mesh.vertices, dtype=np.float32).flatten().tolist()
                 norms = np.array(mesh.normals, dtype=np.float32).flatten().tolist()
                 indices = np.array(mesh.triangles, dtype=np.uint32).flatten().tolist()
-                scene.meshes.append(ExtractedMesh(mid, verts, norms, indices))
+
+                edge_verts: list[float] = []
+                if node.part.brep and node.part.brep.edges:
+                    for edge in node.part.brep.edges:
+                        poly = edge.polyline
+                        for i in range(len(poly) - 1):
+                            edge_verts.extend(poly[i])
+                            edge_verts.extend(poly[i + 1])
+
+                scene.meshes.append(ExtractedMesh(mid, verts, norms, indices, edge_verts))
 
             bgfx_xform = world.astype(np.float32).T.flatten().tolist()
             iid = instance_counter[0]
