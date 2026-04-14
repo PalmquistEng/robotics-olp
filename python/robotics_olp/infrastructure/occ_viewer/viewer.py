@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import numpy as np
-from OCC.Core.AIS import AIS_InteractiveContext, AIS_Shape, AIS_Shaded, AIS_WireFrame
-from OCC.Core.Graphic3d import Graphic3d_Camera, Graphic3d_NOM_NEON_GNC, Graphic3d_MaterialAspect
+from OCC.Core.AIS import AIS_Shape, AIS_Shaded, AIS_WireFrame
+from OCC.Core.Graphic3d import Graphic3d_Camera
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.V3d import (
@@ -70,13 +70,19 @@ class OccViewer:
         self._assembly: Assembly | None = None
 
         self._uuid_to_ais: dict[UUID, AIS_Shape] = {}
-        self._ais_to_uuid: dict[int, UUID] = {}
         self._uuid_to_instance: dict[UUID, ComponentInstance] = {}
+
+        self._hover_hilighted: list[AIS_Shape] = []
 
         self.scene_controller = OccSceneController(self)
 
         self._ais_drives_hover = False
         self._ais_drives_selection = False
+
+    @property
+    def _height(self) -> int:
+        """Viewport height in pixels (used by measurement mixin for Y-flip)."""
+        return self._viewport.height()
 
     # -- Assembly loading (the critical path) --------------------------------
 
@@ -86,10 +92,9 @@ class OccViewer:
 
         self._assembly = assembly
         self._uuid_to_ais.clear()
-        self._ais_to_uuid.clear()
         self._uuid_to_instance.clear()
+        self._hover_hilighted.clear()
 
-        part_ais_cache: dict[int, AIS_Shape] = {}
         instance_count = 0
 
         def _walk(node: Assembly | ComponentInstance, parent_xform: np.ndarray) -> None:
@@ -99,16 +104,6 @@ class OccViewer:
                 shape = node.part.occ_shape
                 if shape is None:
                     return
-
-                part_key = id(node.part)
-                if part_key not in part_ais_cache:
-                    ais_shape = AIS_Shape(shape)
-                    color = node.effective_visual().color
-                    ctx.SetColor(ais_shape, _rgba_to_quantity_color(color), False)
-                    transparency = node.effective_visual().transparency
-                    if transparency > 0:
-                        ctx.SetTransparency(ais_shape, transparency, False)
-                    part_ais_cache[part_key] = ais_shape
 
                 ais = AIS_Shape(shape)
 
@@ -126,7 +121,6 @@ class OccViewer:
                 instance_count += 1
 
                 self._uuid_to_ais[node.id] = ais
-                self._ais_to_uuid[id(ais)] = node.id
                 self._uuid_to_instance[node.id] = node
 
             elif isinstance(node, Assembly):
@@ -154,7 +148,22 @@ class OccViewer:
         self._viewport.display.FitAll()
 
     def fit_to_selection(self, instance_ids: set[UUID]) -> None:
-        pass
+        if not instance_ids:
+            return
+        ctx = self._viewport.context
+        saved = [uid for uid, ais in self._uuid_to_ais.items() if ctx.IsSelected(ais)]
+        ctx.ClearSelected(False)
+        for uid in instance_ids:
+            ais = self._uuid_to_ais.get(uid)
+            if ais is not None:
+                ctx.AddOrRemoveSelected(ais, False)
+        ctx.FitSelected(self._viewport.view, 0.05, True)
+        ctx.ClearSelected(False)
+        for uid in saved:
+            ais = self._uuid_to_ais.get(uid)
+            if ais is not None:
+                ctx.AddOrRemoveSelected(ais, False)
+        ctx.UpdateCurrentViewer()
 
     def set_orthographic(self, enabled: bool) -> None:
         camera = self._viewport.view.Camera()
@@ -212,13 +221,25 @@ class OccViewer:
 
     # -- Picking (AIS detection) ---------------------------------------------
 
-    def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
+    def _find_detected_uuid(self) -> UUID | None:
+        """Identify which stored AIS object is currently detected by the context."""
         ctx = self._viewport.context
-        if ctx.HasDetected():
-            detected = ctx.DetectedInteractive()
-            uid = self._ais_to_uuid.get(id(detected))
-            if uid is not None:
-                return PickResult(mode=mode, instance_id=uid)
+        if not ctx.HasDetected():
+            return None
+        ctx.InitDetected()
+        while ctx.MoreDetected():
+            owner = ctx.DetectedCurrentOwner()
+            if owner is not None and owner.HasSelectable():
+                for uid, ais in self._uuid_to_ais.items():
+                    if owner.IsSameSelectable(ais):
+                        return uid
+            ctx.NextDetected()
+        return None
+
+    def pick(self, x: int, y: int, mode: PickMode) -> PickResult | None:
+        uid = self._find_detected_uuid()
+        if uid is not None:
+            return PickResult(mode=mode, instance_id=uid)
         return None
 
     def pick_topology_priority(self, x: int, y: int, cancelled: Any = None) -> PickResult | None:
@@ -239,19 +260,40 @@ class OccViewer:
 
     # -- Highlighting --------------------------------------------------------
 
+    def _clear_hover_hilight(self) -> None:
+        """Remove all programmatic hover highlights."""
+        ctx = self._viewport.context
+        for ais in self._hover_hilighted:
+            ctx.Unhilight(ais, False)
+        self._hover_hilighted.clear()
+
     def set_hover_highlight(self, result: PickResult | None) -> None:
         if self._ais_drives_hover:
             return
-        if result is None:
-            self._clear_ais_highlight()
-        else:
-            self._highlight_ais(result.instance_id)
+        ctx = self._viewport.context
+        self._clear_hover_hilight()
+        if result is not None and result.instance_id is not None:
+            ais = self._uuid_to_ais.get(result.instance_id)
+            if ais is not None:
+                ctx.Hilight(ais, False)
+                self._hover_hilighted.append(ais)
+        ctx.UpdateCurrentViewer()
 
     def set_selection_highlight(self, result: PickResult | None) -> None:
         pass
 
     def set_assembly_hover_instances(self, instance_ids: set[UUID] | None) -> None:
-        pass
+        if self._ais_drives_hover:
+            return
+        ctx = self._viewport.context
+        self._clear_hover_hilight()
+        if instance_ids is not None:
+            for uid in instance_ids:
+                ais = self._uuid_to_ais.get(uid)
+                if ais is not None:
+                    ctx.Hilight(ais, False)
+                    self._hover_hilighted.append(ais)
+        ctx.UpdateCurrentViewer()
 
     # -- Visibility / isolation / inspection ---------------------------------
 
@@ -344,7 +386,10 @@ class OccViewer:
         return None
 
     def project_world_to_screen(self, world_pos: Point3) -> tuple[float, float] | None:
-        return None
+        view = self._viewport.view
+        x, y, z = float(world_pos[0]), float(world_pos[1]), float(world_pos[2])
+        xp, yp = view.Convert(x, y, z)
+        return (float(xp), float(yp))
 
     # -- POI cache -----------------------------------------------------------
 
@@ -357,16 +402,19 @@ class OccViewer:
     # -- Internal AIS helpers ------------------------------------------------
 
     def _highlight_ais(self, uid: UUID) -> None:
+        """Programmatic hover highlight for a single instance (e.g. from scene controller)."""
         ais = self._uuid_to_ais.get(uid)
         if ais is None:
             return
         ctx = self._viewport.context
-        ctx.SetSelected(ais, False)
+        self._clear_hover_hilight()
+        ctx.Hilight(ais, False)
+        self._hover_hilighted.append(ais)
         ctx.UpdateCurrentViewer()
 
     def _clear_ais_highlight(self) -> None:
-        ctx = self._viewport.context
-        ctx.ClearDetected(True)
+        self._clear_hover_hilight()
+        self._viewport.context.UpdateCurrentViewer()
 
     def _set_ais_selection(self, uuids: set[UUID]) -> None:
         ctx = self._viewport.context
@@ -380,6 +428,15 @@ class OccViewer:
     def _clear_ais_selection(self) -> None:
         ctx = self._viewport.context
         ctx.ClearSelected(True)
+
+    def find_selected_uuids(self) -> list[UUID]:
+        """Return UUIDs of all currently AIS-selected objects."""
+        ctx = self._viewport.context
+        return [uid for uid, ais in self._uuid_to_ais.items() if ctx.IsSelected(ais)]
+
+    def find_detected_uuid(self) -> UUID | None:
+        """Return UUID of the currently AIS-detected (hovered) object."""
+        return self._find_detected_uuid()
 
     # -- Lifecycle -----------------------------------------------------------
 

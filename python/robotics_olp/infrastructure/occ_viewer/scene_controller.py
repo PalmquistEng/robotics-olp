@@ -43,13 +43,15 @@ class OccSceneController:
     def set_selection_handler(self, handler: Callable[[set[UUID]], None]) -> None:
         self._on_selection = handler
 
-    # -- AIS -> UUID lookup --------------------------------------------------
+    # -- AIS <-> UUID lookup (uses OCC-level identity comparison) ------------
 
-    def ais_to_uuid(self, ais_obj: AIS_InteractiveObject | None) -> UUID | None:
-        """Look up the domain UUID for an AIS interactive object."""
-        if ais_obj is None:
-            return None
-        return self._viewer._ais_to_uuid.get(id(ais_obj))
+    def read_detected_uuid(self) -> UUID | None:
+        """Read the currently AIS-detected (hovered) UUID from the context."""
+        return self._viewer.find_detected_uuid()
+
+    def read_selected_uuids(self) -> list[UUID]:
+        """Read the currently AIS-selected UUIDs from the context."""
+        return self._viewer.find_selected_uuids()
 
     # -- Event receivers (called by OccViewport) -----------------------------
 

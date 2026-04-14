@@ -16,15 +16,15 @@ Mouse interaction:
 from __future__ import annotations
 
 import logging
-import sys
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QWidget
 
-from OCC.Core.AIS import AIS_Shape
 from OCC.Display.OCCViewer import Viewer3d
 
 log = logging.getLogger(__name__)
+
+_CLICK_DRAG_THRESHOLD = 4
 
 
 class OccViewport(QWidget):
@@ -153,16 +153,25 @@ class OccViewport(QWidget):
         self._drag_start_y = pos.y()
         self._display.StartRotation(self._drag_start_x, self._drag_start_y)
 
+    def _is_click(self, pos) -> bool:
+        """True when the release position is close enough to the press position."""
+        dx = abs(pos.x() - self._drag_start_x)
+        dy = abs(pos.y() - self._drag_start_y)
+        return dx <= _CLICK_DRAG_THRESHOLD and dy <= _CLICK_DRAG_THRESHOLD
+
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         self._ensure_init()
         pos = event.pos()
         btn = event.button()
+        px, py = pos.x(), pos.y()
 
-        if btn == Qt.MouseButton.LeftButton:
-            self._display.Select(pos.x(), pos.y())
-            self._emit_selection()
-        elif btn == Qt.MouseButton.RightButton:
-            self.right_click_requested.emit(pos.x(), pos.y())
+        if btn == Qt.MouseButton.LeftButton and self._is_click(pos):
+            self._display.MoveTo(px, py)
+            self._display.Select(px, py)
+            self._emit_selection(px, py)
+        elif btn == Qt.MouseButton.RightButton and self._is_click(pos):
+            self._display.MoveTo(px, py)
+            self.right_click_requested.emit(px, py)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         self._ensure_init()
@@ -188,46 +197,49 @@ class OccViewport(QWidget):
             self._drag_start_y = pos.y()
         else:
             self._display.MoveTo(pos.x(), pos.y())
-            self._emit_hover()
+            self._emit_hover(pos.x(), pos.y())
 
     # -- Selection / hover emission ----------------------------------------
 
-    def _emit_selection(self) -> None:
+    def _emit_selection(self, px: int, py: int) -> None:
         """Translate AIS selection into domain signals."""
         sc = self._scene_controller
+        viewer = self._viewer_ref
         if sc is None:
             return
-        ctx = self._display.Context
-        ctx.InitSelected()
-        selected_uuids = []
-        while ctx.MoreSelected():
-            ais_obj = ctx.SelectedInteractive()
-            uid = sc.ais_to_uuid(ais_obj)
-            if uid is not None:
-                selected_uuids.append(uid)
-            ctx.NextSelected()
-        sc.on_selection_changed(selected_uuids)
-        self.selection_changed.emit(selected_uuids)
-        if selected_uuids:
-            self.pick_requested.emit(0, 0)
-        else:
-            self.pick_requested.emit(0, 0)
 
-    def _emit_hover(self) -> None:
+        selected_uuids = sc.read_selected_uuids()
+
+        if viewer is not None:
+            viewer._ais_drives_selection = True
+        try:
+            sc.on_selection_changed(selected_uuids)
+            self.selection_changed.emit(selected_uuids)
+            self.pick_requested.emit(px, py)
+        finally:
+            if viewer is not None:
+                viewer._ais_drives_selection = False
+
+    def _emit_hover(self, px: int, py: int) -> None:
         """Translate AIS detection (hover) into domain signals."""
         sc = self._scene_controller
+        viewer = self._viewer_ref
         if sc is None:
             return
-        ctx = self._display.Context
-        if ctx.HasDetected():
-            detected = ctx.DetectedInteractive()
-            uid = sc.ais_to_uuid(detected)
+
+        uid = sc.read_detected_uuid()
+
+        if viewer is not None:
+            viewer._ais_drives_hover = True
+        try:
             sc.on_hover_changed(uid)
             if uid is not None:
-                self.hover_requested.emit(0, 0)
-        else:
-            sc.on_hover_changed(None)
-            self.hover_cleared.emit()
+                self.hover_requested.emit(px, py)
+            else:
+                self.hover_cleared.emit()
+        finally:
+            if viewer is not None:
+                viewer._ais_drives_hover = False
 
     # -- Compatibility stubs -----------------------------------------------
 
