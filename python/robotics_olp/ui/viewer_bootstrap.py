@@ -1,8 +1,8 @@
-"""Viewer creation — bgfx backend.
+"""Viewer creation — AIS backend.
 
-The bgfx viewport QWindow is already created and embedded by the
-BgfxViewport widget in main_window.py.  This module only creates the
-Python-side BgfxViewer that the MainController uses for load_assembly,
+The OCC viewport QWidget is already created and embedded by the
+OccViewport widget in main_window.py.  This module creates the
+Python-side OccViewer that the MainController uses for load_assembly,
 pick, highlight, etc.
 """
 
@@ -11,13 +11,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from robotics_olp.config.models import ViewerConfig
-from robotics_olp.infrastructure.bgfx.viewer import BgfxViewer
+from robotics_olp.infrastructure.occ_viewer.viewer import OccViewer
 
 if TYPE_CHECKING:
     from robotics_olp.ui.main_window import MainWindow
 
 
-def create_viewer(window: MainWindow, config: ViewerConfig) -> BgfxViewer:
-    """Create a BgfxViewer sized to the current viewport."""
-    pw, ph = window.viewport._pixel_size()
-    return BgfxViewer(width=pw, height=ph)
+def create_viewer(window: MainWindow, config: ViewerConfig) -> OccViewer:
+    """Create an OccViewer backed by the viewport's AIS context."""
+    return OccViewer(viewport=window.viewport)

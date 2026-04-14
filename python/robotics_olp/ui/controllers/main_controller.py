@@ -1,4 +1,4 @@
-"""Main controller: wires UI signals to app services and the bgfx viewer."""
+"""Main controller: wires UI signals to app services and the AIS viewer."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from robotics_olp.ui.controllers.tree_mixin import TreeMixin
 from robotics_olp.ui.controllers.viewport_context_mixin import ViewportContextMenuMixin
 
 if TYPE_CHECKING:
-    from robotics_olp.infrastructure.bgfx.viewer import BgfxViewer
+    from robotics_olp.infrastructure.occ_viewer.viewer import OccViewer
     from robotics_olp.ui.main_window import MainWindow
 
 
@@ -49,12 +49,12 @@ class MainController(
     MaterialMixin,
     ViewportContextMenuMixin,
 ):
-    """Connects MainWindow signals to the app layer and the bgfx viewer."""
+    """Connects MainWindow signals to the app layer and the AIS viewer."""
 
     def __init__(
         self,
         window: MainWindow,
-        viewer: BgfxViewer,
+        viewer: OccViewer,
         config: AppConfig,
         parent: QObject | None = None,
     ) -> None:
@@ -167,19 +167,19 @@ class MainController(
             "QTreeView::item:hover { background: transparent; }"
         )
 
-    # -- bgfx: push selection to C++ viewport from state machine actions ----
+    # -- AIS: push selection to viewport from state machine actions ----------
 
     def _execute_action(self, action: Action, payload: object) -> None:
-        """Extend mixin action handling to sync selection to the C++ viewport.
+        """Extend mixin action handling to sync selection to the AIS viewport.
 
         The SelectionMixin calls set_selection_highlight(None) for every
         instance-mode pick (a legacy pattern), discarding the actual
         PickResult.  We intercept SET_SELECTION_HIGHLIGHT here where the
-        original payload is still available, and push the selection to C++
+        original payload is still available, and push the selection to AIS
         — but only when the event originated from Python (tree click, etc.),
-        not from a C++ viewport callback (where C++ already has the state).
+        not from an AIS viewport callback (where AIS already has the state).
         """
-        if action == Action.SET_SELECTION_HIGHLIGHT and not self._viewer._cpp_drives_selection:
+        if action == Action.SET_SELECTION_HIGHLIGHT and not self._viewer._ais_drives_selection:
             if payload is not None and isinstance(payload, PickResult):
                 self._viewer.scene_controller.set_selection({payload.instance_id})
             else:

@@ -103,6 +103,7 @@ def build_part_with_xcaf_colors(
     metadata = _shape_metadata(shape)
 
     return PartDefinition(
+        occ_shape=shape,
         brep=brep,
         mesh=mesh,
         visual=VisualProperties(color=part_color),
@@ -146,6 +147,7 @@ def build_part_from_shape(
         stored_face_colors = None
 
     return PartDefinition(
+        occ_shape=shape,
         brep=brep,
         mesh=mesh,
         visual=VisualProperties(color=part_color),

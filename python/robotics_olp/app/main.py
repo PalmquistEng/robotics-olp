@@ -3,15 +3,9 @@
 from __future__ import annotations
 
 import logging
-import os
 import sys
 
 from robotics_olp.config import load_config
-
-_REPO_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-)
-_CPP_BUILD = os.path.join(_REPO_ROOT, "cpp", "build")
 
 
 def main() -> None:
@@ -20,9 +14,6 @@ def main() -> None:
         format="%(message)s",
         stream=sys.stderr,
     )
-
-    if os.path.isdir(_CPP_BUILD) and _CPP_BUILD not in sys.path:
-        sys.path.insert(0, _CPP_BUILD)
 
     config = load_config()
 

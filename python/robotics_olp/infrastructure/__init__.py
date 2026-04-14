@@ -1,1 +1,1 @@
-"""Infrastructure: external integrations (bgfx renderer, persistence, etc.)."""
+"""Infrastructure: external integrations (AIS viewer, persistence, etc.)."""

@@ -1,11 +1,13 @@
 """
-Part definition: B-Rep + mesh representation + default visual.
+Part definition: OCC shape + B-Rep + mesh representation + default visual.
 
 One definition, many instances (ComponentInstance). Transforms live on instances.
+The occ_shape field holds the original TopoDS_Shape for direct AIS display.
 """
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import uuid4
 
 from pydantic import Field, UUID4
@@ -29,15 +31,17 @@ class PartMetadata(StrictBaseModel):
 
 class PartDefinition(StrictBaseModel):
     """
-    Unique part: shape (B-Rep) + tessellation (mesh) + default visual + optional per-face colors.
+    Unique part: OCC shape + B-Rep topology + tessellation + default visual.
 
     Multiple ComponentInstances can reference the same PartDefinition.
+    occ_shape holds the original TopoDS_Shape for direct AIS display.
     face_colors[i] corresponds to BRepModel.faces[i]:
       - None list  → no per-face colors exist for this part
       - None entry → fallback to visual.color for that face
     """
 
     id: UUID4 = Field(default_factory=uuid4, description="App-level identity")
+    occ_shape: Any = Field(default=None, description="OCC TopoDS_Shape for AIS display; None when unavailable")
     brep: BRepModel = Field(default_factory=BRepModel, description="B-Rep topology (stable face/edge/vertex IDs)")
     mesh: MeshRepresentation = Field(
         default_factory=MeshRepresentation,

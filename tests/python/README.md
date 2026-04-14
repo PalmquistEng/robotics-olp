@@ -31,7 +31,6 @@ Tests mirror the source layout where it helps:
   - `domain/model/` — FileMetadata, ModelSummary, ComponentInstance.effective_visual.
   - `domain/services/` — model_summary, material_service (resolve_material, mass, parent_chain).
 - `unit/domain/scene_model/` — Domain scene model utils (mesh/edge offset, merge, transform, grid).
-- `unit/infrastructure/panda3d/` — Boundary edges, part_geometry helpers, highlight_manager (no Panda3D runtime for boundary_edges/part_geometry; highlight_manager uses headless Panda3D).
 
 ---
 
@@ -48,10 +47,7 @@ Tests mirror the source layout where it helps:
 | **File metadata** | `domain/model/file_metadata` | `FileMetadata.format_file_size()` (B, KB, MB, None); `ModelSummary` defaults and explicit values. |
 | **Effective visual** | `domain/model/assembly.ComponentInstance.effective_visual()` | No override → part visual; color override → override color + base transparency. |
 | **Material service** | `domain/services/material_service` | `resolve_material` (instance → parent → part → None); `compute_instance_mass` / `compute_assembly_mass`; `build_parent_chain` (root-level, one and two levels deep, exclude root). |
-| **Boundary edges** | `infrastructure/panda3d/boundary_edges` | `boundary_polylines` (empty, single triangle, two triangles); `face_boundary_polylines` (out of range, single face loop); `build_boundary_to_brep_map` (match, no match, midpoint disambiguation). |
-| **Part geometry** | `infrastructure/panda3d/part_geometry` | `has_transparency` (default opaque/transparent, face colors, None entries). |
-| **Highlight manager** | `infrastructure/panda3d/highlight_manager` | `build_highlight` (instance cache miss early return; instance selection no overlay); `clear_highlight` (per-parent isolation); `_build_face_geom` (out of range, valid face). |
-| **Picking** | `infrastructure/panda3d/pick_registry`, `pick_buffer` | `PickRegistry.color_to_id` / `id_to_color` roundtrip; `PickBuffer._read_pixel` (bounds, BGRA, Y-flip); `PickBuffer._scan_window` (circular radius, dist_sq, background exclusion). Skips when Panda3D is not installed. |
+| **Boundary edges** | `geometry/boundary_edges` | `boundary_polylines` (empty, single triangle, two triangles); `face_boundary_polylines` (out of range, single face loop); `build_boundary_to_brep_map` (match, no match, midpoint disambiguation); `filter_parametric_seam_polylines`. |
 
 ---
 
@@ -70,7 +66,7 @@ Tests skip with a message if a resource file is missing (e.g. in CI without comm
 ## What is not tested
 
 - Pydantic or Python built-ins.
-- GUI (main window, viewport, controllers) — would require Qt and Panda3D display.
+- GUI (main window, viewport, controllers) — would require Qt and OCC display.
 - End-to-end (load file → render in viewport) — out of scope; integration tests cover load → Assembly only.
 
 ---

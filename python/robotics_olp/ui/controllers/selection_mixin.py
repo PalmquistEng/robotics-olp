@@ -109,14 +109,16 @@ class SelectionMixin:
             case Action.CLEAR_TREE_SELECTION:
                 self._set_selected_tree_item(None)
                 tree = self._window.assembly_tree
-                self._selecting_from_viewport = True
-                try:
-                    tree.selectionModel().setCurrentIndex(
-                        QModelIndex(), QItemSelectionModel.SelectionFlag.Clear,
-                    )
-                    tree.clearSelection()
-                finally:
-                    self._selecting_from_viewport = False
+                sel_model = tree.selectionModel()
+                if sel_model is not None:
+                    self._selecting_from_viewport = True
+                    try:
+                        sel_model.setCurrentIndex(
+                            QModelIndex(), QItemSelectionModel.SelectionFlag.Clear,
+                        )
+                        tree.clearSelection()
+                    finally:
+                        self._selecting_from_viewport = False
             case Action.SYNC_TREE_TO_INSTANCE:
                 self._select_tree_instance(payload)
                 self._set_selected_tree_item(self._instance_items.get(payload))
