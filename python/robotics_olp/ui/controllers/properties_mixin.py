@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.file_metadata import FileMetadata
-from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode
 from robotics_olp.domain.services.model_summary import compute_model_summary
 from robotics_olp.domain.services.material_service import (
     compute_assembly_bbox,
@@ -24,8 +24,67 @@ class PropertiesMixin:
     def _fmt(value: float | None, decimals: int = 3, unit: str = "") -> str:
         return format_number(value, decimals, unit)
 
+    def _find_assembly_by_id(self, assembly_id: object) -> Assembly | None:
+        """Return a nested (or root) assembly by id, or None."""
+        root = self._assembly
+        if root is None:
+            return None
+        if root.id == assembly_id:
+            return root
+
+        def walk(nodes: list[Assembly | ComponentInstance]) -> Assembly | None:
+            for node in nodes:
+                if isinstance(node, Assembly):
+                    if node.id == assembly_id:
+                        return node
+                    found = walk(node.nodes)
+                    if found is not None:
+                        return found
+            return None
+
+        return walk(root.nodes)
+
+    def _refresh_property_panel_after_material_change(
+        self, target: Assembly | ComponentInstance,
+    ) -> None:
+        """Rebuild the property panel so material and mass match the model after overrides."""
+        if isinstance(target, ComponentInstance):
+            self._show_pick_result(
+                PickResult(mode=PickMode.INSTANCE, instance_id=target.id),
+                show_status=False,
+            )
+            return
+        last = self._last_property_pick_result
+        if isinstance(target, Assembly) and last is not None:
+            if last.instance_id in self._instances_in_subtree(target.id):
+                self._show_pick_result(last, show_status=False)
+                return
+        if isinstance(target, Assembly):
+            self._show_file_metadata(target)
+
     def _show_root_or_empty(self) -> None:
-        """Show file metadata when nothing selected, if root has it."""
+        """Show file metadata when nothing selected; in isolate mode show isolated scope."""
+        if (
+            self._visibility_mode == VisibilityMode.ISOLATED
+            and self._active_node_id is not None
+        ):
+            if self._selection_scope == SelectionScope.INSTANCE:
+                inst = self._find_instance(self._active_node_id)
+                if inst is not None:
+                    self._show_pick_result(
+                        PickResult(mode=PickMode.INSTANCE, instance_id=inst.id),
+                        show_status=False,
+                    )
+                    self._window.widget.statusBar().clearMessage()
+                    return
+            if self._selection_scope == SelectionScope.SUBASSEMBLY:
+                asm = self._find_assembly_by_id(self._active_node_id)
+                if asm is not None:
+                    self._show_file_metadata(asm)
+                    self._window.widget.statusBar().clearMessage()
+                    return
+
+        self._last_property_pick_result = None
         panel = self._window.property_panel
         panel.clear()
         if self._assembly is not None and self._assembly.file_metadata is not None:
@@ -35,6 +94,7 @@ class PropertiesMixin:
 
     def _show_file_metadata(self, assembly: Assembly) -> None:
         """Populate property panel for root or sub-assembly selection."""
+        self._last_property_pick_result = None
         panel = self._window.property_panel
         panel.clear()
         is_root = (
@@ -116,8 +176,9 @@ class PropertiesMixin:
             section.add_row("Bounding Box", "—")
         self._window.property_panel.add_section(section)
 
-    def _show_pick_result(self, result: PickResult) -> None:
+    def _show_pick_result(self, result: PickResult, *, show_status: bool = True) -> None:
         """Populate property panel for a pick result. Tree sync is handled by SYNC_TREE_TO_INSTANCE."""
+        self._last_property_pick_result = result
         panel = self._window.property_panel
         panel.clear()
 
@@ -132,18 +193,19 @@ class PropertiesMixin:
         elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
             self._build_vertex_properties(instance, result.vertex_index)
 
-        status = f"Picked: {result.mode.name}"
-        if result.face_index is not None:
-            status += f" face {result.face_index}"
-        if result.edge_index is not None:
-            status += f" edge {result.edge_index}"
-            if result.edge_curve_type:
-                status += f" ({result.edge_curve_type})"
-            if result.edge_length_mm is not None:
-                status += f" {self._fmt(result.edge_length_mm, 3, 'mm')}"
-        if result.vertex_index is not None:
-            status += f" vertex {result.vertex_index}"
-        self._window.widget.statusBar().showMessage(status, 5000)
+        if show_status:
+            status = f"Picked: {result.mode.name}"
+            if result.face_index is not None:
+                status += f" face {result.face_index}"
+            if result.edge_index is not None:
+                status += f" edge {result.edge_index}"
+                if result.edge_curve_type:
+                    status += f" ({result.edge_curve_type})"
+                if result.edge_length_mm is not None:
+                    status += f" {self._fmt(result.edge_length_mm, 3, 'mm')}"
+            if result.vertex_index is not None:
+                status += f" vertex {result.vertex_index}"
+            self._window.widget.statusBar().showMessage(status, 5000)
 
     def _build_instance_properties(self, instance: ComponentInstance | None) -> None:
         """Build General, Physical, Geometry, Model Information sections for instance."""

@@ -143,6 +143,7 @@ class MaterialMixin:
         self._window.widget.statusBar().showMessage(
             f"Material: {material.name if material else 'cleared'}", 3000,
         )
+        self._refresh_property_panel_after_material_change(target)
 
     def _apply_material_recursive(
         self, node: Assembly | ComponentInstance, material: Material | None,
@@ -172,3 +173,4 @@ class MaterialMixin:
             target.material_override = None
             self._apply_pbr_for_node(target, None)
         self._window.widget.statusBar().showMessage("Material override cleared", 3000)
+        self._refresh_property_panel_after_material_change(target)

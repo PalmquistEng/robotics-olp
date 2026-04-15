@@ -192,6 +192,7 @@ class TreeMixin:
         self._tree_selection_item = None
         self._tree_hover_item = None
         self._last_hover_key = None
+        self._last_property_pick_result = None
         tree = self._window.assembly_tree
         tree.setProperty("selectedInstanceId", None)
         tree.setProperty("selectedAssemblyId", None)

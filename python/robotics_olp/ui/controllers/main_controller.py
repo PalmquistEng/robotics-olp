@@ -79,6 +79,7 @@ class MainController(
         self._last_hover_result: PickResult | None = None
         self._last_hover_time: float = 0.0
         self._selection_key: tuple[object, ...] | None = None
+        self._last_property_pick_result: PickResult | None = None
         self._selection_scope = SelectionScope.GLOBAL
         self._active_node_id: object | None = None
         self._visibility_mode = VisibilityMode.NORMAL
