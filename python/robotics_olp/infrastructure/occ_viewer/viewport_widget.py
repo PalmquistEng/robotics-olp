@@ -255,6 +255,16 @@ class OccViewport(QWidget):
             self._viewer_ref = viewer
             self._scene_controller = viewer.scene_controller
 
+    def _notify_view_changed(self) -> None:
+        if not self._inited:
+            return
+        vr = self._viewer_ref
+        if vr is not None:
+            try:
+                vr.refresh_vertex_marker_scale()
+            except Exception:
+                log.debug("refresh_vertex_marker_scale failed", exc_info=True)
+
     # -- Qt event overrides ------------------------------------------------
 
     def paintEngine(self):  # noqa: N802
@@ -268,6 +278,7 @@ class OccViewport(QWidget):
         super().resizeEvent(event)
         if self._inited:
             self._display.View.MustBeResized()
+            self._notify_view_changed()
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         if self._inited:
@@ -284,6 +295,7 @@ class OccViewport(QWidget):
         delta = event.angleDelta().y()
         zoom_factor = 1.12 if delta > 0 else 1.0 / 1.12
         self._display.ZoomFactor(zoom_factor)
+        self._notify_view_changed()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self.setFocus()
@@ -319,12 +331,14 @@ class OccViewport(QWidget):
 
         if buttons == Qt.MouseButton.LeftButton:
             self._display.Rotation(pos.x(), pos.y())
+            self._notify_view_changed()
         elif buttons == Qt.MouseButton.MiddleButton:
             dx = pos.x() - self._drag_start_x
             dy = pos.y() - self._drag_start_y
             self._drag_start_x = pos.x()
             self._drag_start_y = pos.y()
             self._display.Pan(dx, -dy)
+            self._notify_view_changed()
         elif buttons == Qt.MouseButton.RightButton:
             self._display.DynamicZoom(
                 abs(self._drag_start_x),
@@ -334,9 +348,11 @@ class OccViewport(QWidget):
             )
             self._drag_start_x = pos.x()
             self._drag_start_y = pos.y()
+            self._notify_view_changed()
         else:
-            self._display.MoveTo(pos.x(), pos.y())
-            self._emit_hover(pos.x(), pos.y())
+            px, py = pos.x(), pos.y()
+            self._display.MoveTo(px, py)
+            self._emit_hover(px, py)
 
     # -- Selection / hover emission ----------------------------------------
 
@@ -381,13 +397,15 @@ class OccViewport(QWidget):
             viewer._ais_drives_hover = True
         try:
             sc.on_hover_changed(uid)
-            if uid is not None:
-                self.hover_requested.emit(px, py)
-            else:
-                self.hover_cleared.emit()
         finally:
             if viewer is not None:
                 viewer._ais_drives_hover = False
+        # Emit after the flag is cleared: synchronous slots call set_hover_highlight, which
+        # early-outs while _ais_drives_hover is True (would skip vertex wire overlay).
+        if uid is not None:
+            self.hover_requested.emit(px, py)
+        else:
+            self.hover_cleared.emit()
 
     # -- Compatibility stubs -----------------------------------------------
 

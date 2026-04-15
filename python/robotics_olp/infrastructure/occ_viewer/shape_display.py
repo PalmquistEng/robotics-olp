@@ -1,0 +1,267 @@
+"""BRep / AIS display helpers: materials, per-face setup, seam-filtered wireframe compounds."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+from OCC.Core.AIS import AIS_ColoredShape, AIS_Shape
+from OCC.Core.Aspect import Aspect_TOL_SOLID
+from OCC.Core.BRep import BRep_Builder, BRep_Tool
+from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
+from OCC.Core.BRepTools import breptools
+from OCC.Core.GeomAbs import GeomAbs_Shape
+from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_PBRMaterial
+from OCC.Core.Prs3d import Prs3d_IsoAspect, Prs3d_LineAspect
+from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
+from OCC.Core.TopExp import TopExp_Explorer, topexp
+from OCC.Core.TopTools import (
+    TopTools_IndexedDataMapOfShapeListOfShape,
+    TopTools_IndexedMapOfShape,
+    TopTools_ListIteratorOfListOfShape,
+)
+from OCC.Core.TopoDS import TopoDS_Compound, topods
+from OCC.Core.gp import gp_Pnt, gp_Trsf, gp_Vec
+
+from robotics_olp.domain.model.assembly import ComponentInstance
+from robotics_olp.infrastructure.occ_viewer.viewer_constants import BLACK
+
+
+def rgba_to_quantity_color(rgba: tuple[float, ...]) -> Quantity_Color:
+    """Convert an sRGB RGBA tuple (0-1) to OCC Quantity_Color (sRGB)."""
+    return Quantity_Color(rgba[0], rgba[1], rgba[2], Quantity_TOC_sRGB)
+
+
+def rgba_almost_equal(a: tuple[float, ...], b: tuple[float, ...], *, eps: float = 1e-5) -> bool:
+    """Float-safe RGBA equality (STEP / OCC may differ in the last bits)."""
+    if len(a) < 4 or len(b) < 4:
+        return False
+    return all(abs(float(a[i]) - float(b[i])) <= eps for i in range(4))
+
+
+def face_color_palette_degenerate(
+    node: ComponentInstance,
+) -> tuple[float, float, float, float] | None:
+    """If ``face_colors`` exists and every face resolves to one RGBA, return it; else ``None``."""
+    fc_list = node.part.face_colors
+    if fc_list is None or len(fc_list) == 0:
+        return None
+    base = node.effective_visual().color
+    ref: tuple[float, ...] | None = None
+    for fc in fc_list:
+        resolved: tuple[float, ...] = fc if fc is not None else base
+        if ref is None:
+            ref = resolved
+        elif not rgba_almost_equal(resolved, ref):
+            return None
+    return ref
+
+
+def np_4x4_to_gp_trsf(mat: np.ndarray) -> gp_Trsf:
+    """Convert a column-vector 4x4 numpy matrix to gp_Trsf."""
+    trsf = gp_Trsf()
+    trsf.SetValues(
+        mat[0, 0], mat[0, 1], mat[0, 2], mat[0, 3],
+        mat[1, 0], mat[1, 1], mat[1, 2], mat[1, 3],
+        mat[2, 0], mat[2, 1], mat[2, 2], mat[2, 3],
+    )
+    return trsf
+
+
+def edge_geometry_for_pick(part: Any, edge_index: int) -> tuple[str | None, float | None]:
+    """Curve type label and length (mm) from part B-Rep for an edge index (MapShapes order)."""
+    brep = getattr(part, "brep", None)
+    if brep is None:
+        return None, None
+    edges = getattr(brep, "edges", None) or []
+    if edge_index < 0 or edge_index >= len(edges):
+        return None, None
+    e = edges[edge_index]
+    if getattr(e, "occ_index", edge_index) != edge_index:
+        for ed in edges:
+            if getattr(ed, "occ_index", -1) == edge_index:
+                ct = getattr(ed.curve_type, "value", str(ed.curve_type))
+                return (str(ct), ed.length)
+        return None, None
+    ct = getattr(e.curve_type, "value", str(e.curve_type))
+    return (str(ct), e.length)
+
+
+def build_shape_index_map(shape: Any, shape_type: int) -> TopTools_IndexedMapOfShape:
+    """Build a 1-based indexed map of sub-shapes for face/edge/vertex index lookup."""
+    map_ = TopTools_IndexedMapOfShape()
+    topexp.MapShapes(shape, shape_type, map_)
+    return map_
+
+
+def _edge_face_ancestor_map(shape: Any) -> TopTools_IndexedDataMapOfShapeListOfShape:
+    """Map each ``TopoDS_Edge`` in *shape* to incident ``TopoDS_Face`` shapes."""
+    dm = TopTools_IndexedDataMapOfShapeListOfShape()
+    topexp.MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, dm)
+    return dm
+
+
+def _edge_is_periodic_seam_on_face(edge: Any, face: Any) -> bool:
+    """True if *edge* is a closing seam on the periodic UV space of *face*."""
+    try:
+        return bool(BRep_Tool.IsClosed(edge, face))
+    except (TypeError, RuntimeError):
+        return False
+
+
+def _edge_is_topo_seam(dm: TopTools_IndexedDataMapOfShapeListOfShape, edge: Any) -> bool:
+    """True if the edge is a periodic-surface seam for at least one incident face."""
+    idx = dm.FindIndex(edge)
+    if idx < 1:
+        return False
+    lst = dm.FindFromIndex(idx)
+    it = TopTools_ListIteratorOfListOfShape(lst)
+    while it.More():
+        face = topods.Face(it.Value())
+        if _edge_is_periodic_seam_on_face(edge, face):
+            return True
+        it.Next()
+    return False
+
+
+_WIREFRAME_SMOOTH_EDGE_MAX_ANGLE_RAD = math.radians(28.0)
+
+
+def _unique_incident_faces(dm: TopTools_IndexedDataMapOfShapeListOfShape, edge: Any) -> list[Any]:
+    """Deduped incident faces for *edge* from ``MapShapesAndAncestors`` (order undefined)."""
+    idx = dm.FindIndex(edge)
+    if idx < 1:
+        return []
+    lst = dm.FindFromIndex(idx)
+    faces: list[Any] = []
+    it = TopTools_ListIteratorOfListOfShape(lst)
+    while it.More():
+        f = topods.Face(it.Value())
+        if not any(f.IsSame(g) for g in faces):
+            faces.append(f)
+        it.Next()
+    return faces
+
+
+def _face_outward_normal_at_mid_uv(face: Any) -> tuple[float, float, float]:
+    """Unit outward normal at face UV midpoint (same idea as AAG face normals)."""
+    try:
+        f = topods.Face(face)
+        umin, umax, vmin, vmax = breptools.UVBounds(f)
+        u = (umin + umax) / 2
+        v = (vmin + vmax) / 2
+        surf = BRepAdaptor_Surface(f)
+        p = gp_Pnt()
+        du = gp_Vec()
+        dv = gp_Vec()
+        surf.D1(u, v, p, du, dv)
+        normal = du.Crossed(dv)
+        if normal.Magnitude() < 1e-10:
+            return (0.0, 0.0, 1.0)
+        normal.Normalize()
+        nx, ny, nz = normal.X(), normal.Y(), normal.Z()
+        if f.Orientation() == TopAbs_REVERSED:
+            return (-nx, -ny, -nz)
+        return (nx, ny, nz)
+    except RuntimeError:
+        return (0.0, 0.0, 1.0)
+
+
+def _edge_hidden_for_custom_wireframe(dm: TopTools_IndexedDataMapOfShapeListOfShape, edge: Any) -> bool:
+    """True if this edge should not appear in the seam-filtered wireframe overlay."""
+    if _edge_is_topo_seam(dm, edge):
+        return True
+    faces = _unique_incident_faces(dm, edge)
+    if len(faces) != 2:
+        return False
+    n1 = _face_outward_normal_at_mid_uv(faces[0])
+    n2 = _face_outward_normal_at_mid_uv(faces[1])
+    dot = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]
+    theta = math.acos(max(-1.0, min(1.0, dot)))
+    return theta < _WIREFRAME_SMOOTH_EDGE_MAX_ANGLE_RAD
+
+
+def seam_filtered_edge_compound(shape: Any) -> Any | None:
+    """Compound of edges for CAD-style wireframe: drop periodic seams and smooth internal joins."""
+    dm = _edge_face_ancestor_map(shape)
+    builder = BRep_Builder()
+    compound = TopoDS_Compound()
+    builder.MakeCompound(compound)
+    n = 0
+    exp = TopExp_Explorer(shape, TopAbs_EDGE)
+    while exp.More():
+        edge = topods.Edge(exp.Current())
+        if not _edge_hidden_for_custom_wireframe(dm, edge):
+            builder.Add(compound, edge)
+            n += 1
+        exp.Next()
+    if n == 0:
+        return None
+    return compound
+
+
+def default_material() -> Graphic3d_MaterialAspect:
+    """CAD-viewer PBR material: smooth plastic with visible specular highlights."""
+    mat = Graphic3d_MaterialAspect()
+    pbr = Graphic3d_PBRMaterial()
+    pbr.SetMetallic(0.0)
+    pbr.SetRoughness(0.30)
+    pbr.SetIOR(1.5)
+    mat.SetPBRMaterial(pbr)
+    mat.SetShininess(0.4)
+    return mat
+
+
+DEFAULT_MATERIAL = default_material()
+
+
+def setup_root_face_boundary_and_iso(drawer: Any) -> tuple[Any, Any]:
+    """Black BRep boundaries, G1 suppression, zero isolines on a ``Prs3d_Drawer`` (root or custom)."""
+    drawer.SetFaceBoundaryDraw(True)
+    drawer.SetupOwnFaceBoundaryAspect()
+    drawer.FaceBoundaryAspect().SetColor(BLACK)
+    drawer.FaceBoundaryAspect().SetWidth(2.0)
+    drawer.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
+    no_iso = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
+    no_iso_v = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
+    drawer.SetUIsoAspect(no_iso)
+    drawer.SetVIsoAspect(no_iso_v)
+    drawer.SetIsoOnPlane(False)
+    drawer.SetIsoOnTriangulation(False)
+    return no_iso, no_iso_v
+
+
+def configure_uniform_ais_shape(ais: AIS_Shape) -> None:
+    """Bodies without per-face XCAF colors: root drawer only (no O(faces) ``CustomAspects`` loop)."""
+    setup_root_face_boundary_and_iso(ais.Attributes())
+
+
+def configure_colored_shape_faces(ais: AIS_ColoredShape, shape: Any, instance: ComponentInstance) -> None:
+    """Per-face colors + iso/boundary on each face (required for ``AIS_ColoredShape`` seam behaviour)."""
+    drawer = ais.Attributes()
+    no_iso, no_iso_v = setup_root_face_boundary_and_iso(drawer)
+
+    face_colors = instance.part.face_colors
+
+    exp = TopExp_Explorer(shape, TopAbs_FACE)
+    idx = 0
+    while exp.More():
+        face = topods.Face(exp.Current())
+        if instance.color_override is None and idx < len(face_colors):
+            fc = face_colors[idx]
+            if fc is not None:
+                ais.SetCustomColor(face, rgba_to_quantity_color(fc))
+        ca = ais.CustomAspects(face)
+        ca.SetFaceBoundaryDraw(True)
+        ca.SetupOwnFaceBoundaryAspect()
+        ca.FaceBoundaryAspect().SetColor(BLACK)
+        ca.FaceBoundaryAspect().SetWidth(2.0)
+        ca.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
+        ca.SetUIsoAspect(no_iso)
+        ca.SetVIsoAspect(no_iso_v)
+        ca.SetIsoOnPlane(False)
+        ca.SetIsoOnTriangulation(False)
+        exp.Next()
+        idx += 1

@@ -19,4 +19,4 @@ if TYPE_CHECKING:
 
 def create_viewer(window: MainWindow, config: ViewerConfig) -> OccViewer:
     """Create an OccViewer backed by the viewport's AIS context."""
-    return OccViewer(viewport=window.viewport)
+    return OccViewer(viewport=window.viewport, highlight=config.highlight)
