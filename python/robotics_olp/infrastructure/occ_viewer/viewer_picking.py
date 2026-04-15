@@ -7,7 +7,6 @@ from uuid import UUID
 
 from OCC.Core.StdSelect import StdSelect_BRepOwner
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
-from OCC.Core.TopExp import TopExp_Explorer
 
 from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.occ_viewer.shape_display import (
@@ -163,31 +162,12 @@ class OccViewerPickingMixin:
             ctx.NextDetected()
         return None
 
-    def _subshape_on_face_boundary(self, face_shape: Any, sub_shape: Any) -> bool:
-        """True if *sub_shape* is an edge or vertex of *face_shape*."""
-        st = sub_shape.ShapeType()
-        if st == TopAbs_EDGE:
-            exp = TopExp_Explorer(face_shape, TopAbs_EDGE)
-        elif st == TopAbs_VERTEX:
-            exp = TopExp_Explorer(face_shape, TopAbs_VERTEX)
-        else:
-            return False
-        while exp.More():
-            if exp.Current().IsSame(sub_shape):
-                return True
-            exp.Next()
-        return False
-
-    def _vertex_on_edge_boundary(self, edge_shape: Any, vertex_shape: Any) -> bool:
-        exp = TopExp_Explorer(edge_shape, TopAbs_VERTEX)
-        while exp.More():
-            if exp.Current().IsSame(vertex_shape):
-                return True
-            exp.Next()
-        return False
-
     def _topology_hover_redundant_with_selection(self, hover: PickResult) -> bool:
-        """True only when hover would repeat the selected geometry (same key, boundary, or IsSame)."""
+        """True only when hover is the same entity as the topology selection (CAD-style).
+
+        Edges and vertices on a selected face may still show hover (yellow) over derived
+        selection styling; only the exact selected face/edge/vertex is suppressed.
+        """
         sel = self._selection_topology_pick
         if sel is None or self._focused_uid is None:
             return False
@@ -212,25 +192,6 @@ class OccViewerPickingMixin:
             hv = self._get_subshape_from_result(hover)
             if sv is not None and hv is not None and sv.IsSame(hv):
                 return True
-
-        hover_shape = self._get_subshape_from_result(hover)
-        if hover_shape is None:
-            return False
-
-        if sel.mode == PickMode.FACE and sel.face_index is not None:
-            face_shape = self._get_subshape_from_result(sel)
-            if face_shape is None:
-                return False
-            if hover.mode in (PickMode.EDGE, PickMode.VERTEX):
-                return self._subshape_on_face_boundary(face_shape, hover_shape)
-            if hover.mode == PickMode.FACE:
-                return face_shape.IsSame(hover_shape)
-
-        if sel.mode == PickMode.EDGE and sel.edge_index is not None and hover.mode == PickMode.VERTEX:
-            edge_shape = self._get_subshape_from_result(sel)
-            if edge_shape is None:
-                return False
-            return self._vertex_on_edge_boundary(edge_shape, hover_shape)
 
         return False
 
