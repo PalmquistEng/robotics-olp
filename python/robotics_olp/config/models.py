@@ -152,8 +152,8 @@ class ViewerHighlightConfig(StrictBaseModel):
     are RGBA floats in [0, 1].
     """
 
-    hover_face: ColorRGBA = (1.0, 1.0, 0.0, 0.7)  # Yellow, 70% opacity
-    hover_line: ColorRGBA = (1.0, 1.0, 0.0, 1.0)  # Solid yellow
+    hover_face: ColorRGBA = (0.88, 0.82, 0.12, 0.55)  # Dim yellow, lighter than selection
+    hover_line: ColorRGBA = (0.82, 0.78, 0.12, 0.92)  # Dim yellow lines (selection reads stronger)
     selection_face: ColorRGBA = (0.0, 0.7, 0.0, 0.7)  # Green, 70% opacity
     selection_line: ColorRGBA = (0.88, 1.0, 0.88, 1.0)  # Very light green, opaque (covers dark mesh edges)
     selection_boundary_line: ColorRGBA = (0.35, 0.88, 0.35, 1.0)  # Light green outline

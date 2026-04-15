@@ -17,7 +17,7 @@ from OCC.Core.gp import gp_Pnt
 from robotics_olp.config.models import ViewerHighlightConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.poi import POIGeometryCache
-from robotics_olp.domain.model.selection import ViewMode
+from robotics_olp.domain.model.selection import PickResult, ViewMode
 from robotics_olp.infrastructure.occ_viewer.scene_controller import OccSceneController
 from robotics_olp.infrastructure.occ_viewer.vertex_marker import replace_vertex_cross_shape
 from robotics_olp.infrastructure.occ_viewer.viewer_ais_integration import OccViewerAisIntegrationMixin
@@ -75,6 +75,7 @@ class OccViewer(
         self._focused_uid: UUID | None = None
         self._selection_overlay: AIS_Shape | None = None
         self._selection_topology_key: tuple[object, ...] | None = None
+        self._selection_topology_pick: PickResult | None = None
         self._hover_applied_key: tuple[object, ...] | None = None
         self._inspection_active_uid: UUID | None = None
         self._face_map: TopTools_IndexedMapOfShape | None = None
@@ -97,8 +98,12 @@ class OccViewer(
         return self._viewport.height()
 
     def _topology_overlay_line_width(self) -> float:
-        """Line width (px) for focused face/edge hover and selection overlays."""
+        """Line width (px) for focused face/edge selection overlays."""
         return max(2.0, float(self._highlight.highlight_line_thickness) * 0.85)
+
+    def _topology_hover_overlay_line_width(self) -> float:
+        """Thinner line width (px) for topology hover so selection reads stronger."""
+        return max(1.25, float(self._highlight.highlight_line_thickness) * 0.48)
 
     def _world_mm_per_pixel_at(self, world: gp_Pnt) -> float:
         """Vertical model extent (mm) per viewport pixel at *world* (approx. constant screen size)."""

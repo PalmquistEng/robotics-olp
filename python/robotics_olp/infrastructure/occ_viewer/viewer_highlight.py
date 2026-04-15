@@ -48,7 +48,7 @@ class OccViewerHighlightMixin:
         self._hover_subshape_overlay = None
 
     def _clear_detected_dynamic_highlight(self) -> None:
-        """Clear AIS ``MoveTo`` dynamic detection (native yellow sub-shape highlight)."""
+        """Clear AIS MoveTo detection state without forcing a full viewer redraw."""
         ctx = self._viewport.context
         try:
             ctx.ClearDetected(False)
@@ -71,21 +71,21 @@ class OccViewerHighlightMixin:
         ctx = self._viewport.context
         incoming = None if result is None else topology_pick_key(result)
         if incoming == self._hover_applied_key:
+            if result is not None and self._topology_hover_redundant_with_selection(result):
+                self._clear_detected_dynamic_highlight()
             return
 
         self._clear_hover_hilight()
 
         if result is None:
+            self._clear_detected_dynamic_highlight()
             ctx.UpdateCurrentViewer()
             return
 
         if self._focused_uid is not None and result.instance_id == self._focused_uid:
-            if (
-                self._selection_topology_key is not None
-                and incoming == self._selection_topology_key
-            ):
+            if self._topology_hover_redundant_with_selection(result):
                 self._hover_applied_key = incoming
-                ctx.UpdateCurrentViewer()
+                self._clear_detected_dynamic_highlight()
                 return
             if result.mode == PickMode.VERTEX:
                 sub_shape = self._get_subshape_from_result(result)
@@ -120,7 +120,7 @@ class OccViewerHighlightMixin:
                     loc = ctx.Location(ais_obj)
                     overlay = AIS_Shape(sub_shape)
                     overlay.SetColor(rgba_to_quantity_color(h.hover_line))
-                    overlay.SetWidth(self._topology_overlay_line_width())
+                    overlay.SetWidth(self._topology_hover_overlay_line_width())
                     try:
                         overlay.SetDisplayMode(AIS_WireFrame)
                     except (TypeError, RuntimeError):
@@ -204,6 +204,7 @@ class OccViewerHighlightMixin:
             ctx.Deactivate(overlay)
             self._selection_overlay = overlay
             self._selection_topology_key = topology_pick_key(result)
+            self._selection_topology_pick = result
         finally:
             if focused:
                 self._clear_detected_dynamic_highlight()

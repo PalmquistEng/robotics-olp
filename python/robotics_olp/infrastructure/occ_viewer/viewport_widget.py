@@ -106,6 +106,7 @@ class OccViewport(QWidget):
         self._configure_rendering()
         self._configure_drawer()
         self._configure_highlight_styles()
+        self._configure_ais_picking_only()
         self._inited = True
 
     def _configure_drawer(self) -> None:
@@ -129,6 +130,14 @@ class OccViewport(QWidget):
         drawer.SetVIsoAspect(Prs3d_IsoAspect(black, Aspect_TOL_SOLID, 1.0, 0))
         drawer.SetIsoOnPlane(False)
         drawer.SetIsoOnTriangulation(False)
+
+    def _configure_ais_picking_only(self) -> None:
+        """Turn off AIS MoveTo auto-draw; hover/selection are driven by our overlays."""
+        ctx = self._display.Context
+        try:
+            ctx.SetAutomaticHilight(False)
+        except (AttributeError, TypeError, RuntimeError):
+            pass
 
     def _configure_highlight_styles(self) -> None:
         """Yellow wireframe hover; selection visually invisible."""

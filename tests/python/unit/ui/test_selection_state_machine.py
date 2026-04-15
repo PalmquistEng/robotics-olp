@@ -87,10 +87,10 @@ class TestTransitionClickEmpty:
         assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
         assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
 
-    def test_from_instance_when_isolated_click_empty_resets_to_global(
+    def test_from_instance_when_isolated_click_empty_clears_selection_only(
         self, root_assembly_id, instance_id
     ):
-        """CLICK_EMPTY in INSTANCE+ISOLATED fully resets to GLOBAL."""
+        """Isolation is a mode: CLICK_EMPTY clears selection but stays isolated."""
         event = SelectionEvent(type=EventType.CLICK_EMPTY)
         t = transition(
             SelectionScope.INSTANCE,
@@ -101,11 +101,12 @@ class TestTransitionClickEmpty:
             root_assembly_id=root_assembly_id,
             instances_in_subtree=_subtree(instance_id),
         )
-        assert t.scope == SelectionScope.GLOBAL
-        assert t.active_node_id is None
-        assert t.visibility_mode == VisibilityMode.NORMAL
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == instance_id
+        assert t.visibility_mode == VisibilityMode.ISOLATED
         assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
         assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
+        assert (Action.APPLY_ISOLATE, None) not in t.actions
 
 
 class TestTransitionViewportPick:
@@ -141,6 +142,25 @@ class TestTransitionViewportPick:
         assert t.active_node_id is None
         assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
         assert (Action.CLEAR_TREE_SELECTION, None) in t.actions
+
+    def test_none_result_from_instance_isolated_clears_selection_only(
+        self, root_assembly_id, instance_id
+    ):
+        """Empty pick in INSTANCE+ISOLATED clears selection; isolation unchanged."""
+        event = SelectionEvent(type=EventType.VIEWPORT_PICK, pick_result=None)
+        t = transition(
+            SelectionScope.INSTANCE,
+            instance_id,
+            VisibilityMode.ISOLATED,
+            InspectionMode.OFF,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == instance_id
+        assert t.visibility_mode == VisibilityMode.ISOLATED
+        assert (Action.SET_SELECTION_HIGHLIGHT, None) in t.actions
 
     def test_global_instance_pick_goes_instance(self, root_assembly_id, instance_id):
         result = PickResult(mode=PickMode.INSTANCE, instance_id=instance_id)

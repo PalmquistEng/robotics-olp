@@ -135,6 +135,19 @@ def transition(
 
     # --- Empty click (CLICK_EMPTY or VIEWPORT_PICK with no result) ---
     def _handle_empty_click() -> SelectionTransition:
+        if visibility_mode == VisibilityMode.ISOLATED:
+            # Isolation is a visibility mode: clear picks only; exit via Show all / tree / ESC (UI).
+            return SelectionTransition(
+                scope=scope,
+                active_node_id=active_node_id,
+                visibility_mode=VisibilityMode.ISOLATED,
+                inspection_mode=inspection_mode,
+                actions=[
+                    (Action.SET_SELECTION_HIGHLIGHT, None),
+                    (Action.CLEAR_TREE_SELECTION, None),
+                    (Action.SHOW_ROOT_OR_EMPTY, None),
+                ],
+            )
         return go_global(
             (Action.APPLY_ISOLATE, None),
             (Action.APPLY_GHOST, None),

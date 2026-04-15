@@ -173,7 +173,22 @@ class SelectionMixin:
             if self._window.viewport.is_navigating:
                 return
             if face_pre is not None and face_pre.instance_id != self._active_node_id:
-                self._viewer.set_hover_highlight(None)
+                # Ghosted part: instance-level AIS hover (topology maps are for active part only).
+                inst_pick = PickResult(
+                    mode=PickMode.INSTANCE,
+                    instance_id=face_pre.instance_id,
+                )
+                key = self._pick_key(inst_pick)
+                if key == self._last_hover_key:
+                    self._viewer.set_hover_highlight(inst_pick)
+                else:
+                    self._last_hover_key = key
+                    if key is not None and key == self._selection_key:
+                        self._viewer.set_hover_highlight(None)
+                        self._clear_tree_hover()
+                        self._last_hover_result = None
+                    else:
+                        self._viewer.set_hover_highlight(inst_pick)
                 self._sync_tree_hover_from_viewport(face_pre)
                 self._last_hover_result = face_pre
                 return
@@ -191,7 +206,18 @@ class SelectionMixin:
                 if inst_result is not None and inst_result.instance_id != self._active_node_id:
                     result = inst_result
             if result is not None and result.instance_id != self._active_node_id:
-                self._viewer.set_hover_highlight(None)
+                inst_pick = PickResult(mode=PickMode.INSTANCE, instance_id=result.instance_id)
+                key = self._pick_key(inst_pick)
+                if key == self._last_hover_key:
+                    self._viewer.set_hover_highlight(inst_pick)
+                else:
+                    self._last_hover_key = key
+                    if key is not None and key == self._selection_key:
+                        self._viewer.set_hover_highlight(None)
+                        self._clear_tree_hover()
+                        self._last_hover_result = None
+                    else:
+                        self._viewer.set_hover_highlight(inst_pick)
                 self._sync_tree_hover_from_viewport(result)
                 self._last_hover_result = result
                 return
@@ -201,6 +227,7 @@ class SelectionMixin:
                 return
         key = self._pick_key(result)
         if key == self._last_hover_key:
+            self._viewer.set_hover_highlight(result)
             return
         self._last_hover_key = key
         if key is not None and key == self._selection_key:
