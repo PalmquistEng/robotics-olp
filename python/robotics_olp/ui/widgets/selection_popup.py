@@ -21,7 +21,12 @@ def _format_row(result: PickResult, instance_name: str) -> str:
     if result.mode == PickMode.FACE and result.face_index is not None:
         return f"Face #{result.face_index} – {instance_name}"
     if result.mode == PickMode.EDGE and result.edge_index is not None:
-        return f"Edge #{result.edge_index} – {instance_name}"
+        bits = [f"Edge #{result.edge_index}"]
+        if result.edge_curve_type:
+            bits.append(result.edge_curve_type)
+        if result.edge_length_mm is not None:
+            bits.append(f"{result.edge_length_mm:.2f} mm")
+        return f"{' · '.join(bits)} – {instance_name}"
     if result.mode == PickMode.VERTEX and result.vertex_index is not None:
         return f"Vertex #{result.vertex_index} – {instance_name}"
     return f"{result.mode.name} – {instance_name}"

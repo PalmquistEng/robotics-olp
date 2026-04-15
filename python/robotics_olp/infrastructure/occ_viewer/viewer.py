@@ -6,7 +6,9 @@ Provides the public API that MainController and its mixins expect.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+import math
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Iterator
 from uuid import UUID
 
 import numpy as np
@@ -17,17 +19,27 @@ from OCC.Core.Graphic3d import (
     Graphic3d_MaterialAspect,
     Graphic3d_PBRMaterial,
     Graphic3d_TOSM_PBR,
+    Graphic3d_TransformPersScaledAbove,
 )
-from OCC.Core.BRep import BRep_Tool
+from OCC.Core.Bnd import Bnd_Box
+from OCC.Core.BRep import BRep_Builder, BRep_Tool
+from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
+from OCC.Core.BRepBndLib import brepbndlib
+from OCC.Core.BRepTools import breptools
 from OCC.Core.Geom import Geom_CartesianPoint
-from OCC.Core.Prs3d import Prs3d_IsoAspect, Prs3d_PointAspect
+from OCC.Core.GeomAbs import GeomAbs_Shape
+from OCC.Core.Prs3d import Prs3d_IsoAspect, Prs3d_LineAspect, Prs3d_PointAspect
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
 from OCC.Core.StdSelect import StdSelect_BRepOwner
-from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
-from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
+from OCC.Core.TopExp import TopExp_Explorer, topexp
 from OCC.Core.TopLoc import TopLoc_Location
-from OCC.Core.TopTools import TopTools_IndexedMapOfShape
-from OCC.Core.TopoDS import topods
+from OCC.Core.TopTools import (
+    TopTools_IndexedDataMapOfShapeListOfShape,
+    TopTools_IndexedMapOfShape,
+    TopTools_ListIteratorOfListOfShape,
+)
+from OCC.Core.TopoDS import TopoDS_Compound, topods
 from OCC.Core.V3d import (
     V3d_Xneg,
     V3d_Xpos,
@@ -37,7 +49,7 @@ from OCC.Core.V3d import (
     V3d_Zneg,
     V3d_Zpos,
 )
-from OCC.Core.gp import gp_Trsf
+from OCC.Core.gp import gp_Pnt, gp_Trsf, gp_Vec
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.poi import POIEntry, POIGeometryCache
@@ -51,7 +63,7 @@ from robotics_olp.domain.model.selection import (
 from robotics_olp.infrastructure.occ_viewer.scene_controller import OccSceneController
 
 if TYPE_CHECKING:
-    from robotics_olp.core_types import ColorRGBA, Point3
+    from robotics_olp.core_types import Point3
     from robotics_olp.domain.model.material import Material
     from robotics_olp.domain.model.part import PartDefinition
     from robotics_olp.infrastructure.occ_viewer.viewport_widget import OccViewport
@@ -77,6 +89,10 @@ def _np_4x4_to_gp_trsf(mat: np.ndarray) -> gp_Trsf:
 
 _BLACK = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
 _SELECT_GREEN = Quantity_Color(0.0, 0.85, 0.3, Quantity_TOC_sRGB)
+# Prs3d_PointAspect constructor scale alone often has no visible effect on AIS_Point; use
+# Graphic3d_TransformPersScaledAbove so the cross scales in the view (ratio vs default size).
+_SELECTION_VERTEX_MARKER_BASE = 15.0
+_SELECTION_VERTEX_VIEW_SCALE = 3.0
 
 _AIS_SEL_SHAPE = 0
 _AIS_SEL_VERTEX = 1
@@ -96,12 +112,171 @@ _TOPABS_TO_PICK_MODE = {
 }
 
 
+def _edge_geometry_for_pick(part: Any, edge_index: int) -> tuple[str | None, float | None]:
+    """Curve type label and length (mm) from part B-Rep for a pick edge index (MapShapes order)."""
+    brep = getattr(part, "brep", None)
+    if brep is None:
+        return None, None
+    edges = getattr(brep, "edges", None) or []
+    if edge_index < 0 or edge_index >= len(edges):
+        return None, None
+    e = edges[edge_index]
+    if getattr(e, "occ_index", edge_index) != edge_index:
+        for ed in edges:
+            if getattr(ed, "occ_index", -1) == edge_index:
+                ct = getattr(ed.curve_type, "value", str(ed.curve_type))
+                return (str(ct), ed.length)
+        return None, None
+    ct = getattr(e.curve_type, "value", str(e.curve_type))
+    return (str(ct), e.length)
+
+
 def _build_shape_index_map(shape: Any, shape_type: int) -> TopTools_IndexedMapOfShape:
     """Build a 1-based indexed map of sub-shapes for face/edge/vertex index lookup."""
-    from OCC.Core.TopExp import topexp
     map_ = TopTools_IndexedMapOfShape()
     topexp.MapShapes(shape, shape_type, map_)
     return map_
+
+
+def _edge_face_ancestor_map(shape: Any) -> TopTools_IndexedDataMapOfShapeListOfShape:
+    """Map each ``TopoDS_Edge`` in *shape* to incident ``TopoDS_Face`` shapes."""
+    dm = TopTools_IndexedDataMapOfShapeListOfShape()
+    topexp.MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, dm)
+    return dm
+
+
+def _edge_is_periodic_seam_on_face(edge: Any, face: Any) -> bool:
+    """True if *edge* is a closing seam on the periodic UV space of *face* (``BRep_Tool::IsClosed``)."""
+    try:
+        return bool(BRep_Tool.IsClosed(edge, face))
+    except (TypeError, RuntimeError):
+        return False
+
+
+def _edge_is_topo_seam(dm: TopTools_IndexedDataMapOfShapeListOfShape, edge: Any) -> bool:
+    """True if the edge is a periodic-surface seam for at least one incident face."""
+    idx = dm.FindIndex(edge)
+    if idx < 1:
+        return False
+    lst = dm.FindFromIndex(idx)
+    it = TopTools_ListIteratorOfListOfShape(lst)
+    while it.More():
+        face = topods.Face(it.Value())
+        if _edge_is_periodic_seam_on_face(edge, face):
+            return True
+        it.Next()
+    return False
+
+
+# Hide smooth joins in custom wireframe (STEP split faces, shallow creases). Edges with a
+# larger angle between outward face normals (at UV mid) are kept as sharp / feature edges.
+_WIREFRAME_SMOOTH_EDGE_MAX_ANGLE_RAD = math.radians(28.0)
+
+
+def _unique_incident_faces(dm: TopTools_IndexedDataMapOfShapeListOfShape, edge: Any) -> list[Any]:
+    """Deduped incident faces for *edge* from ``MapShapesAndAncestors`` (order undefined)."""
+    idx = dm.FindIndex(edge)
+    if idx < 1:
+        return []
+    lst = dm.FindFromIndex(idx)
+    faces: list[Any] = []
+    it = TopTools_ListIteratorOfListOfShape(lst)
+    while it.More():
+        f = topods.Face(it.Value())
+        if not any(f.IsSame(g) for g in faces):
+            faces.append(f)
+        it.Next()
+    return faces
+
+
+def _face_outward_normal_at_mid_uv(face: Any) -> tuple[float, float, float]:
+    """Unit outward normal at face UV midpoint (same idea as AAG face normals)."""
+    try:
+        f = topods.Face(face)
+        umin, umax, vmin, vmax = breptools.UVBounds(f)
+        u = (umin + umax) / 2
+        v = (vmin + vmax) / 2
+        surf = BRepAdaptor_Surface(f)
+        p = gp_Pnt()
+        du = gp_Vec()
+        dv = gp_Vec()
+        surf.D1(u, v, p, du, dv)
+        normal = du.Crossed(dv)
+        if normal.Magnitude() < 1e-10:
+            return (0.0, 0.0, 1.0)
+        normal.Normalize()
+        nx, ny, nz = normal.X(), normal.Y(), normal.Z()
+        if f.Orientation() == TopAbs_REVERSED:
+            return (-nx, -ny, -nz)
+        return (nx, ny, nz)
+    except RuntimeError:
+        return (0.0, 0.0, 1.0)
+
+
+def _edge_hidden_for_custom_wireframe(dm: TopTools_IndexedDataMapOfShapeListOfShape, edge: Any) -> bool:
+    """True if this edge should not appear in the seam-filtered wireframe overlay."""
+    if _edge_is_topo_seam(dm, edge):
+        return True
+    faces = _unique_incident_faces(dm, edge)
+    if len(faces) != 2:
+        return False
+    n1 = _face_outward_normal_at_mid_uv(faces[0])
+    n2 = _face_outward_normal_at_mid_uv(faces[1])
+    dot = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]
+    theta = math.acos(max(-1.0, min(1.0, dot)))
+    return theta < _WIREFRAME_SMOOTH_EDGE_MAX_ANGLE_RAD
+
+
+def _seam_filtered_edge_compound(shape: Any) -> Any | None:
+    """Compound of edges for CAD-style wireframe: drop periodic seams and smooth internal joins."""
+    dm = _edge_face_ancestor_map(shape)
+    builder = BRep_Builder()
+    compound = TopoDS_Compound()
+    builder.MakeCompound(compound)
+    n = 0
+    exp = TopExp_Explorer(shape, TopAbs_EDGE)
+    while exp.More():
+        edge = topods.Edge(exp.Current())
+        if not _edge_hidden_for_custom_wireframe(dm, edge):
+            builder.Add(compound, edge)
+            n += 1
+        exp.Next()
+    if n == 0:
+        return None
+    return compound
+
+
+def _shape_bbox_max_extent_mm(shape: Any) -> float:
+    """Largest axis-aligned extent of this solid in part-local mm."""
+    box = Bnd_Box()
+    brepbndlib.Add(shape, box)
+    if box.IsVoid():
+        return 500.0
+    cmin = box.CornerMin()
+    cmax = box.CornerMax()
+    dx = abs(cmax.X() - cmin.X())
+    dy = abs(cmax.Y() - cmin.Y())
+    dz = abs(cmax.Z() - cmin.Z())
+    return float(max(dx, dy, dz))
+
+
+def _tessellation_params_for_extent_mm(extent_mm: float) -> tuple[float, float]:
+    """Deviation coefficient and angle (rad) – same coefficient tiers as the viewport default drawer."""
+    if extent_mm < 100.0:
+        coef = 0.0005
+    elif extent_mm < 1000.0:
+        coef = 0.001
+    else:
+        coef = 0.005
+    angle = math.radians(2.5)
+    return coef, angle
+
+
+def _apply_tessellation_for_shape(ais: AIS_ColoredShape, shape: Any) -> None:
+    """Set per-instance AIS tessellation from this shape's bounds (not the whole scene)."""
+    coef, angle = _tessellation_params_for_extent_mm(_shape_bbox_max_extent_mm(shape))
+    ais.SetOwnDeviationCoefficient(coef)
+    ais.SetOwnDeviationAngle(angle)
 
 
 def _default_material() -> Graphic3d_MaterialAspect:
@@ -116,29 +291,57 @@ def _default_material() -> Graphic3d_MaterialAspect:
     return mat
 
 
-def _setup_face_boundaries(ais: AIS_ColoredShape, shape: Any) -> None:
-    """Enable black BRep edges and suppress isolines on the object's drawer."""
+_DEFAULT_MATERIAL = _default_material()
+
+
+def _configure_shape_faces(ais: AIS_ColoredShape, shape: Any, instance: ComponentInstance) -> None:
+    """Apply optional per-face colors, BRep boundaries, and iso suppression in one topology pass.
+
+    ``SetIsoOnTriangulation(False)`` on the root drawer is not enough for ``AIS_ColoredShape``:
+    per-face ``CustomAspects`` inherit their own presentation settings; without the same flags,
+    periodic surfaces (e.g. cylinders) often still show seam lines as triangulation isos.
+
+    ``SetFaceBoundaryUpperContinuity(G1)`` suppresses BRep face-boundary lines on smooth joins
+    in shaded / shaded-with-edges modes (wireframe uses a separate filtered edge layer).
+    """
     drawer = ais.Attributes()
     drawer.SetFaceBoundaryDraw(True)
     drawer.SetupOwnFaceBoundaryAspect()
     drawer.FaceBoundaryAspect().SetColor(_BLACK)
     drawer.FaceBoundaryAspect().SetWidth(2.0)
+    drawer.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
 
     no_iso = Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0)
+    no_iso_v = Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0)
     drawer.SetUIsoAspect(no_iso)
-    drawer.SetVIsoAspect(Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0))
+    drawer.SetVIsoAspect(no_iso_v)
     drawer.SetIsoOnPlane(False)
     drawer.SetIsoOnTriangulation(False)
 
+    face_colors = instance.part.face_colors
+    apply_per_face_color = face_colors is not None and instance.color_override is None
+
     exp = TopExp_Explorer(shape, TopAbs_FACE)
+    idx = 0
     while exp.More():
         face = topods.Face(exp.Current())
+        if apply_per_face_color and idx < len(face_colors):
+            fc = face_colors[idx]
+            if fc is not None:
+                ais.SetCustomColor(face, _rgba_to_quantity_color(fc))
         ca = ais.CustomAspects(face)
         ca.SetFaceBoundaryDraw(True)
         ca.SetupOwnFaceBoundaryAspect()
         ca.FaceBoundaryAspect().SetColor(_BLACK)
         ca.FaceBoundaryAspect().SetWidth(2.0)
+        ca.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
+        # Fresh aspects per face so handles are not shared across many custom drawers.
+        ca.SetUIsoAspect(Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0))
+        ca.SetVIsoAspect(Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0))
+        ca.SetIsoOnPlane(False)
+        ca.SetIsoOnTriangulation(False)
         exp.Next()
+        idx += 1
 
 
 class OccViewer:
@@ -151,6 +354,7 @@ class OccViewer:
 
         self._uuid_to_ais: dict[UUID, AIS_Shape] = {}
         self._uuid_to_instance: dict[UUID, ComponentInstance] = {}
+        self._wf_edge_overlays: dict[UUID, AIS_Shape] = {}
 
         self._hover_hilighted: list[AIS_Shape] = []
         self._ghosted_uids: set[UUID] = set()
@@ -181,12 +385,12 @@ class OccViewer:
         self._assembly = assembly
         self._uuid_to_ais.clear()
         self._uuid_to_instance.clear()
+        self._wf_edge_overlays.clear()
         self._hover_hilighted.clear()
         self._ghosted_uids.clear()
         self._selected_uids.clear()
         self._unfocus_instance()  
 
-        default_mat = _default_material()
         instance_count = 0
 
         def _walk(node: Assembly | ComponentInstance, parent_xform: np.ndarray) -> None:
@@ -198,15 +402,15 @@ class OccViewer:
                     return
 
                 ais = AIS_ColoredShape(shape)
-                ais.SetMaterial(default_mat)
+                ais.SetMaterial(_DEFAULT_MATERIAL)
 
                 vis = node.effective_visual()
                 ctx.SetColor(ais, _rgba_to_quantity_color(vis.color), False)
                 if vis.transparency > 0:
                     ctx.SetTransparency(ais, vis.transparency, False)
 
-                self._apply_face_colors(ais, shape, node)
-                _setup_face_boundaries(ais, shape)
+                _configure_shape_faces(ais, shape, node)
+                _apply_tessellation_for_shape(ais, shape)
 
                 trsf = _np_4x4_to_gp_trsf(world)
                 ctx.SetLocation(ais, TopLoc_Location(trsf))
@@ -227,28 +431,15 @@ class OccViewer:
         log.info("AIS scene: %d instances displayed", instance_count)
         self.fit_all()
 
-    @staticmethod
-    def _apply_face_colors(
-        ais: AIS_ColoredShape,
-        shape: Any,
-        node: ComponentInstance,
-    ) -> None:
-        """Apply per-face colors from the part definition if available."""
-        face_colors: list[ColorRGBA | None] | None = node.part.face_colors
-        if face_colors is None:
-            return
-        if node.color_override is not None:
-            return
-        exp = TopExp_Explorer(shape, TopAbs_FACE)
-        idx = 0
-        while exp.More():
-            if idx < len(face_colors):
-                fc = face_colors[idx]
-                if fc is not None:
-                    face = topods.Face(exp.Current())
-                    ais.SetCustomColor(face, _rgba_to_quantity_color(fc))
-            exp.Next()
-            idx += 1
+    @contextmanager
+    def _suspend_immediate_view_redraw(self) -> Iterator[None]:
+        """Defer intermediate view redraws while AIS presentations are updated."""
+        view = self._viewport.view
+        prev = view.SetImmediateUpdate(False)
+        try:
+            yield
+        finally:
+            view.SetImmediateUpdate(prev)
 
     # -- Camera / view -------------------------------------------------------
 
@@ -277,12 +468,21 @@ class OccViewer:
         ctx.ClearSelected(True)
 
     def set_orthographic(self, enabled: bool) -> None:
-        camera = self._viewport.view.Camera()
+        """Toggle projection while keeping the same apparent zoom (view-plane height)."""
+        view = self._viewport.view
+        camera = view.Camera()
+        dist = camera.Distance()
+        vd_before = camera.ViewDimensions(dist)
+        height_before = vd_before.Y()
         if enabled:
             camera.SetProjectionType(Graphic3d_Camera.Projection_Orthographic)
         else:
             camera.SetProjectionType(Graphic3d_Camera.Projection_Perspective)
-        self._viewport.view.Redraw()
+        vd_after = camera.ViewDimensions(camera.Distance())
+        h_after = vd_after.Y()
+        if h_after > 1e-12 and height_before > 0:
+            camera.SetScale(camera.Scale() * (height_before / h_after))
+        view.Redraw()
 
     def set_view_preset(self, preset: ViewPreset) -> None:
         _PRESET_MAP = {
@@ -310,25 +510,152 @@ class OccViewer:
     def resize_offscreen(self, width: int, height: int) -> None:
         pass
 
+    def _apply_face_boundary_on_instances(self, enabled: bool) -> None:
+        """Toggle BRep face boundary lines on each AIS (root + per-face custom drawers)."""
+        ctx = self._viewport.context
+        for uid, ais in self._uuid_to_ais.items():
+            ci = self._uuid_to_instance.get(uid)
+            if ci is None or ci.part.occ_shape is None:
+                continue
+            shape = ci.part.occ_shape
+            ais.Attributes().SetFaceBoundaryDraw(enabled)
+            if enabled:
+                ais.Attributes().SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
+            exp = TopExp_Explorer(shape, TopAbs_FACE)
+            while exp.More():
+                face = topods.Face(exp.Current())
+                ca = ais.CustomAspects(face)
+                ca.SetFaceBoundaryDraw(enabled)
+                if enabled:
+                    ca.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
+                exp.Next()
+            ctx.Redisplay(ais, False)
+
+    def _tear_down_custom_wireframe(self, ctx: Any) -> None:
+        """Remove seam-filtered WF overlays and restore solid appearance (transparency + display mode)."""
+        if not self._wf_edge_overlays:
+            return
+        for o in self._wf_edge_overlays.values():
+            try:
+                ctx.Erase(o, False)
+            except Exception:
+                pass
+        for uid, ais_body in self._uuid_to_ais.items():
+            ci = self._uuid_to_instance.get(uid)
+            if ci is None:
+                continue
+            vis = ci.effective_visual()
+            if vis.transparency > 0:
+                ctx.SetTransparency(ais_body, vis.transparency, False)
+            else:
+                ctx.UnsetTransparency(ais_body, False)
+            try:
+                ais_body.SetDisplayMode(AIS_Shaded)
+            except Exception:
+                pass
+
+    def _ensure_wireframe_edge_overlays(self, ctx: Any) -> None:
+        """Lazily build one non-selectable ``AIS_Shape`` (edge compound) per instance."""
+        if self._wf_edge_overlays:
+            return
+        for uid, ais_body in self._uuid_to_ais.items():
+            ci = self._uuid_to_instance.get(uid)
+            if ci is None or ci.part.occ_shape is None:
+                continue
+            comp = _seam_filtered_edge_compound(ci.part.occ_shape)
+            if comp is None:
+                log.debug(
+                    "Wireframe overlay skipped for instance %s: no edges after seam/smooth filter.",
+                    uid,
+                )
+                continue
+            wais = AIS_Shape(comp)
+            ctx.SetColor(wais, _BLACK, False)
+            ctx.SetLocation(wais, ctx.Location(ais_body))
+            try:
+                ctx.Deactivate(wais)
+            except Exception:
+                pass
+            self._wf_edge_overlays[uid] = wais
+
+    def _activate_custom_wireframe(self, ctx: Any) -> None:
+        """Wireframe via filtered edge compounds; solids stay shaded + fully transparent for picking."""
+        self._ensure_wireframe_edge_overlays(ctx)
+        for uid, ais_body in self._uuid_to_ais.items():
+            ci = self._uuid_to_instance.get(uid)
+            if ci is None:
+                continue
+            vis = ci.effective_visual()
+            overlay = self._wf_edge_overlays.get(uid)
+            if overlay is not None:
+                ctx.SetTransparency(ais_body, 1.0, False)
+                try:
+                    ais_body.SetDisplayMode(AIS_Shaded)
+                except Exception:
+                    pass
+                ctx.Display(overlay, False)
+                try:
+                    overlay.SetDisplayMode(AIS_WireFrame)
+                except Exception:
+                    pass
+                try:
+                    ctx.Deactivate(overlay)
+                except Exception:
+                    pass
+            else:
+                pname = (
+                    (ci.part.metadata.name if ci.part.metadata else None)
+                    or str(ci.part.id)
+                )
+                log.warning(
+                    "Wireframe: no filtered-edge overlay for instance %s (part=%s); "
+                    "using native AIS wireframe for this body (all topological edges).",
+                    uid,
+                    pname,
+                )
+                if vis.transparency > 0:
+                    ctx.SetTransparency(ais_body, vis.transparency, False)
+                else:
+                    ctx.UnsetTransparency(ais_body, False)
+                try:
+                    ais_body.SetDisplayMode(AIS_WireFrame)
+                except Exception:
+                    pass
+
     def set_view_mode(self, mode: ViewMode) -> None:
         ctx = self._viewport.context
         view = self._viewport.view
         drawer = ctx.DefaultDrawer()
+        wf_line = Prs3d_LineAspect(_BLACK, Aspect_TOL_SOLID, 1.5)
+
         if mode == ViewMode.SHADED:
+            self._tear_down_custom_wireframe(ctx)
             view.SetComputedMode(False)
             ctx.SetDisplayMode(AIS_Shaded, True)
             view.SetShadingModel(Graphic3d_TOSM_PBR)
             drawer.SetFaceBoundaryDraw(False)
+            self._apply_face_boundary_on_instances(False)
         elif mode == ViewMode.SHADED_WITH_EDGES:
+            self._tear_down_custom_wireframe(ctx)
             view.SetComputedMode(False)
             ctx.SetDisplayMode(AIS_Shaded, True)
             view.SetShadingModel(Graphic3d_TOSM_PBR)
             drawer.SetFaceBoundaryDraw(True)
+            self._apply_face_boundary_on_instances(True)
         elif mode == ViewMode.WIREFRAME:
             view.SetComputedMode(False)
-            ctx.SetDisplayMode(AIS_WireFrame, True)
-        elif mode == ViewMode.HLR:
-            view.SetComputedMode(True)
+            view.SetShadingModel(Graphic3d_TOSM_PBR)
+            drawer.SetFaceBoundaryDraw(False)
+            self._apply_face_boundary_on_instances(False)
+            drawer.SetWireDraw(True)
+            drawer.SetWireAspect(wf_line)
+            drawer.SetUnFreeBoundaryDraw(True)
+            drawer.SetUnFreeBoundaryAspect(wf_line)
+            drawer.SetFreeBoundaryDraw(True)
+            drawer.SetFreeBoundaryAspect(wf_line)
+            drawer.SetSeenLineAspect(wf_line)
+            ctx.SetDisplayMode(AIS_Shaded, True)
+            self._activate_custom_wireframe(ctx)
         ctx.UpdateCurrentViewer()
 
     # -- Picking (AIS detection) ---------------------------------------------
@@ -431,15 +758,27 @@ class OccViewer:
             geom_pt = Geom_CartesianPoint(pnt)
             overlay = AIS_Point(geom_pt)
             drawer = overlay.Attributes()
-            drawer.SetPointAspect(Prs3d_PointAspect(Aspect_TOM_PLUS, _SELECT_GREEN, 15.0))
+            pa = Prs3d_PointAspect(
+                Aspect_TOM_PLUS,
+                _SELECT_GREEN,
+                _SELECTION_VERTEX_MARKER_BASE,
+            )
+            drawer.SetPointAspect(pa)
             overlay.SetColor(_SELECT_GREEN)
         else:
             overlay = AIS_Shape(sub_shape)
             overlay.SetColor(_SELECT_GREEN)
             overlay.SetWidth(3.0)
 
-        ctx.SetLocation(overlay, ctx.Location(ais_obj))
+        loc = ctx.Location(ais_obj)
+        ctx.SetLocation(overlay, loc)
         ctx.Display(overlay, False)
+        if result.mode == PickMode.VERTEX:
+            world_pnt = pnt.Transformed(loc.Transformation())
+            overlay.SetTransformPersistence(
+                Graphic3d_TransformPersScaledAbove(_SELECTION_VERTEX_VIEW_SCALE, world_pnt),
+            )
+            ctx.Redisplay(overlay, False)
         ctx.Deactivate(overlay)
         self._selection_overlay = overlay
         ctx.UpdateCurrentViewer()
@@ -470,25 +809,20 @@ class OccViewer:
             ctx.Erase(ais, False)
         ctx.UpdateCurrentViewer()
 
-    _GHOST_COLOR = Quantity_Color(0.98, 0.98, 0.98, Quantity_TOC_sRGB)
+    # Ghosting only adjusts transparency so presentations are not rebuilt
+    # (no ClearCustomAspects / Redisplay per part).
+    _GHOST_TRANSPARENCY = 0.85
 
-    def _restore_instance_appearance(self, uid: UUID) -> None:
-        """Restore original color, per-face colors, and black boundaries."""
+    def _restore_instance_transparency(self, uid: UUID) -> None:
+        """Clear ghost transparency and re-apply the instance's model transparency."""
         ais = self._uuid_to_ais.get(uid)
         ci = self._uuid_to_instance.get(uid)
-        if ais is None or ci is None or ci.part.occ_shape is None:
+        if ais is None or ci is None:
             return
         ctx = self._viewport.context
-        shape = ci.part.occ_shape
-        vis = ci.effective_visual()
-
-        ais.SetColor(_rgba_to_quantity_color(vis.color))
-        ais.SetMaterial(_default_material())
-        self._apply_face_colors(ais, shape, ci)
-        _setup_face_boundaries(ais, shape)
-        ctx.Redisplay(ais, False)
-        if vis.transparency > 0:
-            ctx.SetTransparency(ais, vis.transparency, False)
+        orig_t = ci.effective_visual().transparency
+        if orig_t > 0:
+            ctx.SetTransparency(ais, orig_t, False)
         else:
             ctx.UnsetTransparency(ais, False)
 
@@ -496,19 +830,18 @@ class OccViewer:
         ctx = self._viewport.context
         newly_ghosted = ghosted_ids - self._ghosted_uids
         newly_restored = self._ghosted_uids - ghosted_ids
+        if not newly_ghosted and not newly_restored:
+            return
 
-        for uid in newly_ghosted:
-            ais = self._uuid_to_ais.get(uid)
-            if ais is None:
-                continue
-            ais.ClearCustomAspects()
-            ais.Attributes().SetFaceBoundaryDraw(False)
-            ais.SetColor(self._GHOST_COLOR)
-            ctx.Redisplay(ais, False)
-            ctx.SetTransparency(ais, 0.85, False)
+        with self._suspend_immediate_view_redraw():
+            for uid in newly_ghosted:
+                ais = self._uuid_to_ais.get(uid)
+                if ais is None:
+                    continue
+                ctx.SetTransparency(ais, self._GHOST_TRANSPARENCY, False)
 
-        for uid in newly_restored:
-            self._restore_instance_appearance(uid)
+            for uid in newly_restored:
+                self._restore_instance_transparency(uid)
 
         self._ghosted_uids = set(ghosted_ids)
         ctx.UpdateCurrentViewer()
@@ -618,9 +951,19 @@ class OccViewer:
                             kw["edge_index"] = index
                         elif pick_mode == PickMode.VERTEX:
                             kw["vertex_index"] = index
+                        edge_curve_type: str | None = None
+                        edge_length_mm: float | None = None
+                        if pick_mode == PickMode.EDGE:
+                            ci = self._uuid_to_instance.get(self._focused_uid)
+                            if ci is not None:
+                                edge_curve_type, edge_length_mm = _edge_geometry_for_pick(
+                                    ci.part, index,
+                                )
                         return PickResult(
                             mode=pick_mode,
                             instance_id=self._focused_uid,
+                            edge_curve_type=edge_curve_type,
+                            edge_length_mm=edge_length_mm,
                             **kw,
                         )
             if owner.HasSelectable():
@@ -661,6 +1004,10 @@ class OccViewer:
         """Remove the current sub-shape selection overlay from the scene."""
         if self._selection_overlay is not None:
             try:
+                self._selection_overlay.SetTransformPersistence(None)
+            except Exception:
+                pass
+            try:
                 self._viewport.context.Remove(self._selection_overlay, False)
             except Exception:
                 pass
@@ -692,11 +1039,28 @@ class OccViewer:
 
     # -- Edge / boundary resolution ------------------------------------------
 
-    def resolve_brep_edge_index(self, part: PartDefinition, boundary_edge_index: int) -> int | None:
-        return None
+    def resolve_brep_edge_index(self, part: PartDefinition, edge_pick_index: int) -> int | None:
+        """Map viewport edge index to ``part.brep.edges`` list index (both follow MapShapes order)."""
+        edges = part.brep.edges
+        if edge_pick_index < 0 or edge_pick_index >= len(edges):
+            return None
+        e = edges[edge_pick_index]
+        if e.occ_index != edge_pick_index:
+            for i, ed in enumerate(edges):
+                if ed.occ_index == edge_pick_index:
+                    return i
+            return None
+        return edge_pick_index
 
-    def get_boundary_polyline(self, part: PartDefinition, boundary_edge_index: int) -> list[Point3] | None:
-        return None
+    def get_boundary_polyline(self, part: PartDefinition, edge_pick_index: int) -> list[Point3] | None:
+        """Return sampled edge polyline in part-local mm, or None if unknown."""
+        idx = self.resolve_brep_edge_index(part, edge_pick_index)
+        if idx is None:
+            return None
+        poly = part.brep.edges[idx].polyline
+        if not poly:
+            return None
+        return list(poly)
 
     def project_world_to_screen(self, world_pos: Point3) -> tuple[float, float] | None:
         view = self._viewport.view
@@ -768,6 +1132,7 @@ class OccViewer:
         self._vertex_map = None
         self._uuid_to_ais.clear()
         self._uuid_to_instance.clear()
+        self._wf_edge_overlays.clear()
         self._hover_hilighted.clear()
         self._ghosted_uids.clear()
         self._selected_uids.clear()

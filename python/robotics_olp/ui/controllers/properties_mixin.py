@@ -128,13 +128,21 @@ class PropertiesMixin:
         elif result.mode == PickMode.FACE and result.face_index is not None:
             self._build_face_properties(instance, result.face_index)
         elif result.mode == PickMode.EDGE and result.edge_index is not None:
-            self._build_edge_properties(instance, result.edge_index)
+            self._build_edge_properties(instance, result)
         elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
             self._build_vertex_properties(instance, result.vertex_index)
 
         status = f"Picked: {result.mode.name}"
         if result.face_index is not None:
             status += f" face {result.face_index}"
+        if result.edge_index is not None:
+            status += f" edge {result.edge_index}"
+            if result.edge_curve_type:
+                status += f" ({result.edge_curve_type})"
+            if result.edge_length_mm is not None:
+                status += f" {self._fmt(result.edge_length_mm, 3, 'mm')}"
+        if result.vertex_index is not None:
+            status += f" vertex {result.vertex_index}"
         self._window.widget.statusBar().showMessage(status, 5000)
 
     def _build_instance_properties(self, instance: ComponentInstance | None) -> None:
@@ -213,23 +221,38 @@ class PropertiesMixin:
     def _build_edge_properties(
         self,
         instance: ComponentInstance | None,
-        edge_index: int,
+        result: PickResult,
     ) -> None:
-        """Build Geometry section for edge."""
+        """Build Geometry section for edge (B-Rep curve type, length, optional radius)."""
+        edge_index = result.edge_index
+        if edge_index is None:
+            return
         section = PropertySection("Geometry")
         if instance is None:
             section.add_row("Edge", f"#{edge_index}")
             self._window.property_panel.add_section(section)
             return
+
+        curve_label = result.edge_curve_type
+        length_val = result.edge_length_mm
+        radius: float | None = None
         brep_idx = self._viewer.resolve_brep_edge_index(instance.part, edge_index)
         if brep_idx is not None and brep_idx < len(instance.part.brep.edges):
             edge = instance.part.brep.edges[brep_idx]
-            section.add_row("Curve Type", edge.curve_type)
-            section.add_row("Length", self._fmt(edge.length, 3, "mm"))
-            if edge.radius is not None:
-                section.add_row("Radius", self._fmt(edge.radius, 3, "mm"))
-        else:
-            section.add_row("Edge", f"#{edge_index} (no B-Rep match)")
+            if curve_label is None:
+                curve_label = edge.curve_type.value
+            if length_val is None:
+                length_val = edge.length
+            radius = edge.radius
+
+        if curve_label is not None:
+            section.add_row("Curve Type", curve_label)
+        if length_val is not None:
+            section.add_row("Length", self._fmt(length_val, 3, "mm"))
+        if radius is not None:
+            section.add_row("Radius", self._fmt(radius, 3, "mm"))
+        if curve_label is None and length_val is None:
+            section.add_row("Edge", f"#{edge_index} (no B-Rep data)")
         self._window.property_panel.add_section(section)
 
     def _build_vertex_properties(

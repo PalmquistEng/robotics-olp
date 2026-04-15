@@ -286,6 +286,7 @@ class MainController(
 
         self._progress_dialog.set_message("Preparing 3D view\u2026")
         self._viewer.load_assembly(self._assembly)
+        self._viewer.set_view_mode(self._view_mode)
         self._measurement_points_list.clear()
         self._snap_resolver_instance.clear_lock()
         self._viewer.fit_all()
@@ -342,13 +343,6 @@ class MainController(
         mode = self._resolve_enum(action.data(), ViewMode)
         if mode is not None:
             self._view_mode = mode
-            if mode == ViewMode.HLR:
-                self._visibility_mode = VisibilityMode.NORMAL
-                self._inspection_mode = InspectionMode.OFF
-                self._viewer.set_isolated_instances(None)
-                self._viewer.set_ghosted_instances(set())
-                self._viewer.set_inspection_mode(InspectionMode.OFF, None)
-                self._update_isolate_ui()
             self._viewer.set_view_mode(mode)
             self._window.widget.statusBar().showMessage(
                 f"View mode: {action.text()}", 3000

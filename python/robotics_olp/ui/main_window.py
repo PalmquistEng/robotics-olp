@@ -158,7 +158,6 @@ class MainWindow:
             (ViewMode.SHADED, "Shaded"),
             (ViewMode.SHADED_WITH_EDGES, "Shaded with Edges"),
             (ViewMode.WIREFRAME, "Wireframe"),
-            (ViewMode.HLR, "Hidden Line Removed"),
         ]:
             action = QAction(label, self._window)
             action.setCheckable(True)

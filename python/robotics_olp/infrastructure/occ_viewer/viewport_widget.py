@@ -20,6 +20,7 @@ import math
 
 from OCC.Core.AIS import AIS_WireFrame
 from OCC.Core.Aspect import Aspect_TOHM_COLOR, Aspect_TOL_SOLID
+from OCC.Core.GeomAbs import GeomAbs_Shape
 from OCC.Core.Graphic3d import (
     Graphic3d_RM_RASTERIZATION,
     Graphic3d_RTM_BLEND_OIT,
@@ -121,6 +122,7 @@ class OccViewport(QWidget):
         fba = drawer.FaceBoundaryAspect()
         fba.SetColor(black)
         fba.SetWidth(2.0)
+        drawer.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
 
         no_iso = Prs3d_IsoAspect(black, Aspect_TOL_SOLID, 1.0, 0)
         drawer.SetUIsoAspect(no_iso)
@@ -146,6 +148,7 @@ class OccViewport(QWidget):
             style.SetVIsoAspect(Prs3d_IsoAspect(hover_color, Aspect_TOL_SOLID, 1.0, 0))
             style.SetIsoOnPlane(False)
             style.SetIsoOnTriangulation(False)
+            style.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
 
         for hl_type in (
             Prs3d_TypeOfHighlight_Selected,
@@ -156,6 +159,7 @@ class OccViewport(QWidget):
             style.SetColor(hover_color)
             style.SetTransparency(1.0)
             style.SetDisplayMode(-1)
+            style.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
 
     def _configure_rendering(self) -> None:
         """Set up high-quality rendering: PBR shading, MSAA, lighting."""

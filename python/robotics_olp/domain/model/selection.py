@@ -42,7 +42,6 @@ class ViewMode(Enum):
     SHADED = 0  # Mesh visible, edges hidden
     SHADED_WITH_EDGES = 1  # Mesh visible, edges visible (default)
     WIREFRAME = 2  # Mesh hidden, edges visible (see-through)
-    HLR = 3  # Hidden line removed: depth-only mesh, visible edges only
 
 
 class ProjectionMode(str, Enum):
@@ -88,3 +87,6 @@ class PickResult(StrictBaseModel):
     face_index: int | None = None
     edge_index: int | None = None
     vertex_index: int | None = None
+    # Filled for EDGE picks when B-Rep data is available (same index order as OCC MapShapes).
+    edge_curve_type: str | None = None
+    edge_length_mm: float | None = None
