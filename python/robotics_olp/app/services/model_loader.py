@@ -10,6 +10,7 @@ Supported formats:
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 from robotics_olp.config.models import CadConfig
@@ -53,10 +54,18 @@ def load_model(
     ext = path.suffix.lower()
 
     if ext in _STEP_EXTENSIONS:
+        t0 = time.perf_counter()
         assembly = load_step_as_assembly(file_path, progress=progress)
+        t1 = time.perf_counter()
         if progress is not None:
             progress("Finalizing import\u2026")
         _attach_step_metadata(assembly, path)
+        t2 = time.perf_counter()
+        _log.info(
+            "Import timing (STEP): xcaf_read=%.3fs finalize_metadata=%.3fs",
+            t1 - t0,
+            t2 - t1,
+        )
         return assembly
 
     if ext in _IGES_EXTENSIONS:
@@ -155,6 +164,7 @@ def _load_iges_as_assembly(
     counters: dict[BodyTopology, int] = {}
     total_bodies = len(bodies)
 
+    t_parts = time.perf_counter()
     for idx, (body, colors, topology) in enumerate(
         zip(bodies, body_face_colors, body_topologies), 1,
     ):
@@ -177,10 +187,19 @@ def _load_iges_as_assembly(
         )
         nodes.append(ComponentInstance(name=name, part=part))
 
+    t_after_parts = time.perf_counter()
+    _log.info(
+        "Import timing (IGES): build_part_from_shape_loop=%.3fs parts=%d",
+        t_after_parts - t_parts,
+        total_bodies,
+    )
+
     if progress is not None:
         progress("Finalizing import\u2026")
     assembly = Assembly(name=path.stem, nodes=nodes)
+    t_meta0 = time.perf_counter()
     _attach_iges_metadata(assembly, path)
+    _log.info("Import timing (IGES): finalize_metadata=%.3fs", time.perf_counter() - t_meta0)
     return assembly
 
 

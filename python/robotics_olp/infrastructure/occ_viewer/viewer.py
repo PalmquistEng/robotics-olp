@@ -1,4 +1,4 @@
-"""AIS-backed viewer: displays OCC shapes via AIS_ColoredShape with per-face colors.
+"""AIS-backed viewer: displays OCC shapes via AIS_Shape or AIS_ColoredShape (per-face colors).
 
 Provides the public API that MainController and its mixins expect.
 """
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Iterator
 from uuid import UUID
@@ -21,10 +22,8 @@ from OCC.Core.Graphic3d import (
     Graphic3d_TOSM_PBR,
     Graphic3d_TransformPersScaledAbove,
 )
-from OCC.Core.Bnd import Bnd_Box
 from OCC.Core.BRep import BRep_Builder, BRep_Tool
 from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
-from OCC.Core.BRepBndLib import brepbndlib
 from OCC.Core.BRepTools import breptools
 from OCC.Core.Geom import Geom_CartesianPoint
 from OCC.Core.GeomAbs import GeomAbs_Shape
@@ -74,6 +73,38 @@ log = logging.getLogger(__name__)
 def _rgba_to_quantity_color(rgba: tuple[float, ...]) -> Quantity_Color:
     """Convert an sRGB RGBA tuple (0-1) to OCC Quantity_Color (sRGB)."""
     return Quantity_Color(rgba[0], rgba[1], rgba[2], Quantity_TOC_sRGB)
+
+
+def _rgba_almost_equal(a: tuple[float, ...], b: tuple[float, ...], *, eps: float = 1e-5) -> bool:
+    """Float-safe RGBA equality (STEP / OCC may differ in the last bits)."""
+    if len(a) < 4 or len(b) < 4:
+        return False
+    return all(abs(float(a[i]) - float(b[i])) <= eps for i in range(4))
+
+
+def _face_color_palette_degenerate(
+    node: ComponentInstance,
+) -> tuple[float, float, float, float] | None:
+    """If ``face_colors`` exists and every face resolves to one RGBA, return it; else ``None``.
+
+    ``None`` in ``face_colors`` uses ``effective_visual().color`` (same rule as ``AIS_ColoredShape``
+    unset faces). When all faces share one resolved color, ``AIS_Shape`` + ``SetColor`` matches
+    ``AIS_ColoredShape`` without an O(faces) loop — including the case where that color differs
+    from ``part.visual.color`` (shape default wins in ``_resolve_part_color`` but every face is
+    explicitly the same XCAF color).
+    """
+    fc_list = node.part.face_colors
+    if fc_list is None or len(fc_list) == 0:
+        return None
+    base = node.effective_visual().color
+    ref: tuple[float, ...] | None = None
+    for fc in fc_list:
+        resolved: tuple[float, ...] = fc if fc is not None else base
+        if ref is None:
+            ref = resolved
+        elif not _rgba_almost_equal(resolved, ref):
+            return None
+    return ref
 
 
 def _np_4x4_to_gp_trsf(mat: np.ndarray) -> gp_Trsf:
@@ -246,39 +277,6 @@ def _seam_filtered_edge_compound(shape: Any) -> Any | None:
     return compound
 
 
-def _shape_bbox_max_extent_mm(shape: Any) -> float:
-    """Largest axis-aligned extent of this solid in part-local mm."""
-    box = Bnd_Box()
-    brepbndlib.Add(shape, box)
-    if box.IsVoid():
-        return 500.0
-    cmin = box.CornerMin()
-    cmax = box.CornerMax()
-    dx = abs(cmax.X() - cmin.X())
-    dy = abs(cmax.Y() - cmin.Y())
-    dz = abs(cmax.Z() - cmin.Z())
-    return float(max(dx, dy, dz))
-
-
-def _tessellation_params_for_extent_mm(extent_mm: float) -> tuple[float, float]:
-    """Deviation coefficient and angle (rad) – same coefficient tiers as the viewport default drawer."""
-    if extent_mm < 100.0:
-        coef = 0.0005
-    elif extent_mm < 1000.0:
-        coef = 0.001
-    else:
-        coef = 0.005
-    angle = math.radians(2.5)
-    return coef, angle
-
-
-def _apply_tessellation_for_shape(ais: AIS_ColoredShape, shape: Any) -> None:
-    """Set per-instance AIS tessellation from this shape's bounds (not the whole scene)."""
-    coef, angle = _tessellation_params_for_extent_mm(_shape_bbox_max_extent_mm(shape))
-    ais.SetOwnDeviationCoefficient(coef)
-    ais.SetOwnDeviationAngle(angle)
-
-
 def _default_material() -> Graphic3d_MaterialAspect:
     """CAD-viewer PBR material: smooth plastic with visible specular highlights."""
     mat = Graphic3d_MaterialAspect()
@@ -294,38 +292,44 @@ def _default_material() -> Graphic3d_MaterialAspect:
 _DEFAULT_MATERIAL = _default_material()
 
 
-def _configure_shape_faces(ais: AIS_ColoredShape, shape: Any, instance: ComponentInstance) -> None:
-    """Apply optional per-face colors, BRep boundaries, and iso suppression in one topology pass.
-
-    ``SetIsoOnTriangulation(False)`` on the root drawer is not enough for ``AIS_ColoredShape``:
-    per-face ``CustomAspects`` inherit their own presentation settings; without the same flags,
-    periodic surfaces (e.g. cylinders) often still show seam lines as triangulation isos.
-
-    ``SetFaceBoundaryUpperContinuity(G1)`` suppresses BRep face-boundary lines on smooth joins
-    in shaded / shaded-with-edges modes (wireframe uses a separate filtered edge layer).
-    """
-    drawer = ais.Attributes()
+def _setup_root_face_boundary_and_iso(drawer: Any) -> tuple[Any, Any]:
+    """Black BRep boundaries, G1 suppression, zero isolines on a ``Prs3d_Drawer`` (root or custom)."""
     drawer.SetFaceBoundaryDraw(True)
     drawer.SetupOwnFaceBoundaryAspect()
     drawer.FaceBoundaryAspect().SetColor(_BLACK)
     drawer.FaceBoundaryAspect().SetWidth(2.0)
     drawer.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
-
     no_iso = Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0)
     no_iso_v = Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0)
     drawer.SetUIsoAspect(no_iso)
     drawer.SetVIsoAspect(no_iso_v)
     drawer.SetIsoOnPlane(False)
     drawer.SetIsoOnTriangulation(False)
+    return no_iso, no_iso_v
+
+
+def _configure_uniform_ais_shape(ais: AIS_Shape) -> None:
+    """Bodies without per-face XCAF colors: root drawer only (no O(faces) ``CustomAspects`` loop)."""
+    _setup_root_face_boundary_and_iso(ais.Attributes())
+
+
+def _configure_colored_shape_faces(ais: AIS_ColoredShape, shape: Any, instance: ComponentInstance) -> None:
+    """Per-face colors + iso/boundary on each face (required for ``AIS_ColoredShape`` seam behaviour).
+
+    ``SetIsoOnTriangulation(False)`` on the root drawer is not enough for ``AIS_ColoredShape``:
+    per-face ``CustomAspects`` inherit their own presentation settings; without the same flags,
+    periodic surfaces (e.g. cylinders) often still show seam lines as triangulation isos.
+    """
+    drawer = ais.Attributes()
+    no_iso, no_iso_v = _setup_root_face_boundary_and_iso(drawer)
 
     face_colors = instance.part.face_colors
-    apply_per_face_color = face_colors is not None and instance.color_override is None
 
     exp = TopExp_Explorer(shape, TopAbs_FACE)
     idx = 0
     while exp.More():
         face = topods.Face(exp.Current())
-        if apply_per_face_color and idx < len(face_colors):
+        if instance.color_override is None and idx < len(face_colors):
             fc = face_colors[idx]
             if fc is not None:
                 ais.SetCustomColor(face, _rgba_to_quantity_color(fc))
@@ -335,9 +339,8 @@ def _configure_shape_faces(ais: AIS_ColoredShape, shape: Any, instance: Componen
         ca.FaceBoundaryAspect().SetColor(_BLACK)
         ca.FaceBoundaryAspect().SetWidth(2.0)
         ca.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
-        # Fresh aspects per face so handles are not shared across many custom drawers.
-        ca.SetUIsoAspect(Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0))
-        ca.SetVIsoAspect(Prs3d_IsoAspect(_BLACK, Aspect_TOL_SOLID, 1.0, 0))
+        ca.SetUIsoAspect(no_iso)
+        ca.SetVIsoAspect(no_iso_v)
         ca.SetIsoOnPlane(False)
         ca.SetIsoOnTriangulation(False)
         exp.Next()
@@ -379,6 +382,7 @@ class OccViewer:
     # -- Assembly loading (the critical path) --------------------------------
 
     def load_assembly(self, assembly: Assembly) -> None:
+        t0 = time.perf_counter()
         ctx = self._viewport.context
         ctx.EraseAll(False)
 
@@ -391,26 +395,47 @@ class OccViewer:
         self._selected_uids.clear()
         self._unfocus_instance()  
 
+        t_after_setup = time.perf_counter()
         instance_count = 0
+        colored_shape_count = 0
 
         def _walk(node: Assembly | ComponentInstance, parent_xform: np.ndarray) -> None:
-            nonlocal instance_count
+            nonlocal instance_count, colored_shape_count
             if isinstance(node, ComponentInstance):
                 world = parent_xform @ node.transform
                 shape = node.part.occ_shape
                 if shape is None:
                     return
 
-                ais = AIS_ColoredShape(shape)
+                fc_list = node.part.face_colors
+                uniform_face_rgba: tuple[float, float, float, float] | None = None
+                if fc_list and node.color_override is None:
+                    uniform_face_rgba = _face_color_palette_degenerate(node)
+                use_per_face = (
+                    fc_list is not None
+                    and len(fc_list) > 0
+                    and node.color_override is None
+                    and uniform_face_rgba is None
+                )
+                if use_per_face:
+                    ais = AIS_ColoredShape(shape)
+                else:
+                    ais = AIS_Shape(shape)
                 ais.SetMaterial(_DEFAULT_MATERIAL)
 
                 vis = node.effective_visual()
-                ctx.SetColor(ais, _rgba_to_quantity_color(vis.color), False)
+                display_rgba = uniform_face_rgba if uniform_face_rgba is not None else vis.color
+                ctx.SetColor(ais, _rgba_to_quantity_color(display_rgba), False)
                 if vis.transparency > 0:
                     ctx.SetTransparency(ais, vis.transparency, False)
 
-                _configure_shape_faces(ais, shape, node)
-                _apply_tessellation_for_shape(ais, shape)
+                if use_per_face:
+                    _configure_colored_shape_faces(ais, shape, node)
+                    colored_shape_count += 1
+                else:
+                    _configure_uniform_ais_shape(ais)
+                # Shapes are already BRepMeshed during import (mesh_shape). Do not set a stricter
+                # per-AIS deviation here — OCCT will otherwise retriangulate on Display (very slow).
 
                 trsf = _np_4x4_to_gp_trsf(world)
                 ctx.SetLocation(ais, TopLoc_Location(trsf))
@@ -425,11 +450,25 @@ class OccViewer:
                 for child in node.nodes:
                     _walk(child, parent_xform)
 
-        _walk(assembly, np.eye(4, dtype=np.float64))
+        with self._suspend_immediate_view_redraw():
+            _walk(assembly, np.eye(4, dtype=np.float64))
+        t_after_walk = time.perf_counter()
         ctx.UpdateCurrentViewer()
+        t_done = time.perf_counter()
 
-        log.info("AIS scene: %d instances displayed", instance_count)
-        self.fit_all()
+        log.info(
+            "AIS scene: %d instances displayed (%d multi-color AIS_ColoredShape, %d uniform AIS_Shape)",
+            instance_count,
+            colored_shape_count,
+            instance_count - colored_shape_count,
+        )
+        log.info(
+            "load_assembly timing: erase=%.3fs walk+display=%.3fs update_viewer=%.3fs (instances=%d)",
+            t_after_setup - t0,
+            t_after_walk - t_after_setup,
+            t_done - t_after_walk,
+            instance_count,
+        )
 
     @contextmanager
     def _suspend_immediate_view_redraw(self) -> Iterator[None]:
@@ -521,14 +560,15 @@ class OccViewer:
             ais.Attributes().SetFaceBoundaryDraw(enabled)
             if enabled:
                 ais.Attributes().SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
-            exp = TopExp_Explorer(shape, TopAbs_FACE)
-            while exp.More():
-                face = topods.Face(exp.Current())
-                ca = ais.CustomAspects(face)
-                ca.SetFaceBoundaryDraw(enabled)
-                if enabled:
-                    ca.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
-                exp.Next()
+            if isinstance(ais, AIS_ColoredShape):
+                exp = TopExp_Explorer(shape, TopAbs_FACE)
+                while exp.More():
+                    face = topods.Face(exp.Current())
+                    ca = ais.CustomAspects(face)
+                    ca.SetFaceBoundaryDraw(enabled)
+                    if enabled:
+                        ca.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
+                    exp.Next()
             ctx.Redisplay(ais, False)
 
     def _tear_down_custom_wireframe(self, ctx: Any) -> None:
@@ -622,7 +662,7 @@ class OccViewer:
                 except Exception:
                     pass
 
-    def set_view_mode(self, mode: ViewMode) -> None:
+    def set_view_mode(self, mode: ViewMode, *, from_load: bool = False) -> None:
         ctx = self._viewport.context
         view = self._viewport.view
         drawer = ctx.DefaultDrawer()
@@ -641,7 +681,9 @@ class OccViewer:
             ctx.SetDisplayMode(AIS_Shaded, True)
             view.SetShadingModel(Graphic3d_TOSM_PBR)
             drawer.SetFaceBoundaryDraw(True)
-            self._apply_face_boundary_on_instances(True)
+            # load_assembly already enabled boundaries (per-face for AIS_ColoredShape, root for AIS_Shape).
+            if not from_load:
+                self._apply_face_boundary_on_instances(True)
         elif mode == ViewMode.WIREFRAME:
             view.SetComputedMode(False)
             view.SetShadingModel(Graphic3d_TOSM_PBR)

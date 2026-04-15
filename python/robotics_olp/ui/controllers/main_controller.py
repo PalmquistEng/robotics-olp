@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from enum import Enum
 from typing import TYPE_CHECKING, TypeVar
 
@@ -38,6 +40,8 @@ from robotics_olp.ui.controllers.viewport_context_mixin import ViewportContextMe
 if TYPE_CHECKING:
     from robotics_olp.infrastructure.occ_viewer.viewer import OccViewer
     from robotics_olp.ui.main_window import MainWindow
+
+log = logging.getLogger(__name__)
 
 
 class MainController(
@@ -280,16 +284,31 @@ class MainController(
             self._cleanup_loader()
             return
 
+        t0 = time.perf_counter()
         self._progress_dialog.set_message("Building assembly tree\u2026")
         self._assembly = assembly
         self._build_tree()
+        t_tree = time.perf_counter()
 
         self._progress_dialog.set_message("Preparing 3D view\u2026")
         self._viewer.load_assembly(self._assembly)
-        self._viewer.set_view_mode(self._view_mode)
+        t_load = time.perf_counter()
+        self._viewer.set_view_mode(self._view_mode, from_load=True)
+        t_mode = time.perf_counter()
         self._measurement_points_list.clear()
         self._snap_resolver_instance.clear_lock()
         self._viewer.fit_all()
+        t_fit = time.perf_counter()
+
+        log.info(
+            "Post-import UI timing: assembly_tree=%.3fs viewer.load_assembly=%.3fs "
+            "set_view_mode=%.3fs fit_all=%.3fs total=%.3fs",
+            t_tree - t0,
+            t_load - t_tree,
+            t_mode - t_load,
+            t_fit - t_mode,
+            t_fit - t0,
+        )
 
         self._cleanup_loader()
         self._window.widget.statusBar().showMessage(
