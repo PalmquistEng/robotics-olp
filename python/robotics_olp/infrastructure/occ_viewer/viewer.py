@@ -14,13 +14,14 @@ from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopTools import TopTools_IndexedMapOfShape
 from OCC.Core.gp import gp_Pnt
 
-from robotics_olp.config.models import ViewerHighlightConfig
+from robotics_olp.config.models import ViewerHighlightConfig, ViewerOriginAxesConfig
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.poi import POIGeometryCache
 from robotics_olp.domain.model.selection import PickResult, ViewMode
 from robotics_olp.infrastructure.occ_viewer.scene_controller import OccSceneController
 from robotics_olp.infrastructure.occ_viewer.vertex_marker import replace_vertex_cross_shape
 from robotics_olp.infrastructure.occ_viewer.viewer_ais_integration import OccViewerAisIntegrationMixin
+from robotics_olp.infrastructure.occ_viewer.viewer_coordinate_system import OccViewerCoordinateSystemMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_highlight import OccViewerHighlightMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_lifecycle import OccViewerLifecycleMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_load import OccViewerLoadMixin
@@ -42,6 +43,7 @@ class OccViewer(
     OccViewerViewMixin,
     OccViewerPickingMixin,
     OccViewerHighlightMixin,
+    OccViewerCoordinateSystemMixin,
     OccViewerVisibilityMixin,
     OccViewerStubsMixin,
     OccViewerScreenGeometryMixin,
@@ -55,9 +57,12 @@ class OccViewer(
         self,
         viewport: OccViewport,
         highlight: ViewerHighlightConfig | None = None,
+        scene_axes: ViewerOriginAxesConfig | None = None,
     ) -> None:
         self._viewport = viewport
         self._highlight = highlight if highlight is not None else ViewerHighlightConfig()
+        self._scene_axes_config = scene_axes if scene_axes is not None else ViewerOriginAxesConfig()
+        self._scene_csys_trihedron: object | None = None
         self._poi_cache = POIGeometryCache()
         self._assembly: Assembly | None = None
 
@@ -154,5 +159,6 @@ class OccViewer(
                 touched = True
             except Exception:
                 log.debug("refresh_vertex_marker_scale failed", exc_info=True)
+        self._scene_csys_refresh_scale()
         if touched:
             ctx.UpdateCurrentViewer()

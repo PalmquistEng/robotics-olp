@@ -86,10 +86,11 @@ class ViewerGridConfig(StrictBaseModel):
 
 
 class ViewerOriginAxesConfig(StrictBaseModel):
-    """RGB axis indicator at the world origin (X=red, Y=green, Z=blue)."""
+    """Scene XYZ triad at world origin (assembly) or at the isolated instance (isolate mode)."""
 
-    length: float = 80.0  # Axis arrow length (mm)
-    thickness: float = 2.0  # Screen-space pixel width
+    enabled: bool = True
+    length: float = 80.0  # Base axis length (mm); scales with camera distance
+    thickness: float = 3.5  # Screen-space pixel width (AIS_Trihedron datum axes)
     x_color: ColorRGBA = (0.85, 0.15, 0.15, 1.0)
     y_color: ColorRGBA = (0.15, 0.70, 0.15, 1.0)
     z_color: ColorRGBA = (0.15, 0.30, 0.85, 1.0)

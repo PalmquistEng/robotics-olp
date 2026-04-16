@@ -81,6 +81,7 @@ class OccViewerPickingMixin:
             return
         self._unfocus_instance()
         if uid is None:
+            self._update_scene_coordinate_axes()
             return
         ais = self._uuid_to_ais.get(uid)
         ci = self._uuid_to_instance.get(uid)
@@ -98,6 +99,7 @@ class OccViewerPickingMixin:
         self._edge_map = build_shape_index_map(shape, TopAbs_EDGE)
         self._vertex_map = build_shape_index_map(shape, TopAbs_VERTEX)
         self._apply_pick_pixel_tolerance(topology=True)
+        self._update_scene_coordinate_axes()
 
     def _unfocus_instance(self) -> None:
         """Restore whole-shape selection mode on the previously focused instance."""

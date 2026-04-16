@@ -31,6 +31,7 @@ class OccViewerLoadMixin:
         t0 = time.perf_counter()
         ctx = self._viewport.context
         ctx.EraseAll(False)
+        self._scene_csys_trihedron = None
         self._selection_overlay = None
         self._selection_topology_key = None
         self._hover_applied_key = None
@@ -108,6 +109,7 @@ class OccViewerLoadMixin:
             _walk(assembly, np.eye(4, dtype=np.float64))
         t_after_walk = time.perf_counter()
         ctx.UpdateCurrentViewer()
+        self._update_scene_coordinate_axes()
         t_done = time.perf_counter()
 
         log.info(

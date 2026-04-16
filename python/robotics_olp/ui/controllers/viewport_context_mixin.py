@@ -59,7 +59,9 @@ class ViewportContextMenuMixin:
         )
         show_all_visible = getattr(self, "_visibility_mode", None) == VisibilityMode.ISOLATED
 
-        menu = QMenu(viewport)
+        # Parent must be a top-level window (e.g. QMainWindow), not the native
+        # viewport widget — otherwise Qt warns: QWidgetWindow must be a top level window.
+        menu = QMenu(self._window.widget)
 
         if is_root:
             if show_all_visible:
@@ -112,7 +114,7 @@ class ViewportContextMenuMixin:
 
         show_all_visible = getattr(self, "_visibility_mode", None) == VisibilityMode.ISOLATED
 
-        menu = QMenu(viewport)
+        menu = QMenu(self._window.widget)
         if show_all_visible:
             menu.addAction("Show All", lambda: self._dispatch_selection_event(
                 SelectionEvent(type=EventType.TREE_SHOW_ALL),

@@ -70,6 +70,7 @@ class OccViewerVisibilityMixin:
                 ctx.Erase(ais, False)
         self._sync_wireframe_overlay_visibility()
         ctx.UpdateCurrentViewer()
+        self._update_scene_coordinate_axes()
 
     def set_inspection_mode(self, mode: InspectionMode, active_id: UUID | None) -> None:
         if mode == InspectionMode.ON and active_id is not None:

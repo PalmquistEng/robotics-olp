@@ -5,6 +5,7 @@ class OccViewerLifecycleMixin:
     """Cleanup when the viewer is discarded."""
 
     def shutdown(self) -> None:
+        self._scene_csys_remove()
         self._clear_hover_hilight()
         self._clear_selection_overlay()
         self._focused_uid = None
