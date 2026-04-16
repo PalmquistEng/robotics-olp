@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from enum import Enum
+from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 E = TypeVar("E", bound=Enum)
@@ -160,6 +161,22 @@ class MainController(
         tree.installEventFilter(self)
         tree.viewport().installEventFilter(self)
         tree.setItemDelegate(TreeDelegate(tree))
+        icons_dir = Path(__file__).resolve().parent.parent / "icons"
+        eye_svg = icons_dir / "eye.svg"
+        eye_closed_svg = icons_dir / "eye_closed.svg"
+        indicator_qss = ""
+        if eye_svg.is_file() and eye_closed_svg.is_file():
+            # QSS resolves `file:` URLs incorrectly (cwd + "file:/..."). Use a
+            # normal absolute path in url("...") instead.
+            def _qss_image_url(p: Path) -> str:
+                s = p.resolve().as_posix().replace('"', '\\"')
+                return f'url("{s}")'
+
+            indicator_qss = (
+                "QTreeView::indicator { width: 18px; height: 18px; }"
+                f"QTreeView::indicator:checked {{ image: {_qss_image_url(eye_svg)}; }}"
+                f"QTreeView::indicator:unchecked {{ image: {_qss_image_url(eye_closed_svg)}; }}"
+            )
         tree.setStyleSheet(
             "QTreeView {"
             "  background-color: #ffffff;"
@@ -170,6 +187,7 @@ class MainController(
             "QTreeView::item { padding: 2px 6px; background: transparent; }"
             "QTreeView::item:selected { background: transparent; color: inherit; }"
             "QTreeView::item:hover { background: transparent; }"
+            + indicator_qss
         )
 
     # -- AIS: push selection to viewport from state machine actions ----------
