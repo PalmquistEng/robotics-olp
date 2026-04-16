@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from OCC.Core.AIS import AIS_Shape, AIS_WireFrame
@@ -18,7 +19,51 @@ from robotics_olp.infrastructure.occ_viewer.viewer_constants import SELECT_GREEN
 
 
 class OccViewerHighlightMixin:
-    """Programmatic Hilight, topology overlays, and assembly hover."""
+    """Wire AIS overlays for hover (instance + topology); selection overlays for focused picks."""
+
+    def _display_wire_hover_overlay(self, shape: Any, loc: Any) -> AIS_Shape:
+        """Shared wireframe hover presentation (honors ``SetWidth`` / topology hover config)."""
+        ctx = self._viewport.context
+        h = self._highlight
+        overlay = AIS_Shape(shape)
+        overlay.SetColor(rgba_to_quantity_color(h.hover_line))
+        overlay.SetWidth(self._topology_hover_overlay_line_width())
+        try:
+            overlay.SetDisplayMode(AIS_WireFrame)
+        except (TypeError, RuntimeError):
+            pass
+        ctx.SetLocation(overlay, loc)
+        ctx.Display(overlay, False)
+        try:
+            ctx.SetDisplayMode(overlay, AIS_WireFrame, False)
+        except (TypeError, RuntimeError, AttributeError):
+            pass
+        try:
+            ctx.Deactivate(overlay)
+        except (TypeError, RuntimeError):
+            pass
+        apply_marker_presentation(ctx, overlay)
+        return overlay
+
+    def _add_instance_hover_wire_overlay(self, uid: UUID) -> None:
+        """Whole-instance hover: wire copy of the part at the same AIS location."""
+        ais_main = self._uuid_to_ais.get(uid)
+        ci = self._uuid_to_instance.get(uid)
+        if ais_main is None or ci is None or ci.part.occ_shape is None:
+            return
+        ctx = self._viewport.context
+        loc = ctx.Location(ais_main)
+        overlay = self._display_wire_hover_overlay(ci.part.occ_shape, loc)
+        self._hover_instance_wire_overlays.append(overlay)
+
+    def _clear_hover_instance_wire_overlays(self) -> None:
+        ctx = self._viewport.context
+        for overlay in self._hover_instance_wire_overlays:
+            try:
+                ctx.Remove(overlay, False)
+            except (TypeError, RuntimeError):
+                pass
+        self._hover_instance_wire_overlays.clear()
 
     def _clear_hover_vertex_overlay(self) -> None:
         """Remove the transient vertex hover cross (wire AIS)."""
@@ -57,10 +102,7 @@ class OccViewerHighlightMixin:
 
     def _clear_hover_hilight(self) -> None:
         """Remove all programmatic hover highlights."""
-        ctx = self._viewport.context
-        for ais in self._hover_hilighted:
-            ctx.Unhilight(ais, False)
-        self._hover_hilighted.clear()
+        self._clear_hover_instance_wire_overlays()
         self._clear_hover_subshape_overlay()
         self._clear_hover_vertex_overlay()
         self._hover_applied_key = None
@@ -116,37 +158,16 @@ class OccViewerHighlightMixin:
                 sub_shape = self._get_subshape_from_result(result)
                 ais_obj = self._uuid_to_ais.get(result.instance_id)
                 if sub_shape is not None and ais_obj is not None:
-                    h = self._highlight
                     loc = ctx.Location(ais_obj)
-                    overlay = AIS_Shape(sub_shape)
-                    overlay.SetColor(rgba_to_quantity_color(h.hover_line))
-                    overlay.SetWidth(self._topology_hover_overlay_line_width())
-                    try:
-                        overlay.SetDisplayMode(AIS_WireFrame)
-                    except (TypeError, RuntimeError):
-                        pass
-                    ctx.SetLocation(overlay, loc)
-                    ctx.Display(overlay, False)
-                    try:
-                        ctx.SetDisplayMode(overlay, AIS_WireFrame, False)
-                    except (TypeError, RuntimeError, AttributeError):
-                        pass
-                    try:
-                        ctx.Deactivate(overlay)
-                    except (TypeError, RuntimeError):
-                        pass
-                    self._hover_subshape_overlay = overlay
+                    self._hover_subshape_overlay = self._display_wire_hover_overlay(sub_shape, loc)
                     self._hover_applied_key = incoming
                 ctx.UpdateCurrentViewer()
                 return
             ctx.UpdateCurrentViewer()
             return
 
-        if result.instance_id is not None:
-            ais = self._uuid_to_ais.get(result.instance_id)
-            if ais is not None:
-                ctx.Hilight(ais, False)
-                self._hover_hilighted.append(ais)
+        if result.instance_id is not None and result.mode == PickMode.INSTANCE:
+            self._add_instance_hover_wire_overlay(result.instance_id)
         self._hover_applied_key = incoming
         ctx.UpdateCurrentViewer()
 
@@ -217,8 +238,5 @@ class OccViewerHighlightMixin:
         self._clear_hover_hilight()
         if instance_ids is not None:
             for uid in instance_ids:
-                ais = self._uuid_to_ais.get(uid)
-                if ais is not None:
-                    ctx.Hilight(ais, False)
-                    self._hover_hilighted.append(ais)
+                self._add_instance_hover_wire_overlay(uid)
         ctx.UpdateCurrentViewer()

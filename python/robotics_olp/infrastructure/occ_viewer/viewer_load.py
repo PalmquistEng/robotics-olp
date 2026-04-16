@@ -44,7 +44,7 @@ class OccViewerLoadMixin:
         self._uuid_to_ais.clear()
         self._uuid_to_instance.clear()
         self._wf_edge_overlays.clear()
-        self._hover_hilighted.clear()
+        self._hover_instance_wire_overlays.clear()
         self._ghosted_uids.clear()
         self._selected_uids.clear()
         self._isolation_visible_ids = None

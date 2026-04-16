@@ -70,7 +70,7 @@ class OccViewer(
         self._uuid_to_instance: dict[UUID, ComponentInstance] = {}
         self._wf_edge_overlays: dict[UUID, AIS_Shape] = {}
 
-        self._hover_hilighted: list[AIS_Shape] = []
+        self._hover_instance_wire_overlays: list[AIS_Shape] = []
         self._hover_vertex_overlay: AIS_Shape | None = None
         self._hover_subshape_overlay: AIS_Shape | None = None
         self._hover_vertex_tune: tuple[gp_Pnt, TopLoc_Location, float] | None = None
@@ -107,8 +107,14 @@ class OccViewer(
         return max(2.0, float(self._highlight.highlight_line_thickness) * 0.85)
 
     def _topology_hover_overlay_line_width(self) -> float:
-        """Thinner line width (px) for topology hover so selection reads stronger."""
-        return max(1.25, float(self._highlight.highlight_line_thickness) * 0.48)
+        """Line width (px) for topology hover; thinner than selection so it reads as preview."""
+        h = self._highlight
+        if h.topology_hover_line_thickness_px is not None:
+            return max(1.0, float(h.topology_hover_line_thickness_px))
+        return max(
+            float(h.topology_hover_line_min_px),
+            float(h.highlight_line_thickness) * float(h.topology_hover_line_scale),
+        )
 
     def _world_mm_per_pixel_at(self, world: gp_Pnt) -> float:
         """Vertical model extent (mm) per viewport pixel at *world* (approx. constant screen size)."""

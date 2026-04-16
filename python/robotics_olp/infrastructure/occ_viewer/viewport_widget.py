@@ -263,6 +263,7 @@ class OccViewport(QWidget):
         if isinstance(viewer, OccViewer):
             self._viewer_ref = viewer
             self._scene_controller = viewer.scene_controller
+            _ = self.context
 
     def _notify_view_changed(self) -> None:
         if not self._inited:

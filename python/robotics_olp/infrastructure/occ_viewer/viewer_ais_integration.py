@@ -6,17 +6,16 @@ from uuid import UUID
 
 
 class OccViewerAisIntegrationMixin:
-    """Programmatic Hilight, tracked selection UUIDs, and context reads."""
+    """Tracked selection UUIDs, scene-driven hover wire overlay, and context reads."""
 
     def _highlight_ais(self, uid: UUID) -> None:
-        """Programmatic hover highlight for a single instance (e.g. from scene controller)."""
+        """Programmatic instance hover (wire overlay; same path as viewport instance hover)."""
         ais = self._uuid_to_ais.get(uid)
         if ais is None:
             return
         ctx = self._viewport.context
         self._clear_hover_hilight()
-        ctx.Hilight(ais, False)
-        self._hover_hilighted.append(ais)
+        self._add_instance_hover_wire_overlay(uid)
         ctx.UpdateCurrentViewer()
 
     def _clear_ais_highlight(self) -> None:

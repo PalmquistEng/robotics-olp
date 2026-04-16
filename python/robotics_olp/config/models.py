@@ -151,6 +151,12 @@ class ViewerHighlightConfig(StrictBaseModel):
     Face/instance highlights are semi-transparent overlays.  Edge
     highlights use the GPU line shader at a thicker width.  All colors
     are RGBA floats in [0, 1].
+
+    **Line width:** On many **macOS** OpenGL stacks, line widths above ~1
+    device pixel are ignored (Apple deprecated wide lines).  Requested
+    thickness still applies on other platforms; for thicker hover on macOS
+    you would need a mesh-based or shader-based “tube” outline (not wired
+    through ``AIS_Shape.SetWidth`` here).
     """
 
     hover_face: ColorRGBA = (0.88, 0.82, 0.12, 0.55)  # Dim yellow, lighter than selection
@@ -159,6 +165,10 @@ class ViewerHighlightConfig(StrictBaseModel):
     selection_line: ColorRGBA = (0.88, 1.0, 0.88, 1.0)  # Very light green, opaque (covers dark mesh edges)
     selection_boundary_line: ColorRGBA = (0.35, 0.88, 0.35, 1.0)  # Light green outline
     highlight_line_thickness: float = 6.0  # Single-edge/vertex highlight width in pixels
+    # Topology hover (focused face/edge wire overlay): scale × highlight_line_thickness, clamped to min.
+    topology_hover_line_scale: float = 0.72  # Stronger default; may still render ~1px on macOS OpenGL
+    topology_hover_line_min_px: float = 2.25
+    topology_hover_line_thickness_px: float | None = 5  # None  # If set, overrides scale/min for hover only
     highlight_boundary_thickness: float = 2.0  # Face/instance boundary outline width in pixels
     vertex_marker_radius_px: float = 12.0  # Screen-space crosshair arm length in pixels (selected)
     vertex_marker_radius_hover_px: float = 10.0  # Screen-space crosshair arm length (hover)
