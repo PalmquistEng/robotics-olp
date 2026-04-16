@@ -441,6 +441,48 @@ class TestTransitionTreeSelect:
         assert t.scope == SelectionScope.GLOBAL
         assert t.actions == []
 
+    def test_tree_select_instance_isolated_subassembly_keeps_visible_set(
+        self, root_assembly_id, instance_id
+    ):
+        """Tree-picking another part under an isolated subtree must not shrink the isolate set."""
+        asm_id = uuid4()
+        other_id = uuid4()
+        inst = _make_instance(other_id)
+        event = SelectionEvent(type=EventType.TREE_SELECT_INSTANCE, instance=inst)
+        t = transition(
+            SelectionScope.SUBASSEMBLY,
+            asm_id,
+            VisibilityMode.ISOLATED,
+            InspectionMode.OFF,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id, other_id),
+        )
+        assert t.scope == SelectionScope.INSTANCE
+        assert t.active_node_id == other_id
+        assert t.visibility_mode == VisibilityMode.ISOLATED
+        assert (Action.APPLY_GHOST, None) in t.actions
+        visible = next(a[1] for a in t.actions if a[0] == Action.APPLY_ISOLATE)
+        assert visible == {instance_id, other_id}
+
+    def test_tree_select_instance_isolated_subassembly_outside_subtree_noop(
+        self, root_assembly_id, instance_id
+    ):
+        asm_id = uuid4()
+        outside_id = uuid4()
+        inst = _make_instance(outside_id)
+        event = SelectionEvent(type=EventType.TREE_SELECT_INSTANCE, instance=inst)
+        t = transition(
+            SelectionScope.SUBASSEMBLY,
+            asm_id,
+            VisibilityMode.ISOLATED,
+            InspectionMode.OFF,
+            event,
+            root_assembly_id=root_assembly_id,
+            instances_in_subtree=_subtree(instance_id),
+        )
+        assert t.actions == []
+
 
 class TestTransitionIsolate:
     """TREE_ISOLATE and TREE_SHOW_ALL."""
@@ -460,6 +502,7 @@ class TestTransitionIsolate:
         assert t.active_node_id == instance_id
         assert t.visibility_mode == VisibilityMode.ISOLATED
         assert any(a[0] == Action.APPLY_ISOLATE for a in t.actions)
+        assert (Action.APPLY_GHOST, None) in t.actions
         visible = next(a[1] for a in t.actions if a[0] == Action.APPLY_ISOLATE)
         assert visible == {instance_id}
 
@@ -478,6 +521,7 @@ class TestTransitionIsolate:
         assert t.scope == SelectionScope.SUBASSEMBLY
         assert t.active_node_id == asm_id
         assert t.visibility_mode == VisibilityMode.ISOLATED
+        assert (Action.APPLY_GHOST, None) in t.actions
         visible = next(a[1] for a in t.actions if a[0] == Action.APPLY_ISOLATE)
         assert visible == {instance_id}
 

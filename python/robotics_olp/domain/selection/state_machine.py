@@ -35,6 +35,8 @@ class SelectionEvent(StrictBaseModel):
     pick_result: PickResult | None = None
     assembly: Assembly | None = None
     instance: ComponentInstance | None = None
+    #: True when the event originates from the assembly tree (not context menu / programmatic).
+    from_tree: bool = False
 
 
 class Action(Enum):
@@ -121,7 +123,7 @@ def transition(
             active_node_id=asm_id,
             visibility_mode=VisibilityMode.ISOLATED,
             inspection_mode=inspection_mode,
-            actions=[(Action.APPLY_ISOLATE, visible), *actions],
+            actions=[(Action.APPLY_ISOLATE, visible), (Action.APPLY_GHOST, None), *actions],
         )
 
     def go_instance_isolated(inst_id: object, *actions: tuple[Action, Any]) -> SelectionTransition:
@@ -130,7 +132,7 @@ def transition(
             active_node_id=inst_id,
             visibility_mode=VisibilityMode.ISOLATED,
             inspection_mode=inspection_mode,
-            actions=[(Action.APPLY_ISOLATE, {inst_id}), *actions],
+            actions=[(Action.APPLY_ISOLATE, {inst_id}), (Action.APPLY_GHOST, None), *actions],
         )
 
     # --- Empty click (CLICK_EMPTY or VIEWPORT_PICK with no result) ---
@@ -234,7 +236,7 @@ def transition(
                 active_node_id=active_node_id,
                 visibility_mode=VisibilityMode.ISOLATED,
                 inspection_mode=inspection_mode,
-                actions=[(Action.APPLY_ISOLATE, visible)],
+                actions=[(Action.APPLY_ISOLATE, visible), (Action.APPLY_GHOST, None)],
             )
 
         case EventType.TREE_SHOW_ALL:
@@ -301,6 +303,23 @@ def transition(
                 return noop()
             result = PickResult(mode=PickMode.INSTANCE, instance_id=inst.id)
             if visibility_mode == VisibilityMode.ISOLATED:
+                if scope == SelectionScope.SUBASSEMBLY and active_node_id is not None:
+                    visible = instances_in_subtree(active_node_id)
+                    if inst.id not in visible:
+                        return noop()
+                    return SelectionTransition(
+                        scope=SelectionScope.INSTANCE,
+                        active_node_id=inst.id,
+                        visibility_mode=VisibilityMode.ISOLATED,
+                        inspection_mode=inspection_mode,
+                        actions=[
+                            (Action.APPLY_ISOLATE, visible),
+                            (Action.APPLY_GHOST, None),
+                            (Action.SET_SELECTION_HIGHLIGHT, result),
+                            (Action.SYNC_TREE_TO_INSTANCE, inst.id),
+                            (Action.SHOW_PICK_RESULT, result),
+                        ],
+                    )
                 return go_instance_isolated(
                     inst.id,
                     (Action.SET_SELECTION_HIGHLIGHT, result),

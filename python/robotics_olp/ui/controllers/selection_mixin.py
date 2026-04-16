@@ -33,6 +33,7 @@ class SelectionMixin:
     def _apply_ghost_for_scope(self) -> None:
         """Apply ghost state from current scope and active_node_id."""
         if self._visibility_mode == VisibilityMode.ISOLATED:
+            self._apply_ghost_for_isolated()
             return
         self._viewer.set_inspection_mode(self._inspection_mode, self._active_node_id)
         if self._selection_scope == SelectionScope.GLOBAL:
@@ -52,6 +53,34 @@ class SelectionMixin:
             self._viewer.set_ghosted_instances(ghosted)
             self._viewer.set_focused_instance(self._active_node_id)
             return
+        self._viewer.set_focused_instance(None)
+        self._viewer.set_ghosted_instances(set())
+
+    def _apply_ghost_for_isolated(self) -> None:
+        """Ghost every isolated instance except the active one (opaque + focused)."""
+        vis = getattr(self._viewer, "_isolation_visible_ids", None)
+        act = self._active_node_id
+        if (
+            self._selection_scope == SelectionScope.INSTANCE
+            and act is not None
+            and vis is not None
+            and act in vis
+        ):
+            inspection_target = act
+        else:
+            inspection_target = None
+        self._viewer.set_inspection_mode(self._inspection_mode, inspection_target)
+
+        if not vis:
+            self._viewer.set_focused_instance(None)
+            self._viewer.set_ghosted_instances(set())
+            return
+
+        if self._selection_scope == SelectionScope.INSTANCE and act is not None and act in vis:
+            self._viewer.set_ghosted_instances(set(vis) - {act})
+            self._viewer.set_focused_instance(act)
+            return
+
         self._viewer.set_focused_instance(None)
         self._viewer.set_ghosted_instances(set())
 
@@ -79,6 +108,20 @@ class SelectionMixin:
         for act, payload in t.actions:
             self._execute_action(act, payload)
         self._update_isolate_ui()
+        self._maybe_zoom_tree_selection_in_isolate(event)
+
+    def _maybe_zoom_tree_selection_in_isolate(self, event: SelectionEvent) -> None:
+        """In isolate mode, fit the camera to a part chosen from the assembly tree only."""
+        if not event.from_tree or event.type != EventType.TREE_SELECT_INSTANCE:
+            return
+        inst = event.instance
+        if inst is None or self._visibility_mode != VisibilityMode.ISOLATED:
+            return
+        if self._selection_scope != SelectionScope.INSTANCE:
+            return
+        if self._active_node_id != inst.id:
+            return
+        self._viewer.fit_to_selection({inst.id})
 
     def _execute_action(self, action: Action, payload: object) -> None:
         """Execute one action returned by the state machine."""
@@ -402,11 +445,19 @@ class SelectionMixin:
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(domain_obj, ComponentInstance):
             self._dispatch_selection_event(
-                SelectionEvent(type=EventType.TREE_SELECT_INSTANCE, instance=domain_obj),
+                SelectionEvent(
+                    type=EventType.TREE_SELECT_INSTANCE,
+                    instance=domain_obj,
+                    from_tree=True,
+                ),
             )
         elif isinstance(domain_obj, Assembly):
             self._dispatch_selection_event(
-                SelectionEvent(type=EventType.TREE_SELECT_ASSEMBLY, assembly=domain_obj),
+                SelectionEvent(
+                    type=EventType.TREE_SELECT_ASSEMBLY,
+                    assembly=domain_obj,
+                    from_tree=True,
+                ),
             )
         else:
             self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))
