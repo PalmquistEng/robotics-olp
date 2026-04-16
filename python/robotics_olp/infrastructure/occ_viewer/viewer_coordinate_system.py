@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from OCC.Core.TopLoc import TopLoc_Location
@@ -10,8 +11,22 @@ from OCC.Core.gp import gp_Ax2, gp_Pnt
 
 log = logging.getLogger(__name__)
 
-# Trihedron length vs previous default (camera-scaled length is multiplied by this).
-_SCENE_CSYS_LENGTH_SCALE = 0.25
+# Final axis length *= this (style knob after geometry-based sizing).
+_SCENE_CSYS_LENGTH_SCALE = 0.15
+# Axis length ≈ this fraction of the largest world AABB side over visible bodies.
+_SCENE_CSYS_EXTENT_FRACTION = 1.0
+# Mild camera factor on top of geometry scale (see ``_scene_csys_arrow_length_mm``).
+_SCENE_CSYS_CAM_SCALE_MIN = 0.78
+_SCENE_CSYS_CAM_SCALE_MAX = 1.28
+# Label height grows sublinearly with axis length ``tri.Size()`` (large axes from
+# high ``_SCENE_CSYS_EXTENT_FRACTION`` must not blow up X/Y/Z text).
+_SCENE_CSYS_LABEL_HEIGHT_FACTOR = 2.0
+_SCENE_CSYS_LABEL_BASE = 10.0
+_SCENE_CSYS_LABEL_SQRT_COEFF = 1.65
+_SCENE_CSYS_LABEL_HEIGHT_MIN = 12.0
+_SCENE_CSYS_LABEL_HEIGHT_MAX = 44.0
+# Extra scale on computed label height (user-tunable readability).
+_SCENE_CSYS_LABEL_HEIGHT_SCALE = 0.7
 
 
 class OccViewerCoordinateSystemMixin:
@@ -77,10 +92,76 @@ class OccViewerCoordinateSystemMixin:
         p_a = T_inv @ p_w
         return (float(p_a[0]), float(p_a[1]), float(p_a[2]))
 
+    def _scene_csys_shape_in_world(self, ais: Any, loc: TopLoc_Location) -> Any:
+        """Part-local AIS shape placed in world space (same convention as ``ctx.SetLocation``)."""
+        try:
+            sh = ais.Shape()
+        except (AttributeError, TypeError, RuntimeError):
+            return None
+        if sh is None:
+            return None
+        try:
+            if sh.IsNull():
+                return None
+        except (AttributeError, TypeError):
+            return None
+        try:
+            return sh.Moved(loc)
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        try:
+            from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Transform
+
+            bt = BRepBuilderAPI_Transform(sh, loc.Transformation(), True)
+            return bt.Shape()
+        except (ImportError, TypeError, RuntimeError, AttributeError):
+            return sh
+
+    def _scene_csys_world_extent_mm(self) -> float | None:
+        """Largest world AABB edge length (mm) over AIS bodies: full assembly or isolated set."""
+        try:
+            from OCC.Core.Bnd import Bnd_Box
+            from OCC.Core.BRepBndLib import brepbndlib
+        except ImportError:
+            return None
+        visible = self._isolation_visible_ids
+        ctx = self._viewport.context
+        box = Bnd_Box()
+        box.SetGap(0.0)
+        n = 0
+        for _uid, ais in self._uuid_to_ais.items():
+            if visible is not None and _uid not in visible:
+                continue
+            loc = ctx.Location(ais)
+            shw = self._scene_csys_shape_in_world(ais, loc)
+            if shw is None:
+                continue
+            try:
+                brepbndlib.Add(shw, box, False)
+            except (TypeError, RuntimeError):
+                continue
+            n += 1
+        if n == 0 or box.IsVoid():
+            return None
+        try:
+            x_min, y_min, z_min, x_max, y_max, z_max = box.Get()
+        except (TypeError, RuntimeError, ValueError):
+            return None
+        dx = float(x_max - x_min)
+        dy = float(y_max - y_min)
+        dz = float(z_max - z_min)
+        m = max(dx, dy, dz)
+        return m if m > 1e-9 else None
+
     def _scene_csys_arrow_length_mm(self, loc: TopLoc_Location) -> float:
-        """Scale triad in model space from camera distance (approx. constant on-screen size)."""
+        """Axis length from visible geometry extent, with a mild camera distance tweak."""
         cfg = self._scene_axes_config
-        base = float(cfg.length)
+        fallback = max(1.0, float(cfg.length))
+        extent = self._scene_csys_world_extent_mm()
+        if extent is None:
+            extent = fallback
+        geom = extent * float(_SCENE_CSYS_EXTENT_FRACTION)
+        geom = max(4.0, min(4000.0, geom))
         try:
             world = gp_Pnt(0.0, 0.0, 0.0).Transformed(loc.Transformation())
             view = self._viewport.view
@@ -93,12 +174,14 @@ class OccViewerCoordinateSystemMixin:
             dist = abs(vx * float(d.X()) + vy * float(d.Y()) + vz * float(d.Z()))
             if dist < 1e-9:
                 dist = float(cam.Distance())
-            scale = max(0.04, min(0.22, dist / 3500.0))
-            raw = max(8.0, min(600.0, base * (1.0 + 12.0 * scale)))
-            return raw * _SCENE_CSYS_LENGTH_SCALE
+            t = min(1.0, max(0.0, dist / 6000.0))
+            cam_scale = _SCENE_CSYS_CAM_SCALE_MIN + (
+                (_SCENE_CSYS_CAM_SCALE_MAX - _SCENE_CSYS_CAM_SCALE_MIN) * t
+            )
         except Exception:
-            log.debug("scene csys size from camera failed", exc_info=True)
-            return float(base) * _SCENE_CSYS_LENGTH_SCALE
+            log.debug("scene csys camera scale failed", exc_info=True)
+            cam_scale = 1.0
+        return float(geom * cam_scale * _SCENE_CSYS_LENGTH_SCALE)
 
     def _scene_csys_apply_axis_colors(self, tri: Any) -> None:
         """RGB X/Y/Z from ``ViewerOriginAxesConfig`` (datum wire mode)."""
@@ -169,6 +252,57 @@ class OccViewerCoordinateSystemMixin:
         except (ImportError, AttributeError, TypeError, RuntimeError):
             log.debug("scene csys line width not supported in this OCC build", exc_info=True)
 
+    def _scene_csys_apply_label_style(self, tri: Any) -> None:
+        """X/Y/Z axis labels: black; text height tracks axis length but stays bounded."""
+        try:
+            sz = float(tri.Size())
+        except (TypeError, AttributeError, RuntimeError):
+            sz = 80.0
+        sz = max(1.0, sz)
+        # sqrt: readable growth for small/medium parts without huge glyphs on large axes.
+        raw = (float(_SCENE_CSYS_LABEL_BASE) + math.sqrt(sz) * float(_SCENE_CSYS_LABEL_SQRT_COEFF)) * float(
+            _SCENE_CSYS_LABEL_HEIGHT_FACTOR
+        )
+        h = min(float(_SCENE_CSYS_LABEL_HEIGHT_MAX), max(float(_SCENE_CSYS_LABEL_HEIGHT_MIN), raw))
+        h *= float(_SCENE_CSYS_LABEL_HEIGHT_SCALE)
+        try:
+            from OCC.Core.Prs3d import Prs3d_DP_XAxis, Prs3d_DP_YAxis, Prs3d_DP_ZAxis
+            from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
+
+            black = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
+            da = tri.Attributes().DatumAspect()
+            for part in (Prs3d_DP_XAxis, Prs3d_DP_YAxis, Prs3d_DP_ZAxis):
+                ta = da.TextAspect(part)
+                ta.SetHeight(h)
+                ta.SetColor(black)
+            return
+        except (ImportError, AttributeError, TypeError, RuntimeError):
+            pass
+        try:
+            from OCC.Core.Prs3d import Prs3d_DatumParts
+            from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
+
+            black = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
+            da = tri.Attributes().DatumAspect()
+            for part in (
+                Prs3d_DatumParts.Prs3d_DP_XAxis,
+                Prs3d_DatumParts.Prs3d_DP_YAxis,
+                Prs3d_DatumParts.Prs3d_DP_ZAxis,
+            ):
+                ta = da.TextAspect(part)
+                ta.SetHeight(h)
+                ta.SetColor(black)
+        except (ImportError, AttributeError, TypeError, RuntimeError):
+            try:
+                from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
+
+                black = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
+                ta = tri.Attributes().DatumAspect().TextAspect()
+                ta.SetHeight(h)
+                ta.SetColor(black)
+            except (ImportError, AttributeError, TypeError, RuntimeError):
+                log.debug("scene csys label style not supported in this OCC build", exc_info=True)
+
     def _scene_csys_ensure(self) -> None:
         if getattr(self, "_scene_csys_trihedron", None) is not None:
             return
@@ -197,11 +331,13 @@ class OccViewerCoordinateSystemMixin:
         except (TypeError, AttributeError, RuntimeError):
             pass
         try:
-            tri.SetSize(float(self._scene_axes_config.length) * _SCENE_CSYS_LENGTH_SCALE)
+            loc0 = self._scene_csys_target_location()
+            tri.SetSize(self._scene_csys_arrow_length_mm(loc0))
         except (TypeError, AttributeError, RuntimeError):
             pass
         self._scene_csys_apply_axis_colors(tri)
         self._scene_csys_apply_line_width(tri)
+        self._scene_csys_apply_label_style(tri)
         ctx.Display(tri, False)
         try:
             ctx.Deactivate(tri)
@@ -228,6 +364,7 @@ class OccViewerCoordinateSystemMixin:
             tri.SetSize(self._scene_csys_arrow_length_mm(loc))
             self._scene_csys_apply_axis_colors(tri)
             self._scene_csys_apply_line_width(tri)
+            self._scene_csys_apply_label_style(tri)
             ctx.Redisplay(tri, False)
             ctx.UpdateCurrentViewer()
         except Exception:
@@ -244,6 +381,7 @@ class OccViewerCoordinateSystemMixin:
             tri.SetSize(self._scene_csys_arrow_length_mm(loc))
             self._scene_csys_apply_axis_colors(tri)
             self._scene_csys_apply_line_width(tri)
+            self._scene_csys_apply_label_style(tri)
             ctx.Redisplay(tri, False)
             ctx.UpdateCurrentViewer()
         except Exception:
