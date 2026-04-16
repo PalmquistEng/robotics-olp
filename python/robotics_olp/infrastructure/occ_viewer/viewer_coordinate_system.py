@@ -6,10 +6,20 @@ import logging
 import math
 from typing import Any
 
+from OCC.Core.Prs3d import (
+    Prs3d_DatumAttribute_ShadingConeLengthPercent,
+    Prs3d_DatumAttribute_ShadingConeRadiusPercent,
+)
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.gp import gp_Ax2, gp_Pnt
 
 log = logging.getLogger(__name__)
+
+# OCCT ``Prs3d_DatumAspect`` shaded-axis defaults (``AIS_Trihedron`` stock cones).
+_DEFAULT_DATUM_CONE_LENGTH_PCT = 0.1
+_DEFAULT_DATUM_CONE_RADIUS_PCT = 0.04
+# Tip length / axis = this × ``arrow_tip_length_scale`` (matches earlier custom-cone visual; OCCT ``ShadingConeLengthPercent``).
+_TIP_LENGTH_FRAC_PER_UNIT_SCALE = 0.085
 
 # Final axis length *= this (style knob after geometry-based sizing).
 _SCENE_CSYS_LENGTH_SCALE = 0.15
@@ -29,18 +39,31 @@ _SCENE_CSYS_LABEL_HEIGHT_MAX = 44.0
 _SCENE_CSYS_LABEL_HEIGHT_SCALE = 0.7
 
 
+def _tri_datum_set_shading_cone_pct(tri: Any, length_pct: float, radius_pct: float) -> None:
+    da = tri.Attributes().DatumAspect()
+    da.SetAttribute(Prs3d_DatumAttribute_ShadingConeLengthPercent, float(length_pct))
+    da.SetAttribute(Prs3d_DatumAttribute_ShadingConeRadiusPercent, float(radius_pct))
+
+
+def _tri_datum_reset_shading_cone_pct(tri: Any) -> None:
+    _tri_datum_set_shading_cone_pct(tri, _DEFAULT_DATUM_CONE_LENGTH_PCT, _DEFAULT_DATUM_CONE_RADIUS_PCT)
+
+
+def _tri_set_draw_arrows(tri: Any, draw: bool = True) -> None:
+    tri.SetDrawArrows(draw)
+
+
 class OccViewerCoordinateSystemMixin:
     """Display AIS_Trihedron at world origin or at the active / sole isolated instance transform."""
+
+    def _scene_csys_redisplay_trihedron(self, tri: Any) -> None:
+        self._viewport.context.Redisplay(tri, self._scene_axes_config.datum_display_mode == "shaded")
 
     def _scene_csys_remove(self) -> None:
         ais = getattr(self, "_scene_csys_trihedron", None)
         if ais is None:
             return
-        ctx = self._viewport.context
-        try:
-            ctx.Remove(ais, False)
-        except (TypeError, RuntimeError, AttributeError):
-            pass
+        self._viewport.context.Remove(ais, False)
         self._scene_csys_trihedron = None
 
     def _scene_csys_target_location(self) -> TopLoc_Location:
@@ -225,6 +248,33 @@ class OccViewerCoordinateSystemMixin:
         except (ImportError, AttributeError, TypeError, RuntimeError):
             log.debug("scene csys axis colors not supported in this OCC build", exc_info=True)
 
+    def _scene_csys_apply_datum_display_mode(self, tri: Any) -> None:
+        """Wireframe vs shaded OCCT datum presentation."""
+        cfg = self._scene_axes_config
+        try:
+            from OCC.Core.Prs3d import Prs3d_DM_Shaded, Prs3d_DM_WireFrame
+
+            if cfg.datum_display_mode == "wireframe":
+                tri.SetDatumDisplayMode(Prs3d_DM_WireFrame)
+            else:
+                tri.SetDatumDisplayMode(Prs3d_DM_Shaded)
+        except (ImportError, TypeError, AttributeError, RuntimeError):
+            pass
+
+    def _scene_csys_sync_datum_shading(self, tri: Any) -> None:
+        """Shaded mode: stock cone size via ``ShadingConeLengthPercent`` and ``ShadingConeRadiusPercent`` on ``DatumAspect``."""
+        cfg = self._scene_axes_config
+        if cfg.datum_display_mode != "shaded":
+            _tri_datum_reset_shading_cone_pct(tri)
+            _tri_set_draw_arrows(tri)
+            return
+        ts = max(0.25, min(8.0, float(cfg.arrow_tip_length_scale)))
+        cone_pct = max(0.04, min(0.38, _TIP_LENGTH_FRAC_PER_UNIT_SCALE * ts))
+        rs = max(0.25, min(4.0, float(cfg.arrow_tip_radius_scale)))
+        radius_pct = max(0.015, min(0.14, _DEFAULT_DATUM_CONE_RADIUS_PCT * rs))
+        _tri_set_draw_arrows(tri, True)
+        _tri_datum_set_shading_cone_pct(tri, cone_pct, radius_pct)
+
     def _scene_csys_apply_line_width(self, tri: Any) -> None:
         """Screen-space line width from ``ViewerOriginAxesConfig.thickness`` (datum wire mode)."""
         w = float(self._scene_axes_config.thickness)
@@ -314,7 +364,6 @@ class OccViewerCoordinateSystemMixin:
             from OCC.Core.AIS import AIS_Trihedron
             from OCC.Core.Geom import Geom_Axis2Placement
             from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Top
-            from OCC.Core.Prs3d import Prs3d_DM_WireFrame
         except ImportError:
             log.warning("AIS_Trihedron unavailable; scene coordinate axes disabled")
             return
@@ -322,9 +371,10 @@ class OccViewerCoordinateSystemMixin:
         ctx = self._viewport.context
         geom = Geom_Axis2Placement(gp_Ax2())
         tri: Any = AIS_Trihedron(geom)
+        self._scene_csys_apply_datum_display_mode(tri)
         try:
-            tri.SetDatumDisplayMode(Prs3d_DM_WireFrame)
-        except (TypeError, AttributeError, RuntimeError):
+            tri.Attributes().SetOwnDatumAspects()
+        except (TypeError, RuntimeError, AttributeError):
             pass
         try:
             ctx.SetZLayer(tri, Graphic3d_ZLayerId_Top, False)
@@ -333,12 +383,15 @@ class OccViewerCoordinateSystemMixin:
         try:
             loc0 = self._scene_csys_target_location()
             tri.SetSize(self._scene_csys_arrow_length_mm(loc0))
+            ctx.SetLocation(tri, loc0)
         except (TypeError, AttributeError, RuntimeError):
-            pass
+            loc0 = TopLoc_Location()
         self._scene_csys_apply_axis_colors(tri)
         self._scene_csys_apply_line_width(tri)
         self._scene_csys_apply_label_style(tri)
         ctx.Display(tri, False)
+        self._scene_csys_sync_datum_shading(tri)
+        self._scene_csys_redisplay_trihedron(tri)
         try:
             ctx.Deactivate(tri)
         except (TypeError, RuntimeError, AttributeError):
@@ -365,7 +418,8 @@ class OccViewerCoordinateSystemMixin:
             self._scene_csys_apply_axis_colors(tri)
             self._scene_csys_apply_line_width(tri)
             self._scene_csys_apply_label_style(tri)
-            ctx.Redisplay(tri, False)
+            self._scene_csys_sync_datum_shading(tri)
+            self._scene_csys_redisplay_trihedron(tri)
             ctx.UpdateCurrentViewer()
         except Exception:
             log.debug("update scene coordinate axes failed", exc_info=True)
@@ -382,7 +436,8 @@ class OccViewerCoordinateSystemMixin:
             self._scene_csys_apply_axis_colors(tri)
             self._scene_csys_apply_line_width(tri)
             self._scene_csys_apply_label_style(tri)
-            ctx.Redisplay(tri, False)
+            self._scene_csys_sync_datum_shading(tri)
+            self._scene_csys_redisplay_trihedron(tri)
             ctx.UpdateCurrentViewer()
         except Exception:
             log.debug("scene csys refresh scale failed", exc_info=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 from pydantic import Field
 
@@ -90,6 +91,10 @@ class ViewerOriginAxesConfig(StrictBaseModel):
 
     enabled: bool = True
     length: float = 80.0  # Fallback axis length (mm) when bbox is unavailable; triad scales with scene bbox
+    # shaded: OCCT stock cones; ``arrow_tip_length_scale`` maps to ``ShadingConeLengthPercent``. wireframe: segment tips.
+    datum_display_mode: Literal["shaded", "wireframe"] = "shaded"
+    arrow_tip_length_scale: float = 3.0  # Shaded ``ShadingConeLengthPercent`` ≈ 0.085 × this (axis fraction; clamped)
+    arrow_tip_radius_scale: float = 1.5  # Shaded ``ShadingConeRadiusPercent`` = 0.04 × this (cone base vs axis; clamped)
     thickness: float = 3.5  # Screen-space pixel width (AIS_Trihedron datum axes)
     x_color: ColorRGBA = (0.85, 0.15, 0.15, 1.0)
     y_color: ColorRGBA = (0.15, 0.70, 0.15, 1.0)
