@@ -46,6 +46,37 @@ class OccViewerCoordinateSystemMixin:
                 return ctx.Location(body)
         return TopLoc_Location()
 
+    def vertex_part_local_to_active_csys(
+        self,
+        instance_id: object,
+        part_local_xyz: tuple[float, float, float],
+    ) -> tuple[float, float, float]:
+        """Map a B-rep / AIS part-local point into the scene trihedron frame.
+
+        Part-local matches the stored ``Vertex.position`` (solid definition space).
+        The active frame is the same as ``_scene_csys_target_location``: world when
+        not isolated, otherwise the visible instance (or focused instance) AIS
+        placement—i.e. the axes drawn in the viewport.
+        """
+        import numpy as np
+
+        from robotics_olp.geometry.transform import occ_location_to_4x4
+
+        x, y, z = part_local_xyz
+        ais = self._uuid_to_ais.get(instance_id)
+        if ais is None:
+            return (float(x), float(y), float(z))
+        ctx = self._viewport.context
+        T_wp = occ_location_to_4x4(ctx.Location(ais))
+        p_w = T_wp @ np.array([x, y, z, 1.0], dtype=np.float64)
+        T_wa = occ_location_to_4x4(self._scene_csys_target_location())
+        try:
+            T_inv = np.linalg.inv(T_wa)
+        except np.linalg.LinAlgError:
+            return (float(p_w[0]), float(p_w[1]), float(p_w[2]))
+        p_a = T_inv @ p_w
+        return (float(p_a[0]), float(p_a[1]), float(p_a[2]))
+
     def _scene_csys_arrow_length_mm(self, loc: TopLoc_Location) -> float:
         """Scale triad in model space from camera distance (approx. constant on-screen size)."""
         cfg = self._scene_axes_config

@@ -332,7 +332,11 @@ class PropertiesMixin:
         if vertex_index < len(brep.vertices):
             v = brep.vertices[vertex_index]
             x, y, z = v.position
-            section.add_row("Coordinates", f"({self._fmt(x, 3)}, {self._fmt(y, 3)}, {self._fmt(z, 3)})")
+            xa, ya, za = self._viewer.vertex_part_local_to_active_csys(instance.id, (x, y, z))
+            section.add_row(
+                "Coordinates (scene axes)",
+                f"({self._fmt(xa, 3)}, {self._fmt(ya, 3)}, {self._fmt(za, 3)}) mm",
+            )
         else:
             section.add_row("Vertex", f"#{vertex_index}")
         self._window.property_panel.add_section(section)

@@ -369,17 +369,17 @@ def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 10) -> BRepModel:
             adjacent_face_indices=adjacent_face_indices,
         ))
 
-    vert_exp = TopExp_Explorer(shape, TopAbs_VERTEX)
-    vert_idx = 0
-    while vert_exp.More():
-        v = topods.Vertex(vert_exp.Current())
+    # Vertices must use the same MapShapes order as AIS topology picking
+    # (``build_shape_index_map(..., TopAbs_VERTEX)``); TopExp_Explorer order can differ.
+    vert_map = TopTools_IndexedMapOfShape()
+    topexp.MapShapes(shape, TopAbs_VERTEX, vert_map)
+    for vert_idx in range(1, vert_map.Size() + 1):
+        v = topods.Vertex(vert_map(vert_idx))
         pnt = BRep_Tool.Pnt(v)
         vertices_brep.append(Vertex(
-            occ_index=vert_idx,
+            occ_index=vert_idx - 1,
             position=(pnt.X(), pnt.Y(), pnt.Z()),
         ))
-        vert_idx += 1
-        vert_exp.Next()
 
     return BRepModel(faces=faces_brep, edges=edges_brep, vertices=vertices_brep)
 
