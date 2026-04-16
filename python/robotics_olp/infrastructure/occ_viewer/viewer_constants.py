@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from enum import IntEnum
+
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 
@@ -20,6 +22,36 @@ TOPABS_TO_PICK_MODE = {
     TopAbs_EDGE: PickMode.EDGE,
     TopAbs_VERTEX: PickMode.VERTEX,
 }
+
+
+class TopologyResolutionRank(IntEnum):
+    """Finer sub-shape geometry has a higher rank (vertex finest, instance coarsest)."""
+
+    INSTANCE = 1
+    FACE = 2
+    EDGE = 3
+    VERTEX = 4
+
+
+_PICK_MODE_TO_RESOLUTION_RANK: dict[PickMode, TopologyResolutionRank] = {
+    PickMode.INSTANCE: TopologyResolutionRank.INSTANCE,
+    PickMode.FACE: TopologyResolutionRank.FACE,
+    PickMode.EDGE: TopologyResolutionRank.EDGE,
+    PickMode.VERTEX: TopologyResolutionRank.VERTEX,
+}
+
+
+def topology_resolution_rank(mode: PickMode) -> TopologyResolutionRank:
+    """Rank used when resolving competing viewport picks (hover / click)."""
+    return _PICK_MODE_TO_RESOLUTION_RANK[mode]
+
+
+# When the first AIS hit is a face, later hits are scanned in list order within each tier;
+# tiers follow vertex → edge → fall back to the face (see ``OccViewerPickingMixin._choose_pick_from_ordered_hits``).
+TOPOLOGY_FACE_ADJACENT_PREFERENCE: tuple[PickMode, PickMode] = (
+    PickMode.VERTEX,
+    PickMode.EDGE,
+)
 
 
 def topology_pick_key(result: PickResult) -> tuple[object, ...]:

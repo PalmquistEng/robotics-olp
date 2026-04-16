@@ -352,17 +352,12 @@ class SelectionMixin:
         return filtered
 
     def _resolve_single_when_all_on_active(self, results: list[PickResult]) -> PickResult | None:
-        """When all results are on the active instance, pick topology-priority one (no popup)."""
+        """When all results are on the active instance, use same rule as viewport hover (AIS order + face adjacency)."""
         if self._selection_scope != SelectionScope.INSTANCE or self._active_node_id is None:
             return None
         if not all(r.instance_id == self._active_node_id for r in results):
             return None
-        # Topology priority: vertex > edge > face > instance
-        for mode in (PickMode.VERTEX, PickMode.EDGE, PickMode.FACE, PickMode.INSTANCE):
-            for r in results:
-                if r.mode == mode:
-                    return r
-        return None
+        return self._viewer._choose_pick_from_ordered_hits(results)
 
     _HOVER_CLICK_THRESHOLD_PX = 8
 

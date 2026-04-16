@@ -180,8 +180,8 @@ class ViewerHighlightConfig(StrictBaseModel):
     snap_marker_candidate: ColorRGBA = (0.0, 0.7, 0.7, 0.6)  # Dim cyan for candidate markers
     snap_marker_candidate_radius_px: float = 7.0  # Smaller crosshair for candidates
     pick_radius: int = 8  # AIS pixel tolerance when picking whole instances only
-    pick_radius_edge: int = 18  # AIS pixel tolerance in instance topology mode (edges need more)
-    pick_radius_vertex: int = 14  # With edge, max() sets AIS pixel tolerance in topology mode
+    pick_radius_edge: int = 8  # AIS pixel tolerance in instance topology mode (edges need more)
+    pick_radius_vertex: int = 8  # With edge, max() sets AIS pixel tolerance in topology mode
     snap_radius_px: int = 20  # Snap target selection radius (SnapResolver)
     snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face centroid)
     lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)

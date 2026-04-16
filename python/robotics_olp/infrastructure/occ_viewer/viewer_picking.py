@@ -7,6 +7,8 @@ from uuid import UUID
 
 from OCC.Core.StdSelect import StdSelect_BRepOwner
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopoDS import topods
 
 from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.occ_viewer.shape_display import (
@@ -19,7 +21,10 @@ from robotics_olp.infrastructure.occ_viewer.viewer_constants import (
     AIS_SEL_SHAPE,
     AIS_SEL_VERTEX,
     TOPABS_TO_PICK_MODE,
+    TOPOLOGY_FACE_ADJACENT_PREFERENCE,
+    TopologyResolutionRank,
     topology_pick_key,
+    topology_resolution_rank,
 )
 
 
@@ -70,8 +75,7 @@ class OccViewerPickingMixin:
 
     def pick_all(self, x: int, y: int, **kwargs: Any) -> list[PickResult]:
         if self._focused_uid is not None:
-            result = self._resolve_detected_subshape()
-            return [result] if result is not None else []
+            return self._collect_resolved_detection_hits()
         result = self.pick(x, y, PickMode.INSTANCE)
         return [result] if result is not None else []
 
@@ -116,53 +120,117 @@ class OccViewerPickingMixin:
         self._vertex_map = None
         self._apply_pick_pixel_tolerance(topology=False)
 
-    def _resolve_detected_subshape(self) -> PickResult | None:
-        """Read the AIS-detected owner and resolve to a sub-shape ``PickResult``."""
+    @staticmethod
+    def _edge_belongs_to_face(face: Any, edge: Any) -> bool:
+        exp = TopExp_Explorer(face, TopAbs_EDGE)
+        while exp.More():
+            if topods.Edge(exp.Current()).IsSame(edge):
+                return True
+            exp.Next()
+        return False
+
+    @staticmethod
+    def _vertex_belongs_to_face(face: Any, vertex: Any) -> bool:
+        exp = TopExp_Explorer(face, TopAbs_VERTEX)
+        while exp.More():
+            if topods.Vertex(exp.Current()).IsSame(vertex):
+                return True
+            exp.Next()
+        return False
+
+    def _resolved_pick_from_owner(self, owner: Any) -> PickResult | None:
+        """Resolve one AIS detection owner to a ``PickResult`` (focused topology or instance)."""
+        if owner is None:
+            return None
+        brep_owner = StdSelect_BRepOwner.DownCast(owner)
+        if brep_owner is not None and brep_owner.HasShape():
+            sub_shape = brep_owner.Shape()
+            shape_type = sub_shape.ShapeType()
+            pick_mode = TOPABS_TO_PICK_MODE.get(shape_type)
+            if pick_mode is not None and self._focused_uid is not None:
+                index = self._find_subshape_index(sub_shape, shape_type)
+                if index is not None:
+                    kw: dict[str, int] = {}
+                    if pick_mode == PickMode.FACE:
+                        kw["face_index"] = index
+                    elif pick_mode == PickMode.EDGE:
+                        kw["edge_index"] = index
+                    elif pick_mode == PickMode.VERTEX:
+                        kw["vertex_index"] = index
+                    edge_curve_type: str | None = None
+                    edge_length_mm: float | None = None
+                    if pick_mode == PickMode.EDGE:
+                        ci = self._uuid_to_instance.get(self._focused_uid)
+                        if ci is not None:
+                            edge_curve_type, edge_length_mm = edge_geometry_for_pick(
+                                ci.part, index,
+                            )
+                    return PickResult(
+                        mode=pick_mode,
+                        instance_id=self._focused_uid,
+                        edge_curve_type=edge_curve_type,
+                        edge_length_mm=edge_length_mm,
+                        **kw,
+                    )
+        if owner.HasSelectable():
+            for uid, ais in self._uuid_to_ais.items():
+                if owner.IsSameSelectable(ais):
+                    return PickResult(mode=PickMode.INSTANCE, instance_id=uid)
+        return None
+
+    def _collect_resolved_detection_hits(self) -> list[PickResult]:
+        """All resolved picks in AIS ``InitDetected`` / ``MoreDetected`` order (focused instance)."""
         ctx = self._viewport.context
         if not ctx.HasDetected():
-            return None
+            return []
+        hits: list[PickResult] = []
         ctx.InitDetected()
         while ctx.MoreDetected():
-            owner = ctx.DetectedCurrentOwner()
-            if owner is None:
-                ctx.NextDetected()
-                continue
-            brep_owner = StdSelect_BRepOwner.DownCast(owner)
-            if brep_owner is not None and brep_owner.HasShape():
-                sub_shape = brep_owner.Shape()
-                shape_type = sub_shape.ShapeType()
-                pick_mode = TOPABS_TO_PICK_MODE.get(shape_type)
-                if pick_mode is not None and self._focused_uid is not None:
-                    index = self._find_subshape_index(sub_shape, shape_type)
-                    if index is not None:
-                        kw: dict[str, int] = {}
-                        if pick_mode == PickMode.FACE:
-                            kw["face_index"] = index
-                        elif pick_mode == PickMode.EDGE:
-                            kw["edge_index"] = index
-                        elif pick_mode == PickMode.VERTEX:
-                            kw["vertex_index"] = index
-                        edge_curve_type: str | None = None
-                        edge_length_mm: float | None = None
-                        if pick_mode == PickMode.EDGE:
-                            ci = self._uuid_to_instance.get(self._focused_uid)
-                            if ci is not None:
-                                edge_curve_type, edge_length_mm = edge_geometry_for_pick(
-                                    ci.part, index,
-                                )
-                        return PickResult(
-                            mode=pick_mode,
-                            instance_id=self._focused_uid,
-                            edge_curve_type=edge_curve_type,
-                            edge_length_mm=edge_length_mm,
-                            **kw,
-                        )
-            if owner.HasSelectable():
-                for uid, ais in self._uuid_to_ais.items():
-                    if owner.IsSameSelectable(ais):
-                        return PickResult(mode=PickMode.INSTANCE, instance_id=uid)
+            pr = self._resolved_pick_from_owner(ctx.DetectedCurrentOwner())
+            if pr is not None:
+                hits.append(pr)
             ctx.NextDetected()
-        return None
+        return hits
+
+    def _choose_pick_from_ordered_hits(self, hits: list[PickResult]) -> PickResult | None:
+        """Hover/click choice from full hit list (AIS order).
+
+        Uses :class:`TopologyResolutionRank`: vertex/edge win immediately when first; when
+        the first hit is a face, scan later hits in AIS order for each mode in
+        ``TOPOLOGY_FACE_ADJACENT_PREFERENCE`` (vertex, then edge) bound to that face;
+        otherwise keep the face. Any other first hit is returned as-is.
+        """
+        if not hits:
+            return None
+        first = hits[0]
+        if topology_resolution_rank(first.mode) >= TopologyResolutionRank.EDGE:
+            return first
+        if first.mode != PickMode.FACE:
+            return first
+        if len(hits) == 1:
+            return first
+        face_shape = self._get_subshape_from_result(first)
+        if face_shape is None:
+            return first
+        for tier in TOPOLOGY_FACE_ADJACENT_PREFERENCE:
+            for h in hits[1:]:
+                if h.instance_id != first.instance_id or h.mode != tier:
+                    continue
+                sub = self._get_subshape_from_result(h)
+                if sub is None:
+                    continue
+                if tier == PickMode.VERTEX and self._vertex_belongs_to_face(face_shape, sub):
+                    return h
+                if tier == PickMode.EDGE and self._edge_belongs_to_face(face_shape, sub):
+                    return h
+        return first
+
+    def _resolve_detected_subshape(self) -> PickResult | None:
+        """Resolve AIS detection to one sub-shape using ordered hits and face adjacency."""
+        hits = self._collect_resolved_detection_hits()
+        if not hits:
+            return None
+        return self._choose_pick_from_ordered_hits(hits)
 
     def _topology_hover_redundant_with_selection(self, hover: PickResult) -> bool:
         """True only when hover is the same entity as the topology selection (CAD-style).
