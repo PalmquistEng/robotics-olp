@@ -6,6 +6,8 @@ import logging
 from typing import Any
 from uuid import UUID
 
+import numpy as np
+
 from OCC.Core.AIS import AIS_ColoredShape, AIS_Shaded, AIS_Shape, AIS_WireFrame
 from OCC.Core.Aspect import Aspect_TOL_SOLID
 from OCC.Core.GeomAbs import GeomAbs_Shape
@@ -23,12 +25,124 @@ from OCC.Core.V3d import (
     V3d_Zneg,
     V3d_Zpos,
 )
+from OCC.Core.gp import gp_Dir, gp_Pnt, gp_Vec
 
 from robotics_olp.domain.model.selection import ViewMode, ViewPreset
+from robotics_olp.geometry.transform import occ_location_to_4x4
 from robotics_olp.infrastructure.occ_viewer.shape_display import seam_filtered_edge_compound
 from robotics_olp.infrastructure.occ_viewer.viewer_constants import BLACK
 
 log = logging.getLogger(__name__)
+
+
+def _view_preset_proj_axis_xyz(preset: ViewPreset) -> tuple[float, float, float]:
+    """Match ``V3d::GetProjAxis`` (Z-up / ``theIsYup=False``) from OCCT ``V3d.hxx``."""
+    match preset:
+        case ViewPreset.FRONT:
+            return (0.0, -1.0, 0.0)  # V3d_Yneg
+        case ViewPreset.BACK:
+            return (0.0, 1.0, 0.0)  # V3d_Ypos
+        case ViewPreset.RIGHT:
+            return (1.0, 0.0, 0.0)  # V3d_Xpos
+        case ViewPreset.LEFT:
+            return (-1.0, 0.0, 0.0)  # V3d_Xneg
+        case ViewPreset.TOP:
+            return (0.0, 0.0, 1.0)  # V3d_Zpos
+        case ViewPreset.BOTTOM:
+            return (0.0, 0.0, -1.0)  # V3d_Zneg
+        case ViewPreset.ISOMETRIC:
+            return (1.0, -1.0, 1.0)  # V3d_XposYnegZpos
+        case _:
+            return (0.0, -1.0, 0.0)
+
+
+def _view_preset_initial_up_xyz_zup(preset: ViewPreset) -> tuple[float, float, float]:
+    """Match ``Graphic3d_Vec3d anUp`` tweaks in ``V3d_View::SetProj`` (Z-up)."""
+    if preset == ViewPreset.TOP:
+        return (0.0, 1.0, 0.0)
+    if preset == ViewPreset.BOTTOM:
+        return (0.0, -1.0, 0.0)
+    return (0.0, 0.0, 1.0)
+
+
+def _view_preset_proj_axis_xyz_isolate(preset: ViewPreset) -> tuple[float, float, float]:
+    """Eye offset from center in *part local* for isolated instance views.
+
+    OCCT world defaults use ``Y`` as the ``Front``/``Back`` viewing axis (XZ on screen).
+    Many STEP/mechanical parts carry length or primary symmetry on **local Z** (as in the
+    viewport trihedron). Here ``Front``/``Back`` look along ``±Z``; ``Top``/``Bottom``
+    use ``±Y`` (the former world-style side elevations); ``Right``/``Left`` stay on ``±X``.
+    """
+    match preset:
+        case ViewPreset.FRONT:
+            return (0.0, 0.0, 1.0)
+        case ViewPreset.BACK:
+            return (0.0, 0.0, -1.0)
+        case ViewPreset.RIGHT:
+            return (1.0, 0.0, 0.0)
+        case ViewPreset.LEFT:
+            return (-1.0, 0.0, 0.0)
+        case ViewPreset.TOP:
+            return (0.0, -1.0, 0.0)
+        case ViewPreset.BOTTOM:
+            return (0.0, 1.0, 0.0)
+        case ViewPreset.ISOMETRIC:
+            return (1.0, -1.0, 1.0)
+        case _:
+            return (0.0, 0.0, 1.0)
+
+
+def _view_preset_initial_up_for_back_axis(bx: float, by: float, bz: float) -> tuple[float, float, float]:
+    """Initial camera up for Z-up viewer, matching ``V3d_View::SetProj`` rules for *back* axis."""
+    ax, ay, az = abs(bx), abs(by), abs(bz)
+    if az >= ax and az >= ay and az > 1e-6:
+        return (0.0, 1.0, 0.0) if bz > 0 else (0.0, -1.0, 0.0)
+    return (0.0, 0.0, 1.0)
+
+
+def _view_preset_screen_up_orthogonal_to_view(view_dir_world: np.ndarray) -> gp_Dir:
+    """Unit *screen up* perpendicular to view direction (into scene), for isometric / diagonal axes."""
+    vd = np.asarray(view_dir_world, dtype=np.float64).reshape(3)
+    n = float(np.linalg.norm(vd))
+    if n < 1e-12:
+        return gp_Dir(0.0, 0.0, 1.0)
+    vd /= n
+    for ref in (
+        np.array([0.0, 0.0, 1.0], dtype=np.float64),
+        np.array([0.0, 1.0, 0.0], dtype=np.float64),
+        np.array([1.0, 0.0, 0.0], dtype=np.float64),
+    ):
+        c = np.cross(ref, vd)
+        nc = float(np.linalg.norm(c))
+        if nc > 1e-3:
+            c /= nc
+            return gp_Dir(float(c[0]), float(c[1]), float(c[2]))
+    return gp_Dir(0.0, 0.0, 1.0)
+
+
+def _view_preset_rotate_unit_dir(R: np.ndarray, x: float, y: float, z: float) -> gp_Dir:
+    """Rotate a unit axis from part/trihedron frame into world (same 3×3 as ``occ_location_to_4x4``)."""
+    v = np.array([x, y, z], dtype=np.float64)
+    n = float(np.linalg.norm(v))
+    if n < 1e-12:
+        return gp_Dir(0.0, -1.0, 0.0)
+    v = R @ (v / n)
+    n2 = float(np.linalg.norm(v))
+    if n2 < 1e-12:
+        return gp_Dir(0.0, -1.0, 0.0)
+    v /= n2
+    return gp_Dir(float(v[0]), float(v[1]), float(v[2]))
+
+
+_VIEW_PRESET_V3D = {
+    ViewPreset.FRONT: V3d_Yneg,
+    ViewPreset.BACK: V3d_Ypos,
+    ViewPreset.RIGHT: V3d_Xpos,
+    ViewPreset.LEFT: V3d_Xneg,
+    ViewPreset.TOP: V3d_Zpos,
+    ViewPreset.BOTTOM: V3d_Zneg,
+    ViewPreset.ISOMETRIC: V3d_XposYnegZpos,
+}
 
 
 class OccViewerViewMixin:
@@ -84,20 +198,184 @@ class OccViewerViewMixin:
         view.Redraw()
 
     def set_view_preset(self, preset: ViewPreset) -> None:
-        _PRESET_MAP = {
-            ViewPreset.FRONT: V3d_Yneg,
-            ViewPreset.BACK: V3d_Ypos,
-            ViewPreset.RIGHT: V3d_Xpos,
-            ViewPreset.LEFT: V3d_Xneg,
-            ViewPreset.TOP: V3d_Zpos,
-            ViewPreset.BOTTOM: V3d_Zneg,
-            ViewPreset.ISOMETRIC: V3d_XposYnegZpos,
-        }
-        proj = _PRESET_MAP.get(preset)
-        if proj is not None:
+        proj = _VIEW_PRESET_V3D.get(preset)
+        if proj is None:
+            return
+        if self._view_preset_use_isolated_instance_frame():
+            self._set_view_preset_instance_frame(preset, proj)
+        else:
             self._viewport.view.SetProj(proj)
             self._viewport.display.FitAll()
-            self.refresh_vertex_marker_scale()
+        self.refresh_vertex_marker_scale()
+
+    def _view_preset_use_isolated_instance_frame(self) -> bool:
+        """Use instance-relative presets whenever anything is isolated (see trihedron / bbox center)."""
+        # Do not gate on ``gp_Trsf.IsIdentity`` / ``Value(i,j)`` heuristics: pythonocc builds differ and
+        # a too-eager identity check skipped the custom path entirely (world ``SetProj`` every time).
+        return self._isolation_visible_ids is not None
+
+    def _isolation_visible_bnd_box_world(self) -> Any | None:
+        """Union world-space bbox over isolated instances, or *None* if empty."""
+        try:
+            from OCC.Core.Bnd import Bnd_Box
+            from OCC.Core.BRepBndLib import brepbndlib
+        except ImportError:
+            return None
+        visible = self._isolation_visible_ids
+        if visible is None or not visible:
+            return None
+        ctx = self._viewport.context
+        box = Bnd_Box()
+        box.SetGap(0.0)
+        n = 0
+        for uid, ais in self._uuid_to_ais.items():
+            if uid not in visible:
+                continue
+            loc = ctx.Location(ais)
+            shw = self._scene_csys_shape_in_world(ais, loc)
+            if shw is None:
+                continue
+            try:
+                brepbndlib.Add(shw, box, False)
+            except (TypeError, RuntimeError):
+                continue
+            n += 1
+        if n == 0 or box.IsVoid():
+            return None
+        return box
+
+    def _isolation_visible_bbox_center_world(self) -> gp_Pnt | None:
+        """World-space center of the union bbox over instances in the current isolate set."""
+        box = self._isolation_visible_bnd_box_world()
+        if box is None:
+            return None
+        try:
+            x_min, y_min, z_min, x_max, y_max, z_max = box.Get()
+        except (TypeError, RuntimeError, ValueError):
+            return None
+        return gp_Pnt(
+            0.5 * (float(x_min) + float(x_max)),
+            0.5 * (float(y_min) + float(y_max)),
+            0.5 * (float(z_min) + float(z_max)),
+        )
+
+    def _set_view_preset_instance_frame(self, preset: ViewPreset, proj_fallback: object) -> None:
+        """Orient presets in the instance / trihedron frame (see ``_view_preset_proj_axis_xyz_isolate``)."""
+        loc = self._scene_csys_target_location()
+        T = occ_location_to_4x4(loc)
+        R = T[:3, :3]
+
+        bx, by, bz = _view_preset_proj_axis_xyz_isolate(preset)
+        a_bck_w = _view_preset_rotate_unit_dir(R, bx, by, bz)
+
+        # Into-scene unit vector (eye → center) matches ``gp_Vec(eye, center)`` / ``-a_bck_w`` placement.
+        view_dir_w = np.array([-a_bck_w.X(), -a_bck_w.Y(), -a_bck_w.Z()], dtype=np.float64)
+        if preset == ViewPreset.ISOMETRIC:
+            # OCCT ``V3d_XposYnegZpos`` uses default Z-up (0,0,1) before ``OrthogonalizeUp``; match that
+            # in the part frame, then fall back if it is nearly parallel to the diagonal view ray.
+            u_iso = R @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            nu = float(np.linalg.norm(u_iso))
+            if nu > 1e-12:
+                u_iso /= nu
+            vd = view_dir_w / max(float(np.linalg.norm(view_dir_w)), 1e-12)
+            if nu < 1e-12 or abs(float(np.dot(u_iso, vd))) > 0.88:
+                up_w = _view_preset_screen_up_orthogonal_to_view(vd)
+            else:
+                up_w = gp_Dir(float(u_iso[0]), float(u_iso[1]), float(u_iso[2]))
+        else:
+            ux, uy, uz = _view_preset_initial_up_for_back_axis(bx, by, bz)
+            up_arr = R @ np.array([ux, uy, uz], dtype=np.float64)
+            n_up = float(np.linalg.norm(up_arr))
+            if n_up < 1e-12:
+                up_arr = R @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                n_up = float(np.linalg.norm(up_arr))
+            if n_up < 1e-12:
+                up_w = gp_Dir(0.0, 0.0, 1.0)
+            else:
+                up_arr /= n_up
+                up_w = gp_Dir(float(up_arr[0]), float(up_arr[1]), float(up_arr[2]))
+
+        center = self._isolation_visible_bbox_center_world()
+        if center is None:
+            center = gp_Pnt(0.0, 0.0, 0.0).Transformed(loc.Transformation())
+
+        view = self._viewport.view
+        cam = view.Camera()
+        dist = float(cam.Eye().Distance(cam.Center()))
+        if dist < 1e-6:
+            dist = 500.0
+
+        eye = gp_Pnt(
+            center.X() + a_bck_w.X() * dist,
+            center.Y() + a_bck_w.Y() * dist,
+            center.Z() + a_bck_w.Z() * dist,
+        )
+        oriented_ok = False
+        try:
+            # Primary: set eye, target, and direction explicitly (always consistent).
+            cam.SetEye(eye)
+            cam.SetCenter(center)
+            cam.SetDirection(gp_Dir(gp_Vec(eye, center)))
+            cam.SetUp(up_w)
+            try:
+                cam.OrthogonalizeUp()
+            except (AttributeError, TypeError, RuntimeError):
+                pass
+            oriented_ok = True
+        except (AttributeError, TypeError, RuntimeError):
+            log.debug("Graphic3d_Camera preset failed, trying V3d_View", exc_info=True)
+            try:
+                view.SetAt(center.X(), center.Y(), center.Z())
+                view.SetProj(a_bck_w.X(), a_bck_w.Y(), a_bck_w.Z())
+                view.SetUp(up_w.X(), up_w.Y(), up_w.Z())
+                view.SetEye(eye.X(), eye.Y(), eye.Z())
+                oriented_ok = True
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug("V3d_View instance-frame preset failed, falling back to world SetProj", exc_info=True)
+                view.SetProj(proj_fallback)
+
+        if oriented_ok:
+            self._view_preset_fit_isolation_extent(view)
+        else:
+            self._viewport.display.FitAll()
+
+    def _view_preset_fit_isolation_extent(self, view: Any) -> None:
+        """Zoom so the isolated geometry fills the view while keeping the current orientation."""
+        box = self._isolation_visible_bnd_box_world()
+        if box is None:
+            self._view_preset_z_fit(view)
+            return
+        try:
+            view.FitAll(box, 0.05, True)
+            return
+        except TypeError:
+            pass
+        try:
+            view.FitAll(box, 0.05)
+            return
+        except TypeError:
+            pass
+        try:
+            cam = view.Camera()
+            cam.ZFitAll(1.05, box, box)
+            return
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        self._view_preset_z_fit(view)
+
+    def _view_preset_z_fit(self, view: Any) -> None:
+        """Zoom to content without changing view direction (OCCT ``ZFitAll``)."""
+        try:
+            view.ZFitAll(1.05)
+            return
+        except TypeError:
+            pass
+        try:
+            view.ZFitAll()
+            return
+        except (AttributeError, TypeError):
+            pass
+        self._viewport.display.FitAll()
 
     def update_camera(self) -> None:
         pass
