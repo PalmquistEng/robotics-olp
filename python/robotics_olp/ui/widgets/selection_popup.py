@@ -29,6 +29,11 @@ def _format_row(result: PickResult, instance_name: str) -> str:
         return f"{' · '.join(bits)} – {instance_name}"
     if result.mode == PickMode.VERTEX and result.vertex_index is not None:
         return f"Vertex #{result.vertex_index} – {instance_name}"
+    if result.mode == PickMode.POI and result.source_face_index is not None:
+        return f"POI (face centroid) on face #{result.source_face_index} – {instance_name}"
+    if result.mode == PickMode.POI and result.source_edge_index is not None:
+        k = result.poi_kind or "poi"
+        return f"POI ({k}) on edge #{result.source_edge_index} – {instance_name}"
     return f"{result.mode.name} – {instance_name}"
 
 

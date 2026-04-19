@@ -200,6 +200,17 @@ class ViewerHighlightConfig(StrictBaseModel):
     snap_radius_px: int = 20  # Snap target selection radius (SnapResolver)
     snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face centroid)
     lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)
+    # Measurement crosses / POI threshold (screen px).
+    measurement_hover: ColorRGBA = (1.0, 0.92, 0.15, 1.0)
+    measurement_hover_arm_px: float = 10.0
+    measurement_selected: ColorRGBA = (0.15, 0.88, 0.35, 1.0)
+    measurement_selected_arm_px: float = 10.0
+    measurement_alternate: ColorRGBA = (0.88, 0.96, 1.0, 1.0)
+    measurement_alternate_line_px: float = 3.0
+    measurement_alternate_arm_px: float = 8.0
+    measurement_poi_screen_threshold_px: float = 9.0
+    measurement_poi_marker_arm_px: float = 4.5
+    measurement_poi_marker_hover_arm_px: float = 6.0
 
 
 class ViewerMeshConfig(StrictBaseModel):

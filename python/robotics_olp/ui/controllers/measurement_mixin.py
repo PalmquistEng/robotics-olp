@@ -1,210 +1,581 @@
-"""Measurement mode: snap to POIs, accumulate points, render crosshairs."""
+"""Measurement mode: hover priority, two-anchor state machine, circular-edge toggle."""
 
 from __future__ import annotations
 
+import logging
 import time
-
+from dataclasses import dataclass
+from enum import Enum, auto
 import numpy as np
 
 from robotics_olp.core_types import Point3
-from robotics_olp.domain.model.selection import PickMode
-from robotics_olp.domain.services.snap_resolver import SnapResolver
+from robotics_olp.domain.model.assembly import ComponentInstance
+from robotics_olp.domain.measurement.interaction_state_machine import (
+    MeasurementPickEvent,
+    MeasurementPickState,
+    transition_measurement_pick,
+)
+from robotics_olp.domain.model.brep_model import CurveType, SurfaceType
+from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.infrastructure.occ_viewer.viewer_constants import topology_pick_key
+
+log = logging.getLogger(__name__)
 
 
 def _transform_point(pt: Point3, mat: np.ndarray) -> Point3:
-    """Apply a 4x4 transform to a 3D point."""
     v = mat @ np.array([pt[0], pt[1], pt[2], 1.0])
     return (float(v[0]), float(v[1]), float(v[2]))
 
 
+def _screen_dist(ax: float, ay: float, bx: float, by: float) -> float:
+    dx = ax - bx
+    dy = ay - by
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def _polyline_midpoint_local(poly: list[Point3]) -> Point3 | None:
+    """Geometric midpoint for a 2-point edge; otherwise sample at chain mid index."""
+    n = len(poly)
+    if n < 2:
+        return None
+    if n == 2:
+        a, b = poly[0], poly[1]
+        return (
+            0.5 * (float(a[0]) + float(b[0])),
+            0.5 * (float(a[1]) + float(b[1])),
+            0.5 * (float(a[2]) + float(b[2])),
+        )
+    return poly[n // 2]
+
+
+class _HoverYellowKind(Enum):
+    VERTEX = auto()
+    POI_ONLY = auto()
+    EDGE = auto()
+    FACE_BOUNDARY = auto()
+    NONE = auto()
+
+
+@dataclass(frozen=True)
+class _MeasurementHoverResolved:
+    """Single yellow target + optional white POI (exactly one yellow element)."""
+
+    yellow_kind: _HoverYellowKind
+    topology_for_wire: PickResult | None
+    """Wire highlight: edge, face (with boundary flag), or vertex (viewer draws cross)."""
+    face_boundary_only: bool
+    snap_yellow_world: Point3 | None
+    snap_white_worlds: tuple[Point3, ...]
+
+
 class MeasurementMixin:
-    """Mixin providing measurement mode: snap hover, click-to-place a single point.
+    """Measure toolbar: global topology picks, IDLE → FIRST_SELECTED → complete."""
 
-    Expects on self: _measurement_mode_active, _measurement_points_list,
-    _snap_resolver_instance, _viewer, _find_instance.
-    """
+    _HOVER_INTERVAL_S = 0.033
 
-    _HOVER_INTERVAL_S = 0.033  # ~30 Hz
+    def _instance_world_matrix(self, inst: ComponentInstance) -> np.ndarray:
+        """World matrix as displayed on AIS (includes parent assembly chain)."""
+        return self._viewer.world_placement_4x4(inst.id)
 
-    def _make_project_to_screen(self):
-        """Build a project_to_screen callback that flips Y to top-left origin."""
-        h = self._viewer._height  # noqa: SLF001
+    def _project_screen_for_mouse(self, pt: Point3, px: int, py: int) -> tuple[float, float] | None:
+        """World → screen using the same convention as ``QWidget`` mouse coords (OCC Y can be flipped)."""
+        r = self._viewer.project_world_to_screen(pt)
+        if r is None:
+            return None
+        h = float(self._viewer._height)  # noqa: SLF001
+        flipped = (float(r[0]), float(h - r[1]))
+        raw = (float(r[0]), float(r[1]))
+        d1 = _screen_dist(float(px), float(py), flipped[0], flipped[1])
+        d2 = _screen_dist(float(px), float(py), raw[0], raw[1])
+        return flipped if d1 <= d2 else raw
 
-        def project_to_screen(pt: Point3):
-            r = self._viewer.project_world_to_screen(pt)
-            if r is None:
-                return None
-            return (r[0], h - r[1])
+    def _brep_face_planar_centroid(
+        self, part: object, brep_face_index: int,
+    ) -> tuple[Point3, str] | None:
+        """Part-local centroid for planar faces with analytic centroid; else None."""
+        brep = getattr(part, "brep", None)
+        if brep is None or brep_face_index < 0 or brep_face_index >= len(brep.faces):
+            return None
+        f = brep.faces[brep_face_index]
+        if f.surface_type != SurfaceType.PLANE or f.centroid is None:
+            return None
+        return f.centroid, "face_centroid"
 
-        return project_to_screen
+    def _brep_edge_circular(self, part: object, brep_edge_index: int) -> bool:
+        brep = getattr(part, "brep", None)
+        if brep is None or brep_edge_index < 0 or brep_edge_index >= len(brep.edges):
+            return False
+        ct = brep.edges[brep_edge_index].curve_type
+        return ct in (CurveType.CIRCLE, CurveType.ELLIPSE)
 
-    def _resolve_measurement(self, px, py):
-        """Shared pick -> resolve logic for hover and click.
+    def _edge_poi_local(self, part: object, brep_edge_index: int) -> tuple[Point3, str] | None:
+        brep = getattr(part, "brep", None)
+        if brep is None or brep_edge_index < 0 or brep_edge_index >= len(brep.edges):
+            return None
+        e = brep.edges[brep_edge_index]
+        if self._brep_edge_circular(part, brep_edge_index) and e.circle_center is not None:
+            return e.circle_center, "center"
+        if e.mid_point is not None:
+            return e.mid_point, "midpoint"
+        if e.polyline and len(e.polyline) >= 2:
+            mid = _polyline_midpoint_local(list(e.polyline))
+            if mid is not None:
+                return mid, "midpoint"
+        return None
 
-        Returns (snap, candidates, resolver, pick_result).
+    def _vertex_picks_on_edge_endpoints(
+        self,
+        inst: ComponentInstance,
+        brep_edge_index: int,
+        project_screen,
+    ) -> list[tuple[int, tuple[float, float]]]:
+        """Return (vertex_index, screen) for mesh vertices coincident with edge ends.
+
+        *project_screen* maps a world ``Point3`` to ``(sx, sy)`` in the same space as Qt mouse px/py.
         """
-        resolver: SnapResolver | None = getattr(self, "_snap_resolver_instance", None)
-        if resolver is None:
-            return None, [], None, None
+        out: list[tuple[int, tuple[float, float]]] = []
+        part = inst.part
+        brep = getattr(part, "brep", None)
+        if brep is None or brep_edge_index < 0 or brep_edge_index >= len(brep.edges):
+            return out
+        edge = brep.edges[brep_edge_index]
+        if not edge.polyline or len(edge.polyline) < 2:
+            return out
+        ends = {edge.polyline[0], edge.polyline[-1]}
+        for vi, v in enumerate(brep.vertices):
+            pos = v.position
+            for ep in ends:
+                dx = pos[0] - ep[0]
+                dy = pos[1] - ep[1]
+                dz = pos[2] - ep[2]
+                if dx * dx + dy * dy + dz * dz < 1e-6:
+                    w = _transform_point(pos, self._instance_world_matrix(inst))
+                    sp = project_screen(w)
+                    if sp is not None:
+                        out.append((vi, sp))
+                    break
+        return out
 
-        pick_result = self._viewer.pick_topology_priority(px, py)
-        instance = None
-        instance_transform = None
-        instance_id = None
+    def _measurement_shift_pressed(self) -> bool:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
 
-        if pick_result is not None:
-            instance = self._find_instance(pick_result.instance_id)
-            if instance is not None:
-                instance_transform = instance.transform
-                instance_id = pick_result.instance_id
+        app = QGuiApplication.instance()
+        if app is None:
+            return False
+        return bool(app.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
 
-        if pick_result is not None and pick_result.mode == PickMode.INSTANCE:
-            pick_result = None
+    def _resolve_hover_shift_priority(
+        self, topo: PickResult, inst: ComponentInstance, _px: int, _py: int,
+    ) -> _MeasurementHoverResolved:
+        """SHIFT held: prefer POI for edge (midpoint / arc center) or planar face centroid (single hover)."""
+        if topo.mode == PickMode.VERTEX and topo.vertex_index is not None:
+            return _MeasurementHoverResolved(_HoverYellowKind.VERTEX, topo, False, None, ())
+        if topo.mode == PickMode.EDGE and topo.edge_index is not None:
+            part = inst.part
+            brep_i = self._viewer.resolve_brep_edge_index(part, topo.edge_index)
+            pair: tuple[Point3, str] | None = None
+            if brep_i is not None:
+                pair = self._edge_poi_local(part, brep_i)
+            if pair is None:
+                poly = self._viewer.get_boundary_polyline(part, topo.edge_index)
+                if poly and len(poly) >= 2:
+                    mid = _polyline_midpoint_local(poly)
+                    if mid is not None:
+                        pair = (mid, "midpoint")
+            if pair is None:
+                return _MeasurementHoverResolved(_HoverYellowKind.EDGE, topo, False, None, ())
+            local, _kind = pair
+            w_poi = _transform_point(local, self._instance_world_matrix(inst))
+            return _MeasurementHoverResolved(_HoverYellowKind.POI_ONLY, None, False, w_poi, ())
+        if topo.mode == PickMode.FACE and topo.face_index is not None:
+            part = inst.part
+            brep_fi = self._viewer.resolve_brep_face_index(part, topo.face_index)
+            pair_fc = self._brep_face_planar_centroid(part, brep_fi) if brep_fi is not None else None
+            if pair_fc is None:
+                return _MeasurementHoverResolved(
+                    _HoverYellowKind.FACE_BOUNDARY,
+                    topo.model_copy(update={"measurement_face_boundary_only": True}),
+                    True,
+                    None,
+                    (),
+                )
+            local, _kind = pair_fc
+            w_poi = _transform_point(local, self._instance_world_matrix(inst))
+            return _MeasurementHoverResolved(_HoverYellowKind.POI_ONLY, None, False, w_poi, ())
+        return _MeasurementHoverResolved(_HoverYellowKind.NONE, None, False, None, ())
 
-        # Resolve BRep edge index for edge picks
-        brep_edge_index = None
-        if (
-            pick_result is not None
-            and pick_result.mode == PickMode.EDGE
-            and pick_result.edge_index is not None
-            and instance is not None
-        ):
-            brep_edge_index = self._viewer.resolve_brep_edge_index(
-                instance.part, pick_result.edge_index,
+    def _resolve_hover(self, px: int, py: int) -> _MeasurementHoverResolved:
+        hcfg = self._config.viewer.highlight
+        v_thr = float(hcfg.pick_radius_vertex)
+        poi_thr = float(hcfg.measurement_poi_screen_threshold_px)
+
+        topo = self._viewer.pick_topology_priority(px, py)
+        if topo is None or topo.mode == PickMode.INSTANCE:
+            return _MeasurementHoverResolved(_HoverYellowKind.NONE, None, False, None, ())
+
+        inst = self._find_instance(topo.instance_id)
+        if inst is None:
+            return _MeasurementHoverResolved(_HoverYellowKind.NONE, None, False, None, ())
+
+        if self._measurement_shift_pressed():
+            return self._resolve_hover_shift_priority(topo, inst, px, py)
+
+        if topo.mode == PickMode.VERTEX and topo.vertex_index is not None:
+            return _MeasurementHoverResolved(
+                _HoverYellowKind.VERTEX, topo, False, None, (),
             )
 
-        # Clear lock to ensure fresh resolution each hover
-        resolver.clear_lock()
+        if topo.mode == PickMode.EDGE and topo.edge_index is not None:
+            brep_i = self._viewer.resolve_brep_edge_index(inst.part, topo.edge_index)
+            part = inst.part
+            if brep_i is not None:
+                for vi, sp in self._vertex_picks_on_edge_endpoints(
+                    inst,
+                    brep_i,
+                    lambda wpt: self._project_screen_for_mouse(wpt, px, py),
+                ):
+                    if _screen_dist(float(px), float(py), sp[0], sp[1]) <= v_thr:
+                        vp = PickResult(
+                            mode=PickMode.VERTEX,
+                            instance_id=inst.id,
+                            vertex_index=vi,
+                        )
+                        return _MeasurementHoverResolved(_HoverYellowKind.VERTEX, vp, False, None, ())
 
-        snap, candidates = resolver.resolve_measurement(
-            pick_result,
-            (px, py),
-            instance.part if instance else None,
-            instance_transform if instance_transform is not None else np.eye(4),
-            instance_id if instance_id is not None else None,
-            self._make_project_to_screen(),
-            brep_edge_index=brep_edge_index,
+            pair: tuple[Point3, str] | None = None
+            if brep_i is not None:
+                pair = self._edge_poi_local(part, brep_i)
+            if pair is None:
+                poly = self._viewer.get_boundary_polyline(part, topo.edge_index)
+                if poly and len(poly) >= 2:
+                    mid = _polyline_midpoint_local(poly)
+                    if mid is not None:
+                        pair = (mid, "midpoint")
+            if pair is None:
+                return _MeasurementHoverResolved(_HoverYellowKind.EDGE, topo, False, None, ())
+            local, _kind = pair
+            w_poi = _transform_point(local, self._instance_world_matrix(inst))
+            sp_poi = self._project_screen_for_mouse(w_poi, px, py)
+            # Small white cross at POI (midpoint or circle center) while the edge is yellow.
+            white_poi_hint = (w_poi,)
+
+            if sp_poi is not None and _screen_dist(float(px), float(py), sp_poi[0], sp_poi[1]) <= poi_thr:
+                return _MeasurementHoverResolved(
+                    _HoverYellowKind.POI_ONLY,
+                    None,
+                    False,
+                    w_poi,
+                    (w_poi,),
+                )
+
+            return _MeasurementHoverResolved(
+                _HoverYellowKind.EDGE,
+                topo,
+                False,
+                None,
+                white_poi_hint,
+            )
+
+        if topo.mode == PickMode.FACE and topo.face_index is not None:
+            part = inst.part
+            brep_fi = self._viewer.resolve_brep_face_index(part, topo.face_index)
+            pair_fc = self._brep_face_planar_centroid(part, brep_fi) if brep_fi is not None else None
+            if pair_fc is None:
+                return _MeasurementHoverResolved(
+                    _HoverYellowKind.FACE_BOUNDARY,
+                    topo.model_copy(update={"measurement_face_boundary_only": True}),
+                    True,
+                    None,
+                    (),
+                )
+            local, _kind = pair_fc
+            w_poi = _transform_point(local, self._instance_world_matrix(inst))
+            sp_poi = self._project_screen_for_mouse(w_poi, px, py)
+            # Small white cross at planar centroid while the face boundary is yellow.
+            white_centroid_hint = (w_poi,)
+            if sp_poi is not None and _screen_dist(float(px), float(py), sp_poi[0], sp_poi[1]) <= poi_thr:
+                return _MeasurementHoverResolved(
+                    _HoverYellowKind.POI_ONLY,
+                    None,
+                    False,
+                    w_poi,
+                    (w_poi,),
+                )
+            return _MeasurementHoverResolved(
+                _HoverYellowKind.FACE_BOUNDARY,
+                topo.model_copy(update={"measurement_face_boundary_only": True}),
+                True,
+                None,
+                white_centroid_hint,
+            )
+
+        return _MeasurementHoverResolved(_HoverYellowKind.NONE, None, False, None, ())
+
+    def _suppress_topology_yellow(self, first: PickResult | None, wire: PickResult | None) -> bool:
+        if first is None or wire is None:
+            return False
+        if topology_pick_key(first) == topology_pick_key(wire):
+            return True
+        if wire.mode == PickMode.EDGE and first.mode in (PickMode.POI, PickMode.EDGE):
+            return self._same_physical_edge(first, wire)
+        if (
+            wire.mode == PickMode.FACE
+            and first.mode == PickMode.POI
+            and first.source_face_index is not None
+            and wire.face_index is not None
+            and first.instance_id == wire.instance_id
+            and first.source_face_index == wire.face_index
+        ):
+            return True
+        return False
+
+    def _same_physical_edge(self, a: PickResult, b: PickResult) -> bool:
+        def key(p: PickResult) -> tuple[object, int] | None:
+            if p.mode == PickMode.POI and p.source_edge_index is not None:
+                return (p.instance_id, p.source_edge_index)
+            if p.mode == PickMode.EDGE and p.edge_index is not None:
+                return (p.instance_id, p.edge_index)
+            return None
+
+        ka, kb = key(a), key(b)
+        return ka is not None and kb is not None and ka == kb
+
+    def _pick_anchor_world(self, inst: ComponentInstance, pick: PickResult) -> Point3 | None:
+        part = inst.part
+        if pick.mode == PickMode.EDGE and pick.edge_index is not None:
+            return None
+        tr = self._instance_world_matrix(inst)
+        if pick.mode == PickMode.POI and pick.source_face_index is not None:
+            brep_fi = self._viewer.resolve_brep_face_index(part, pick.source_face_index)
+            if brep_fi is None:
+                return None
+            fc = part.brep.faces[brep_fi]
+            if fc.centroid is None:
+                return None
+            return _transform_point(fc.centroid, tr)
+        if pick.mode == PickMode.POI and pick.source_edge_index is not None:
+            brep_i = self._viewer.resolve_brep_edge_index(part, pick.source_edge_index)
+            loc = self._edge_poi_local(part, brep_i) if brep_i is not None else None
+            return _transform_point(loc[0], tr) if loc else None
+        if pick.mode == PickMode.VERTEX and pick.vertex_index is not None:
+            vi = pick.vertex_index
+            if 0 <= vi < len(part.brep.vertices):
+                return _transform_point(part.brep.vertices[vi].position, tr)
+            return None
+        if pick.mode == PickMode.FACE and pick.face_index is not None:
+            fi = self._viewer.resolve_brep_face_index(part, pick.face_index)
+            if fi is not None and part.brep.faces[fi].centroid is not None:
+                return _transform_point(part.brep.faces[fi].centroid, tr)
+            return None
+        return None
+
+    def _make_poi_pick(self, inst_id: object, boundary_edge: int, poi_kind: str) -> PickResult:
+        return PickResult(
+            mode=PickMode.POI,
+            instance_id=inst_id,
+            poi_kind=poi_kind,
+            source_edge_index=boundary_edge,
         )
 
-        # For edge picks: supplement candidates from boundary polyline directly.
-        # The POI system may miss points due to BRep mapping failures.
-        if (
-            pick_result is not None
-            and pick_result.mode == PickMode.EDGE
-            and pick_result.edge_index is not None
-            and instance is not None
-        ):
-            candidates = self._build_edge_candidates(
-                instance.part, pick_result.edge_index, instance.transform,
-                brep_edge_index, candidates,
-            )
+    def _make_face_centroid_poi_pick(self, inst_id: object, face_pick_index: int) -> PickResult:
+        return PickResult(
+            mode=PickMode.POI,
+            instance_id=inst_id,
+            poi_kind="face_centroid",
+            source_face_index=face_pick_index,
+        )
 
-        return snap, candidates, resolver, pick_result
-
-    def _build_edge_candidates(
+    def _effective_pick_from_hr(
         self,
-        part,
-        boundary_edge_index: int,
-        transform: np.ndarray,
-        brep_edge_index: int | None,
-        existing: list[Point3],
-    ) -> list[Point3]:
-        """Build candidate world positions for an edge from its boundary polyline.
+        hr: _MeasurementHoverResolved,
+        px: int,
+        py: int,
+    ) -> PickResult | None:
+        """Resolve click from finalized hover (must match what ``_apply_hover_visuals`` showed)."""
+        topo = self._viewer.pick_topology_priority(px, py)
+        if topo is None or topo.mode == PickMode.INSTANCE:
+            return None
+        inst = self._find_instance(topo.instance_id)
+        if inst is None:
+            return None
 
-        Always includes: two endpoints + parametric midpoint.
-        If BRep mapping succeeded: also includes circle center (for arcs).
-        Deduplicates against existing candidates.
-        """
-        polyline = self._viewer.get_boundary_polyline(part, boundary_edge_index)
-        if not polyline or len(polyline) < 2:
-            return existing
+        if hr.yellow_kind == _HoverYellowKind.VERTEX and hr.topology_for_wire is not None:
+            return hr.topology_for_wire
+        if hr.yellow_kind == _HoverYellowKind.POI_ONLY and hr.snap_yellow_world is not None:
+            if topo.mode == PickMode.EDGE and topo.edge_index is not None:
+                brep_i = self._viewer.resolve_brep_edge_index(inst.part, topo.edge_index)
+                loc = self._edge_poi_local(inst.part, brep_i) if brep_i is not None else None
+                if loc is None:
+                    return topo
+                _p, kind = loc
+                return self._make_poi_pick(inst.id, topo.edge_index, kind)
+            if topo.mode == PickMode.FACE and topo.face_index is not None:
+                brep_fi = self._viewer.resolve_brep_face_index(inst.part, topo.face_index)
+                if brep_fi is not None and self._brep_face_planar_centroid(inst.part, brep_fi) is not None:
+                    return self._make_face_centroid_poi_pick(inst.id, topo.face_index)
+            return topo
+        return topo
 
-        # Endpoints and midpoint in part-local space
-        local_pts: list[Point3] = [
-            polyline[0],
-            polyline[-1],
-            polyline[len(polyline) // 2],
-        ]
+    def _resolve_effective_pick(self, px: int, py: int) -> PickResult | None:
+        """Geometry-only effective pick (for demotion checks; hover UI may differ after demotion)."""
+        return self._effective_pick_from_hr(self._resolve_hover(px, py), px, py)
 
-        # Add circle center from BRep if mapping succeeded
-        if brep_edge_index is not None and brep_edge_index < len(part.brep.edges):
-            edge = part.brep.edges[brep_edge_index]
-            if edge.circle_center is not None:
-                local_pts.append(edge.circle_center)
+    def _refresh_measurement_anchors(self) -> None:
+        """Green anchors: up to two completed picks in ``_measurement_shown_anchors``."""
+        anchors: list[tuple[PickResult, Point3 | None]] = []
+        for p in getattr(self, "_measurement_shown_anchors", []) or []:
+            inst = self._find_instance(p.instance_id)
+            if inst is None:
+                continue
+            if p.mode == PickMode.EDGE and p.edge_index is not None:
+                anchors.append((p, None))
+            else:
+                w = self._pick_anchor_world(inst, p)
+                if w is not None:
+                    anchors.append((p, w))
+        self._viewer.set_measurement_anchor_highlights(anchors)
 
-        # Transform to world and deduplicate
-        tol_sq = 1e-6
-        world_pts = list(existing)
-        for lp in local_pts:
-            wp = _transform_point(lp, transform)
-            is_dup = any(
-                (wp[0] - e[0]) ** 2 + (wp[1] - e[1]) ** 2 + (wp[2] - e[2]) ** 2 < tol_sq
-                for e in world_pts
-            )
-            if not is_dup:
-                world_pts.append(wp)
+    def _apply_hover_visuals(self, px: int, py: int) -> None:
+        hr = self._resolve_hover(px, py)
+        first = getattr(self, "_measurement_first_pick", None)
+        wire = hr.topology_for_wire
+        if hr.yellow_kind == _HoverYellowKind.POI_ONLY and hr.snap_yellow_world is not None:
+            if first is not None:
+                pr = self._resolve_effective_pick(px, py)
+                if pr is not None and topology_pick_key(first) == topology_pick_key(pr):
+                    hr = _MeasurementHoverResolved(
+                        _HoverYellowKind.NONE, None, False, None, hr.snap_white_worlds,
+                    )
+        if hr.yellow_kind == _HoverYellowKind.VERTEX and first is not None and hr.topology_for_wire:
+            pr = self._resolve_effective_pick(px, py)
+            if pr is not None and topology_pick_key(first) == topology_pick_key(pr):
+                hr = _MeasurementHoverResolved(
+                    _HoverYellowKind.NONE, None, False, None, (),
+                )
+        suppress = self._suppress_topology_yellow(first, wire)
+        if suppress:
+            wire = None
 
-        return world_pts
+        self._viewer.set_hover_highlight(wire)
 
-    def _on_measurement_hover(self, px: int, py: int) -> None:
-        """Run measurement hover: pick topology, resolve snap, show crosshairs + highlight."""
-        snap, candidates, _resolver, pick_result = self._resolve_measurement(px, py)
-        points = getattr(self, "_measurement_points_list", [])
-
-        # Highlight the hovered topology
-        self._viewer.set_hover_highlight(pick_result)
-
-        if snap is not None:
+        h = self._config.viewer.highlight
+        if hr.yellow_kind == _HoverYellowKind.POI_ONLY and hr.snap_yellow_world is not None:
             self._viewer.set_snap_hover_and_points(
-                snap.world_position, points, candidates,
+                hr.snap_yellow_world,
+                [],
+                None,
+                hover_match_vertex_cross=True,
             )
-        elif candidates:
-            # No snap (resolver found nothing) but we have polyline-derived candidates;
-            # show them without a hover crosshair.
-            self._viewer.set_snap_hover_and_points(None, points, candidates)
+        elif hr.snap_white_worlds:
+            self._viewer.set_snap_hover_and_points(
+                None,
+                [],
+                list(hr.snap_white_worlds),
+                alt_arm_px=float(h.measurement_poi_marker_arm_px),
+                alt_line_px=max(2.0, float(h.vertex_marker_arm_width_px)),
+            )
         else:
-            self._viewer.set_snap_hover_and_points(None, points)
+            self._viewer.set_snap_hover_and_points(None, [], None)
+
+        self._measurement_visual_hr = hr
 
     def _on_measurement_pick(self, px: int, py: int) -> None:
-        """Run measurement pick: resolve snap, set single point, show white crosshair."""
-        snap, _candidates, resolver, _pick_result = self._resolve_measurement(px, py)
-        if snap is not None:
-            points = getattr(self, "_measurement_points_list", [])
-            points.clear()
-            points.append(snap.world_position)
-            self._viewer.set_snap_hover_and_points(None, points)
-        if resolver is not None:
-            resolver.clear_lock()
+        self._apply_hover_visuals(px, py)
+        eff = self._effective_pick_from_hr(self._measurement_visual_hr, px, py)
+        if eff is None or eff.mode == PickMode.INSTANCE:
+            prev_state = getattr(self, "_measurement_pick_state", MeasurementPickState.IDLE)
+            t = transition_measurement_pick(prev_state, MeasurementPickEvent.CLICK_EMPTY)
+            self._measurement_pick_state = t.new_state
+            if t.new_state == MeasurementPickState.IDLE:
+                self._measurement_first_pick = None
+                clear_completed = prev_state == MeasurementPickState.FIRST_SELECTED or (
+                    prev_state == MeasurementPickState.IDLE
+                    and len(getattr(self, "_measurement_shown_anchors", []) or []) >= 2
+                )
+                if clear_completed:
+                    self._measurement_shown_anchors = []
+                    self._refresh_measurement_anchors()
+            self._apply_hover_visuals(px, py)
+            return
+
+        state = getattr(self, "_measurement_pick_state", MeasurementPickState.IDLE)
+        first = getattr(self, "_measurement_first_pick", None)
+
+        if state == MeasurementPickState.IDLE:
+            self._measurement_first_pick = eff
+            self._measurement_shown_anchors = [eff]
+            self._measurement_pick_state = transition_measurement_pick(
+                state, MeasurementPickEvent.CLICK_FIRST_ANCHOR,
+            ).new_state
+        elif state == MeasurementPickState.FIRST_SELECTED and first is not None:
+            if self._replace_first_poi_same_edge(first, eff):
+                self._measurement_pick_state = transition_measurement_pick(
+                    state, MeasurementPickEvent.REPLACE_FIRST_ANCHOR,
+                ).new_state
+                self._measurement_first_pick = eff
+                self._measurement_shown_anchors = [eff]
+            elif topology_pick_key(first) != topology_pick_key(eff):
+                t = transition_measurement_pick(
+                    state, MeasurementPickEvent.CLICK_SECOND_ANCHOR_COMPLETE,
+                )
+                if t.emit_measurement_pair:
+                    log.info("Measurement pair (deferred): %s | %s", first, eff)
+                self._measurement_shown_anchors = [first, eff]
+                self._measurement_first_pick = None
+                self._measurement_pick_state = t.new_state
+
+        self._refresh_measurement_anchors()
+        self._apply_hover_visuals(px, py)
+
+    def _replace_first_poi_same_edge(self, first: PickResult, new_pick: PickResult) -> bool:
+        if first.mode != PickMode.EDGE or new_pick.mode != PickMode.POI:
+            return False
+        return self._same_physical_edge(first, new_pick)
+
+    def _on_measurement_hover(self, px: int, py: int) -> None:
+        self._apply_hover_visuals(px, py)
 
     def _on_measurement_hover_clear(self) -> None:
-        """Clear snap hover and lock when mouse leaves viewport."""
-        resolver = getattr(self, "_snap_resolver_instance", None)
-        if resolver is not None:
-            resolver.clear_lock()
         self._viewer.set_hover_highlight(None)
-        points = getattr(self, "_measurement_points_list", [])
-        self._viewer.set_snap_hover_and_points(None, points)
+        self._viewer.set_snap_hover_and_points(None, [], None)
+
+    def _reset_measurement_interaction(self) -> None:
+        st = getattr(self, "_measurement_pick_state", MeasurementPickState.IDLE)
+        self._measurement_pick_state = transition_measurement_pick(
+            st, MeasurementPickEvent.DEACTIVATE_MODE,
+        ).new_state
+        self._measurement_first_pick = None
+        self._measurement_shown_anchors = []
+        self._viewer.clear_measurement_anchor_highlights()
+        self._viewer.set_snap_hover_and_points(None, [], None)
+        self._viewer.set_hover_highlight(None)
+        self._measurement_prev_shift = False
 
     def _on_hover(self, px: int, py: int) -> None:
-        """Override: in measurement mode, run measurement hover; else selection hover."""
         if getattr(self, "_measurement_mode_active", False):
             now = time.monotonic()
-            if now - getattr(self, "_measurement_hover_time", 0) < self._HOVER_INTERVAL_S:
+            shift = self._measurement_shift_pressed()
+            prev_shift = getattr(self, "_measurement_prev_shift", False)
+            shift_changed = shift != prev_shift
+            if (
+                not shift_changed
+                and now - getattr(self, "_measurement_hover_time", 0) < self._HOVER_INTERVAL_S
+            ):
                 return
+            self._measurement_prev_shift = shift
             self._measurement_hover_time = now
             self._on_measurement_hover(px, py)
         else:
             super()._on_hover(px, py)
 
     def _on_pick(self, px: int, py: int) -> None:
-        """Override: in measurement mode, run measurement pick; else selection pick."""
         if getattr(self, "_measurement_mode_active", False):
             self._on_measurement_pick(px, py)
         else:
             super()._on_pick(px, py)
 
     def _on_hover_clear(self) -> None:
-        """Override: in measurement mode, clear snap; else selection clear."""
         if getattr(self, "_measurement_mode_active", False):
             self._on_measurement_hover_clear()
         else:

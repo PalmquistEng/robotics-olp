@@ -66,6 +66,9 @@ class OccViewport(QWidget):
 
         self._drag_start_x = 0
         self._drag_start_y = 0
+        self._hover_last_px = 0
+        self._hover_last_py = 0
+        self._hover_last_valid = False
 
         self._viewer_ref = None
         self._scene_controller = None
@@ -298,6 +301,23 @@ class OccViewport(QWidget):
         if self._inited:
             self._display.Repaint()
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        super().keyPressEvent(event)
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            self._repeat_last_hover_if_valid()
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        super().keyReleaseEvent(event)
+        if event.key() == Qt.Key.Key_Shift:
+            self._repeat_last_hover_if_valid()
+
+    def _repeat_last_hover_if_valid(self) -> None:
+        """Re-run hover after modifier change (e.g. measurement SHIFT POI override) without mouse motion."""
+        if not self._inited or not self._hover_last_valid:
+            return
+        self._display.MoveTo(self._hover_last_px, self._hover_last_py)
+        self.hover_requested.emit(self._hover_last_px, self._hover_last_py)
+
     # -- Mouse interaction -------------------------------------------------
 
     def wheelEvent(self, event) -> None:  # noqa: N802
@@ -412,9 +432,13 @@ class OccViewport(QWidget):
                 viewer._ais_drives_hover = False
         # Emit after the flag is cleared: synchronous slots call set_hover_highlight, which
         # early-outs while _ais_drives_hover is True (would skip vertex wire overlay).
+        self._hover_last_px = px
+        self._hover_last_py = py
         if uid is not None:
+            self._hover_last_valid = True
             self.hover_requested.emit(px, py)
         else:
+            self._hover_last_valid = False
             self.hover_cleared.emit()
 
     # -- Compatibility stubs -----------------------------------------------

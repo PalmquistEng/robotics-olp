@@ -75,6 +75,7 @@ class PickMode(Enum):
     FACE = 2
     EDGE = 3
     VERTEX = 4
+    POI = 5
 
 
 class PickResult(StrictBaseModel):
@@ -90,3 +91,10 @@ class PickResult(StrictBaseModel):
     # Filled for EDGE picks when B-Rep data is available (same index order as OCC MapShapes).
     edge_curve_type: str | None = None
     edge_length_mm: float | None = None
+    # Derived edge POI (measurement); ``source_edge_index`` = viewport / boundary edge index.
+    poi_kind: str | None = None
+    source_edge_index: int | None = None
+    # Planar face centroid POI (measurement); viewport / boundary face index.
+    source_face_index: int | None = None
+    # When True, face hover is drawn as outer boundary wire only (measurement mode).
+    measurement_face_boundary_only: bool = False

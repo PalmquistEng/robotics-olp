@@ -27,8 +27,17 @@ class SelectionMixin:
     def _pick_key(result: PickResult | None) -> tuple[object, ...] | None:
         if result is None:
             return None
-        return (result.mode, result.instance_id, result.face_index,
-                result.edge_index, result.vertex_index)
+        return (
+            result.mode,
+            result.instance_id,
+            result.face_index,
+            result.edge_index,
+            result.vertex_index,
+            result.poi_kind,
+            result.source_edge_index,
+            getattr(result, "source_face_index", None),
+            getattr(result, "measurement_face_boundary_only", False),
+        )
 
     def _apply_ghost_for_scope(self) -> None:
         """Apply ghost state from current scope and active_node_id."""
@@ -339,7 +348,7 @@ class SelectionMixin:
             filtered = [
                 r for r in results
                 if (r.mode == PickMode.INSTANCE and r.instance_id != self._active_node_id)
-                or (r.mode in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX)
+                or (r.mode in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX, PickMode.POI)
                     and r.instance_id == self._active_node_id)
             ]
         else:

@@ -26,6 +26,7 @@ from robotics_olp.domain.model.selection import (
     ViewPreset,
     VisibilityMode,
 )
+from robotics_olp.domain.measurement.interaction_state_machine import MeasurementPickState
 from robotics_olp.domain.selection.state_machine import Action, EventType, SelectionEvent
 from robotics_olp.domain.services.material_library import MaterialLibrary
 from robotics_olp.domain.services.snap_resolver import SnapResolver
@@ -93,7 +94,8 @@ class MainController(
         self._selecting_from_viewport = False
 
         self._measurement_mode_active = False
-        self._measurement_points_list: list = []
+        self._measurement_pick_state = MeasurementPickState.IDLE
+        self._measurement_first_pick: PickResult | None = None
         h = self._config.viewer.highlight
         self._snap_resolver_instance = SnapResolver(
             viewer.get_poi_cache(),
@@ -314,7 +316,14 @@ class MainController(
         t_load = time.perf_counter()
         self._viewer.set_view_mode(self._view_mode, from_load=True)
         t_mode = time.perf_counter()
-        self._measurement_points_list.clear()
+        self._viewer.set_measurement_topology_picking(False)
+        self._reset_measurement_interaction()
+        if self._measurement_mode_active:
+            self._measurement_mode_active = False
+            act = self._window.action_measurement_mode
+            act.blockSignals(True)
+            act.setChecked(False)
+            act.blockSignals(False)
         self._snap_resolver_instance.clear_lock()
         self._viewer.fit_all()
         t_fit = time.perf_counter()
@@ -393,7 +402,20 @@ class MainController(
         self._measurement_mode_active = self._window.action_measurement_mode.isChecked()
         if not self._measurement_mode_active:
             self._snap_resolver_instance.clear_lock()
-            self._viewer.set_hover_highlight(None)
+            self._viewer.set_measurement_topology_picking(False)
+            self._reset_measurement_interaction()
             self._viewer.clear_snap()
-        elif self._measurement_points_list:
-            self._viewer.set_snap_hover_and_points(None, self._measurement_points_list)
+            self._apply_ghost_for_scope()
+        else:
+            self._measurement_pick_state = MeasurementPickState.IDLE
+            self._measurement_first_pick = None
+            self._measurement_shown_anchors = []
+            self._viewer.clear_measurement_anchor_highlights()
+            self._viewer.set_snap_hover_and_points(None, [], None)
+            self._viewer.set_hover_highlight(None)
+            self._viewer.set_measurement_topology_picking(True)
+            self._measurement_prev_shift = False
+            self._window.widget.statusBar().showMessage(
+                "Measurement: hover vertex / edge / face; hold Shift for midpoint, arc center, or face centroid; two anchors; empty click clears.",
+                6000,
+            )

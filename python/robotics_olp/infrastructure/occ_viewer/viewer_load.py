@@ -51,6 +51,8 @@ class OccViewerLoadMixin:
         self._manual_hidden_instance_ids.clear()
         self._wf_overlay_instance_ids = frozenset()
         self._unfocus_instance()
+        self._global_topology_picking = False
+        self._measurement_shape_index_maps = {}
 
         t_after_setup = time.perf_counter()
         instance_count = 0

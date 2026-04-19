@@ -57,6 +57,9 @@ class OccViewerPickingMixin:
     def pick_topology_priority(self, x: int, y: int, cancelled: Any = None) -> PickResult | None:
         if self._focused_uid is not None:
             return self._resolve_detected_subshape()
+        if getattr(self, "_global_topology_picking", False):
+            hits = self._collect_global_topology_hits()
+            return self._choose_pick_from_ordered_hits(hits)
         return self.pick(x, y, PickMode.INSTANCE)
 
     def pick_hover_topology(
@@ -76,11 +79,15 @@ class OccViewerPickingMixin:
     def pick_all(self, x: int, y: int, **kwargs: Any) -> list[PickResult]:
         if self._focused_uid is not None:
             return self._collect_resolved_detection_hits()
+        if getattr(self, "_global_topology_picking", False):
+            return self._collect_global_topology_hits()
         result = self.pick(x, y, PickMode.INSTANCE)
         return [result] if result is not None else []
 
     def set_focused_instance(self, uid: UUID | None) -> None:
         """Focus an instance for sub-shape picking, or unfocus (None)."""
+        if getattr(self, "_global_topology_picking", False):
+            self.set_measurement_topology_picking(False)
         if uid == self._focused_uid:
             return
         self._unfocus_instance()
@@ -119,6 +126,32 @@ class OccViewerPickingMixin:
         self._edge_map = None
         self._vertex_map = None
         self._apply_pick_pixel_tolerance(topology=False)
+
+    def set_measurement_topology_picking(self, active: bool) -> None:
+        """Activate face/edge/vertex AIS selection on every instance (measurement; no single focus)."""
+        if active == getattr(self, "_global_topology_picking", False):
+            return
+        ctx = self._viewport.context
+        if active:
+            self._unfocus_instance()
+            self._global_topology_picking = True
+            self._measurement_shape_index_maps.clear()
+            for _uid, ais in self._uuid_to_ais.items():
+                ctx.Deactivate(ais)
+                for mode in (AIS_SEL_FACE, AIS_SEL_EDGE, AIS_SEL_VERTEX):
+                    ctx.Activate(ais, mode)
+            self._apply_pick_pixel_tolerance(topology=True)
+        else:
+            self._global_topology_picking = False
+            for _uid, ais in self._uuid_to_ais.items():
+                ctx.Deactivate(ais)
+                ctx.Activate(ais, AIS_SEL_SHAPE)
+            self._apply_pick_pixel_tolerance(topology=False)
+            self._measurement_shape_index_maps.clear()
+        try:
+            ctx.UpdateCurrentViewer()
+        except (TypeError, RuntimeError):
+            pass
 
     @staticmethod
     def _edge_belongs_to_face(face: Any, edge: Any) -> bool:
@@ -177,6 +210,106 @@ class OccViewerPickingMixin:
                 if owner.IsSameSelectable(ais):
                     return PickResult(mode=PickMode.INSTANCE, instance_id=uid)
         return None
+
+    def _measurement_maps_tuple_for_instance(self, uid: UUID) -> tuple[Any, Any, Any] | None:
+        cached = self._measurement_shape_index_maps.get(uid)
+        if cached is not None:
+            return cached
+        ci = self._uuid_to_instance.get(uid)
+        if ci is None or ci.part.occ_shape is None:
+            return None
+        sh = ci.part.occ_shape
+        trip = (
+            build_shape_index_map(sh, TopAbs_FACE),
+            build_shape_index_map(sh, TopAbs_EDGE),
+            build_shape_index_map(sh, TopAbs_VERTEX),
+        )
+        self._measurement_shape_index_maps[uid] = trip
+        return trip
+
+    @staticmethod
+    def _find_subshape_index_in_maps(
+        sub_shape: Any,
+        shape_type: int,
+        face_m: Any,
+        edge_m: Any,
+        vert_m: Any,
+    ) -> int | None:
+        map_ = {
+            TopAbs_FACE: face_m,
+            TopAbs_EDGE: edge_m,
+            TopAbs_VERTEX: vert_m,
+        }.get(shape_type)
+        if map_ is None:
+            return None
+        idx = map_.FindIndex(sub_shape)
+        if idx < 1:
+            return None
+        return idx - 1
+
+    def _resolve_global_topology_owner(self, owner: Any) -> PickResult | None:
+        if owner is None:
+            return None
+        brep_owner = StdSelect_BRepOwner.DownCast(owner)
+        if brep_owner is not None and brep_owner.HasShape():
+            sub_shape = brep_owner.Shape()
+            shape_type = sub_shape.ShapeType()
+            pick_mode = TOPABS_TO_PICK_MODE.get(shape_type)
+            if pick_mode is None:
+                return None
+            uid: UUID | None = None
+            if owner.HasSelectable():
+                for u, ais in self._uuid_to_ais.items():
+                    if owner.IsSameSelectable(ais):
+                        uid = u
+                        break
+            if uid is None:
+                return None
+            maps = self._measurement_maps_tuple_for_instance(uid)
+            if maps is None:
+                return None
+            face_m, edge_m, vert_m = maps
+            index = self._find_subshape_index_in_maps(sub_shape, shape_type, face_m, edge_m, vert_m)
+            if index is None:
+                return None
+            kw: dict[str, int] = {}
+            if pick_mode == PickMode.FACE:
+                kw["face_index"] = index
+            elif pick_mode == PickMode.EDGE:
+                kw["edge_index"] = index
+            else:
+                kw["vertex_index"] = index
+            edge_curve_type: str | None = None
+            edge_length_mm: float | None = None
+            if pick_mode == PickMode.EDGE:
+                ci = self._uuid_to_instance.get(uid)
+                if ci is not None:
+                    edge_curve_type, edge_length_mm = edge_geometry_for_pick(ci.part, index)
+            return PickResult(
+                mode=pick_mode,
+                instance_id=uid,
+                edge_curve_type=edge_curve_type,
+                edge_length_mm=edge_length_mm,
+                **kw,
+            )
+        if owner.HasSelectable():
+            for u, ais in self._uuid_to_ais.items():
+                if owner.IsSameSelectable(ais):
+                    return PickResult(mode=PickMode.INSTANCE, instance_id=u)
+        return None
+
+    def _collect_global_topology_hits(self) -> list[PickResult]:
+        ctx = self._viewport.context
+        if not ctx.HasDetected():
+            return []
+        hits: list[PickResult] = []
+        ctx.InitDetected()
+        while ctx.MoreDetected():
+            pr = self._resolve_global_topology_owner(ctx.DetectedCurrentOwner())
+            if pr is not None:
+                hits.append(pr)
+            ctx.NextDetected()
+        return hits
 
     def _collect_resolved_detection_hits(self) -> list[PickResult]:
         """All resolved picks in AIS ``InitDetected`` / ``MoreDetected`` order (focused instance)."""
@@ -266,31 +399,42 @@ class OccViewerPickingMixin:
         return False
 
     def _find_subshape_index(self, sub_shape: Any, shape_type: int) -> int | None:
-        """Find the 0-based domain index of a sub-shape in the indexed map."""
-        map_ = {
-            TopAbs_FACE: self._face_map,
-            TopAbs_EDGE: self._edge_map,
-            TopAbs_VERTEX: self._vertex_map,
-        }.get(shape_type)
-        if map_ is None:
+        """Find the 0-based domain index of a sub-shape in the focused-instance maps."""
+        if self._face_map is None or self._edge_map is None or self._vertex_map is None:
             return None
-        idx = map_.FindIndex(sub_shape)
-        if idx < 1:
-            return None
-        return idx - 1
+        return self._find_subshape_index_in_maps(
+            sub_shape, shape_type, self._face_map, self._edge_map, self._vertex_map,
+        )
+
+    def _indexed_maps_for_pick_result(self, result: PickResult) -> tuple[Any, Any, Any] | None:
+        if self._focused_uid is not None and result.instance_id == self._focused_uid:
+            if self._face_map is None or self._edge_map is None or self._vertex_map is None:
+                return None
+            return self._face_map, self._edge_map, self._vertex_map
+        if getattr(self, "_global_topology_picking", False):
+            return self._measurement_maps_tuple_for_instance(result.instance_id)
+        return None
 
     def _get_subshape_from_result(self, result: PickResult) -> Any | None:
         """Look up the TopoDS sub-shape from a PickResult's index."""
+        maps = self._indexed_maps_for_pick_result(result)
+        if maps is None:
+            return None
+        face_m, edge_m, vert_m = maps
         if result.mode == PickMode.FACE and result.face_index is not None:
-            if self._face_map and 0 <= result.face_index < self._face_map.Size():
-                return self._face_map.FindKey(result.face_index + 1)
-        elif result.mode == PickMode.EDGE and result.edge_index is not None:
-            if self._edge_map and 0 <= result.edge_index < self._edge_map.Size():
-                return self._edge_map.FindKey(result.edge_index + 1)
-        elif result.mode == PickMode.VERTEX and result.vertex_index is not None:
-            if self._vertex_map and 0 <= result.vertex_index < self._vertex_map.Size():
-                return self._vertex_map.FindKey(result.vertex_index + 1)
+            if face_m and 0 <= result.face_index < face_m.Size():
+                return face_m.FindKey(result.face_index + 1)
+        if result.mode == PickMode.EDGE and result.edge_index is not None:
+            if edge_m and 0 <= result.edge_index < edge_m.Size():
+                return edge_m.FindKey(result.edge_index + 1)
+        if result.mode == PickMode.VERTEX and result.vertex_index is not None:
+            if vert_m and 0 <= result.vertex_index < vert_m.Size():
+                return vert_m.FindKey(result.vertex_index + 1)
         return None
+
+    def _subshape_from_pick_result_unfocused(self, result: PickResult) -> Any | None:
+        """TopoDS sub-shape for picks when no instance focus (measurement global topology)."""
+        return self._get_subshape_from_result(result)
 
     def _clear_selection_overlay(self) -> None:
         """Remove the current sub-shape selection overlay from the scene."""

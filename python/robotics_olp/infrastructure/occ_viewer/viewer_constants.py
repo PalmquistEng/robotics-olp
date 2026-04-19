@@ -38,6 +38,7 @@ _PICK_MODE_TO_RESOLUTION_RANK: dict[PickMode, TopologyResolutionRank] = {
     PickMode.FACE: TopologyResolutionRank.FACE,
     PickMode.EDGE: TopologyResolutionRank.EDGE,
     PickMode.VERTEX: TopologyResolutionRank.VERTEX,
+    PickMode.POI: TopologyResolutionRank.VERTEX,
 }
 
 
@@ -56,4 +57,14 @@ TOPOLOGY_FACE_ADJACENT_PREFERENCE: tuple[PickMode, PickMode] = (
 
 def topology_pick_key(result: PickResult) -> tuple[object, ...]:
     """Key for comparing topology picks (aligned with SelectionMixin._pick_key)."""
-    return (result.mode, result.instance_id, result.face_index, result.edge_index, result.vertex_index)
+    return (
+        result.mode,
+        result.instance_id,
+        result.face_index,
+        result.edge_index,
+        result.vertex_index,
+        result.poi_kind,
+        result.source_edge_index,
+        getattr(result, "source_face_index", None),
+        getattr(result, "measurement_face_boundary_only", False),
+    )

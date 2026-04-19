@@ -25,6 +25,7 @@ from robotics_olp.infrastructure.occ_viewer.viewer_coordinate_system import OccV
 from robotics_olp.infrastructure.occ_viewer.viewer_highlight import OccViewerHighlightMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_lifecycle import OccViewerLifecycleMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_load import OccViewerLoadMixin
+from robotics_olp.infrastructure.occ_viewer.viewer_measurement_snap import OccViewerMeasurementSnapMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_picking import OccViewerPickingMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_poi import OccViewerPoiMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_screen_geometry import OccViewerScreenGeometryMixin
@@ -46,6 +47,7 @@ class OccViewer(
     OccViewerCoordinateSystemMixin,
     OccViewerVisibilityMixin,
     OccViewerStubsMixin,
+    OccViewerMeasurementSnapMixin,
     OccViewerScreenGeometryMixin,
     OccViewerPoiMixin,
     OccViewerAisIntegrationMixin,
@@ -86,6 +88,10 @@ class OccViewer(
         self._face_map: TopTools_IndexedMapOfShape | None = None
         self._edge_map: TopTools_IndexedMapOfShape | None = None
         self._vertex_map: TopTools_IndexedMapOfShape | None = None
+        self._measurement_shape_index_maps: dict[
+            UUID,
+            tuple[TopTools_IndexedMapOfShape, TopTools_IndexedMapOfShape, TopTools_IndexedMapOfShape],
+        ] = {}
 
         self.scene_controller = OccSceneController(self)
 
@@ -150,12 +156,11 @@ class OccViewer(
         """Rescale vertex wire crosses after camera moves (constant apparent size in px)."""
         ctx = self._viewport.context
         touched = False
-        for ais, tune in (
-            (self._hover_vertex_overlay, self._hover_vertex_tune),
-            (self._selection_overlay, self._selection_vertex_tune),
-        ):
+
+        def _refresh_pair(ais: object | None, tune: tuple | None) -> None:
+            nonlocal touched
             if ais is None or tune is None:
-                continue
+                return
             p, loc, arm_px = tune
             try:
                 world = p.Transformed(loc.Transformation())
@@ -165,6 +170,30 @@ class OccViewer(
                 touched = True
             except Exception:
                 log.debug("refresh_vertex_marker_scale failed", exc_info=True)
+
+        for pair in (
+            (self._hover_vertex_overlay, self._hover_vertex_tune),
+            (self._selection_overlay, self._selection_vertex_tune),
+        ):
+            _refresh_pair(pair[0], pair[1])
+        for ais, p, loc, arm_px in getattr(self, "_measurement_anchor_tunes", []) or []:
+            _refresh_pair(ais, (p, loc, arm_px))
+        if getattr(self, "_measure_snap_hover_ais", None) is not None and getattr(
+            self, "_measure_snap_hover_tune", None,
+        ) is not None:
+            hp, loc, arm_px = self._measure_snap_hover_tune
+            try:
+                world = hp.Transformed(loc.Transformation())
+                half = self._vertex_half_arm_mm(world, arm_px)
+                replace_vertex_cross_shape(self._measure_snap_hover_ais, hp, half)
+                ctx.Redisplay(self._measure_snap_hover_ais, False)
+                touched = True
+            except Exception:
+                log.debug("refresh_vertex_marker_scale measure hover failed", exc_info=True)
+        for ais, p, loc, arm_px in getattr(self, "_measure_snap_point_tunes", []) or []:
+            _refresh_pair(ais, (p, loc, arm_px))
+        for ais, p, loc, arm_px in getattr(self, "_measure_snap_alt_tunes", []) or []:
+            _refresh_pair(ais, (p, loc, arm_px))
         self._scene_csys_refresh_scale()
         if touched:
             ctx.UpdateCurrentViewer()

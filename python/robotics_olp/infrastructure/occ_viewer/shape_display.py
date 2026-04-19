@@ -96,6 +96,12 @@ def build_shape_index_map(shape: Any, shape_type: int) -> TopTools_IndexedMapOfS
     return map_
 
 
+def build_face_outer_wire(face_shape: Any) -> Any:
+    """Outer boundary wire of a face (for face-only hover as yellow edges)."""
+    fk = topods.Face(face_shape)
+    return breptools.OuterWire(fk)
+
+
 def _edge_face_ancestor_map(shape: Any) -> TopTools_IndexedDataMapOfShapeListOfShape:
     """Map each ``TopoDS_Edge`` in *shape* to incident ``TopoDS_Face`` shapes."""
     dm = TopTools_IndexedDataMapOfShapeListOfShape()
