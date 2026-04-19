@@ -10,7 +10,6 @@ from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from robotics_olp.domain.model.selection import PickMode, PickResult
 
 BLACK = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
-SELECT_GREEN = Quantity_Color(0.0, 0.85, 0.3, Quantity_TOC_sRGB)
 
 AIS_SEL_SHAPE = 0
 AIS_SEL_VERTEX = 1

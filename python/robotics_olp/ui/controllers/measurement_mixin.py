@@ -210,7 +210,7 @@ class MeasurementMixin:
         v_thr = float(hcfg.pick_radius_vertex)
         poi_thr = float(hcfg.measurement_poi_screen_threshold_px)
 
-        topo = self._viewer.pick_topology_priority(px, py)
+        topo = self._viewer.pick_topology_priority()
         if topo is None or topo.mode == PickMode.INSTANCE:
             return _MeasurementHoverResolved(_HoverYellowKind.NONE, None, False, None, ())
 
@@ -393,16 +393,25 @@ class MeasurementMixin:
         py: int,
     ) -> PickResult | None:
         """Resolve click from finalized hover (must match what ``_apply_hover_visuals`` showed)."""
-        topo = self._viewer.pick_topology_priority(px, py)
+        if hr.yellow_kind == _HoverYellowKind.VERTEX and hr.topology_for_wire is not None:
+            return hr.topology_for_wire
+
+        # Face fill hover is a separate AIS on top of the body; MoveTo may miss the part, so
+        # commit the same face we showed rather than relying on pick-through.
+        if hr.yellow_kind == _HoverYellowKind.FACE_BOUNDARY and hr.topology_for_wire is not None:
+            tw = hr.topology_for_wire
+            if tw.mode == PickMode.FACE:
+                return tw.model_copy(update={"measurement_face_boundary_only": False})
+
+        topo = self._viewer.pick_topology_priority()
         if topo is None or topo.mode == PickMode.INSTANCE:
             return None
         inst = self._find_instance(topo.instance_id)
         if inst is None:
             return None
 
-        if hr.yellow_kind == _HoverYellowKind.VERTEX and hr.topology_for_wire is not None:
-            return hr.topology_for_wire
         if hr.yellow_kind == _HoverYellowKind.POI_ONLY and hr.snap_yellow_world is not None:
+            # Edge: yellow at POI means midpoint/center snap — click always commits that POI.
             if topo.mode == PickMode.EDGE and topo.edge_index is not None:
                 brep_i = self._viewer.resolve_brep_edge_index(inst.part, topo.edge_index)
                 loc = self._edge_poi_local(inst.part, brep_i) if brep_i is not None else None
@@ -410,10 +419,13 @@ class MeasurementMixin:
                     return topo
                 _p, kind = loc
                 return self._make_poi_pick(inst.id, topo.edge_index, kind)
+            # Face: ``_resolve_hover`` already chose POI_ONLY when the cursor is within the centroid
+            # screen threshold — commit that centroid POI (same idea as edge midpoint / center).
             if topo.mode == PickMode.FACE and topo.face_index is not None:
                 brep_fi = self._viewer.resolve_brep_face_index(inst.part, topo.face_index)
                 if brep_fi is not None and self._brep_face_planar_centroid(inst.part, brep_fi) is not None:
                     return self._make_face_centroid_poi_pick(inst.id, topo.face_index)
+                return topo.model_copy(update={"measurement_face_boundary_only": False})
             return topo
         return topo
 
@@ -440,6 +452,12 @@ class MeasurementMixin:
         hr = self._resolve_hover(px, py)
         first = getattr(self, "_measurement_first_pick", None)
         wire = hr.topology_for_wire
+        if (
+            wire is not None
+            and wire.mode == PickMode.FACE
+            and getattr(wire, "measurement_face_boundary_only", False)
+        ):
+            wire = wire.model_copy(update={"measurement_face_boundary_only": False})
         if hr.yellow_kind == _HoverYellowKind.POI_ONLY and hr.snap_yellow_world is not None:
             if first is not None:
                 pr = self._resolve_effective_pick(px, py)
@@ -481,6 +499,9 @@ class MeasurementMixin:
         self._measurement_visual_hr = hr
 
     def _on_measurement_pick(self, px: int, py: int) -> None:
+        # Face fill + POI crosses sit above the body; clear them before MoveTo so picking matches the part.
+        self._viewer.clear_transient_topology_hover_for_pick()
+        self._viewer.sync_ais_pick_at(px, py)
         self._apply_hover_visuals(px, py)
         eff = self._effective_pick_from_hr(self._measurement_visual_hr, px, py)
         if eff is None or eff.mode == PickMode.INSTANCE:

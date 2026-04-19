@@ -1,4 +1,4 @@
-"""Tree delegate for assembly tree: paints selection (green) and hover (yellow) rows."""
+"""Tree delegate for assembly tree: paints selection (green) and hover (orange) rows."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class TreeDelegate(QStyledItemDelegate):
         white = QColor(255, 255, 255)
         green = QColor(45, 106, 79)
         if is_hover_row:
-            painter.fillRect(option.rect, QColor(255, 255, 0))
+            painter.fillRect(option.rect, QColor(255, 228, 205))
             for group in (QPalette.ColorGroup.Normal, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
                 opt.palette.setColor(group, QPalette.ColorRole.Text, QColor(0, 0, 0))
                 opt.palette.setColor(group, QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))

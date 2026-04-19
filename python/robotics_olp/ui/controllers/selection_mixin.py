@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QItemSelectionModel, QModelIndex, Qt, QPoint
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, QPoint
 
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.selection import PickMode, PickResult, SelectionScope, VisibilityMode, InspectionMode
@@ -48,6 +48,7 @@ class SelectionMixin:
         if self._selection_scope == SelectionScope.GLOBAL:
             self._viewer.set_focused_instance(None)
             self._viewer.set_ghosted_instances(set())
+            self._viewer.set_topology_hover_subshape_activation(True)
             return
         if self._selection_scope == SelectionScope.SUBASSEMBLY and self._active_node_id is not None:
             self._viewer.set_focused_instance(None)
@@ -55,15 +56,18 @@ class SelectionMixin:
             all_iids = set(self._instance_lookup.keys())
             ghosted = all_iids - active
             self._viewer.set_ghosted_instances(ghosted)
+            self._viewer.set_topology_hover_subshape_activation(True)
             return
         if self._selection_scope == SelectionScope.INSTANCE and self._active_node_id is not None:
             all_iids = set(self._instance_lookup.keys())
             ghosted = all_iids - {self._active_node_id}
+            self._viewer.set_topology_hover_subshape_activation(False)
             self._viewer.set_ghosted_instances(ghosted)
             self._viewer.set_focused_instance(self._active_node_id)
             return
         self._viewer.set_focused_instance(None)
         self._viewer.set_ghosted_instances(set())
+        self._viewer.set_topology_hover_subshape_activation(True)
 
     def _apply_ghost_for_isolated(self) -> None:
         """Ghost every isolated instance except the active one (opaque + focused)."""
@@ -83,15 +87,18 @@ class SelectionMixin:
         if not vis:
             self._viewer.set_focused_instance(None)
             self._viewer.set_ghosted_instances(set())
+            self._viewer.set_topology_hover_subshape_activation(True)
             return
 
         if self._selection_scope == SelectionScope.INSTANCE and act is not None and act in vis:
             self._viewer.set_ghosted_instances(set(vis) - {act})
             self._viewer.set_focused_instance(act)
+            self._viewer.set_topology_hover_subshape_activation(False)
             return
 
         self._viewer.set_focused_instance(None)
         self._viewer.set_ghosted_instances(set())
+        self._viewer.set_topology_hover_subshape_activation(True)
 
     def _dispatch_selection_event(self, event: SelectionEvent) -> None:
         """Run state machine transition and execute returned actions.
@@ -196,11 +203,6 @@ class SelectionMixin:
         if action is not None:
             action.setChecked(self._inspection_mode == InspectionMode.ON)
 
-    def _nav_cancelled(self) -> bool:
-        """Flush pending input events and return True if navigation started."""
-        QCoreApplication.processEvents()
-        return self._window.viewport.is_navigating
-
     def _on_hover(self, px: int, py: int) -> None:
         if self._hover_processing:
             return
@@ -245,11 +247,7 @@ class SelectionMixin:
                 self._sync_tree_hover_from_viewport(face_pre)
                 self._last_hover_result = face_pre
                 return
-            result = self._viewer.pick_hover_topology(
-                px, py,
-                face_result=face_pre,
-                cancelled=self._nav_cancelled,
-            )
+            result = self._viewer.pick_hover_topology(face_pre)
             if self._window.viewport.is_navigating:
                 return
             if result is None:
@@ -299,7 +297,7 @@ class SelectionMixin:
         self._clear_tree_hover()
 
     def _sync_tree_hover_from_viewport(self, result: PickResult | None) -> None:
-        """Sync assembly tree hover (yellow row) to match viewport hover result."""
+        """Sync assembly tree hover row to match viewport hover result."""
         tree = self._window.assembly_tree
         if result is None or self._tree_model is None:
             self._clear_tree_hover()

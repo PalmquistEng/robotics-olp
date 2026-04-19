@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+from typing import TYPE_CHECKING
 
 from OCC.Core.AIS import AIS_WireFrame
 from OCC.Core.Aspect import Aspect_TOHM_COLOR, Aspect_TOL_SOLID
@@ -42,6 +43,9 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QWidget
 
 log = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from robotics_olp.config.models import ViewerHighlightConfig
 
 _CLICK_DRAG_THRESHOLD = 4
 
@@ -72,6 +76,7 @@ class OccViewport(QWidget):
 
         self._viewer_ref = None
         self._scene_controller = None
+        self._highlight_for_ais: ViewerHighlightConfig | None = None
 
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -143,9 +148,18 @@ class OccViewport(QWidget):
             pass
 
     def _configure_highlight_styles(self) -> None:
-        """Yellow wireframe hover; selection visually invisible."""
+        """Orange wireframe dynamic highlight; selection visually invisible.
+
+        Hover RGB matches ``ViewerHighlightConfig.hover_line`` when the viewer
+        has registered config via ``apply_viewer_highlight_config``.
+        """
+        from robotics_olp.infrastructure.occ_viewer.shape_display import rgba_to_quantity_color
+
         ctx = self._display.Context
-        hover_color = Quantity_Color(1.0, 1.0, 0.0, Quantity_TOC_sRGB)
+        if self._highlight_for_ais is not None:
+            hover_color = rgba_to_quantity_color(self._highlight_for_ais.hover_line)
+        else:
+            hover_color = Quantity_Color(245 / 255, 158 / 255, 11 / 255, Quantity_TOC_sRGB)
 
         for hl_type in (
             Prs3d_TypeOfHighlight_Dynamic,
@@ -259,6 +273,12 @@ class OccViewport(QWidget):
         return self._display.Viewer
 
     # -- Viewer binding ----------------------------------------------------
+
+    def apply_viewer_highlight_config(self, highlight: ViewerHighlightConfig) -> None:
+        """Keep AIS MoveTo / dynamic highlight color in sync with app highlight config."""
+        self._highlight_for_ais = highlight
+        if self._inited:
+            self._configure_highlight_styles()
 
     def set_viewer(self, viewer: object) -> None:
         from robotics_olp.infrastructure.occ_viewer.viewer import OccViewer

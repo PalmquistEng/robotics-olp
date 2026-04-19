@@ -33,11 +33,13 @@ class OccViewerLoadMixin:
         ctx.EraseAll(False)
         self._scene_csys_trihedron = None
         self._selection_overlay = None
+        self._selection_face_boundary_overlay = None
         self._selection_topology_key = None
         self._hover_applied_key = None
         self._hover_vertex_overlay = None
         self._hover_vertex_tune = None
         self._hover_subshape_overlay = None
+        self._hover_face_boundary_overlay = None
         self._selection_vertex_tune = None
 
         self._assembly = assembly
@@ -50,6 +52,7 @@ class OccViewerLoadMixin:
         self._isolation_visible_ids = None
         self._manual_hidden_instance_ids.clear()
         self._wf_overlay_instance_ids = frozenset()
+        self._topology_hover_subshape_activation = False
         self._unfocus_instance()
         self._global_topology_picking = False
         self._measurement_shape_index_maps = {}
@@ -112,6 +115,8 @@ class OccViewerLoadMixin:
         t_after_walk = time.perf_counter()
         ctx.UpdateCurrentViewer()
         self._update_scene_coordinate_axes()
+        if not self._global_topology_picking and self._focused_uid is None:
+            self._apply_default_ais_selection_modes_to_all()
         t_done = time.perf_counter()
 
         log.info(

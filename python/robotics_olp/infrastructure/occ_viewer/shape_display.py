@@ -15,7 +15,7 @@ from OCC.Core.GeomAbs import GeomAbs_Shape
 from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_PBRMaterial
 from OCC.Core.Prs3d import Prs3d_IsoAspect, Prs3d_LineAspect
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
-from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX, TopAbs_WIRE
 from OCC.Core.TopExp import TopExp_Explorer, topexp
 from OCC.Core.TopTools import (
     TopTools_IndexedDataMapOfShapeListOfShape,
@@ -39,6 +39,59 @@ def rgba_almost_equal(a: tuple[float, ...], b: tuple[float, ...], *, eps: float 
     if len(a) < 4 or len(b) < 4:
         return False
     return all(abs(float(a[i]) - float(b[i])) <= eps for i in range(4))
+
+
+def face_index_on_shape(root_shape: Any, target_face: Any) -> int | None:
+    """0-based index of ``target_face`` in ``TopExp_Explorer(root, TopAbs_FACE)`` order."""
+    t = topods.Face(target_face)
+    idx = 0
+    exp = TopExp_Explorer(root_shape, TopAbs_FACE)
+    while exp.More():
+        f = topods.Face(exp.Current())
+        if f.IsSame(t) or f.IsEqual(t):
+            return idx
+        idx += 1
+        exp.Next()
+    return None
+
+
+def resolve_instance_face_display_rgba(
+    instance: ComponentInstance,
+    face_shape: Any,
+) -> tuple[float, float, float, float]:
+    """RGBA used on-screen for *face_shape* (matches ``viewer_load`` / ``configure_colored_shape_faces`` indexing)."""
+    vis = instance.effective_visual()
+    vc = vis.color
+    default = (
+        float(vc[0]),
+        float(vc[1]),
+        float(vc[2]),
+        float(vc[3]) if len(vc) > 3 else 1.0,
+    )
+
+    uniform = face_color_palette_degenerate(instance)
+    if uniform is not None:
+        return (
+            float(uniform[0]),
+            float(uniform[1]),
+            float(uniform[2]),
+            float(uniform[3]) if len(uniform) > 3 else 1.0,
+        )
+
+    fc_list = instance.part.face_colors
+    root = instance.part.occ_shape
+    if fc_list and instance.color_override is None and root is not None:
+        fi = face_index_on_shape(root, face_shape)
+        if fi is not None and fi < len(fc_list):
+            fc = fc_list[fi]
+            if fc is not None:
+                return (
+                    float(fc[0]),
+                    float(fc[1]),
+                    float(fc[2]),
+                    float(fc[3]) if len(fc) > 3 else 1.0,
+                )
+    return default
 
 
 def face_color_palette_degenerate(
@@ -96,10 +149,21 @@ def build_shape_index_map(shape: Any, shape_type: int) -> TopTools_IndexedMapOfS
     return map_
 
 
-def build_face_outer_wire(face_shape: Any) -> Any:
-    """Outer boundary wire of a face (for face-only hover as yellow edges)."""
+def build_face_boundary_wires_compound(face_shape: Any) -> Any | None:
+    """Compound of the face's wires (outer + holes). Better WF presentation than a bag of edges."""
     fk = topods.Face(face_shape)
-    return breptools.OuterWire(fk)
+    builder = BRep_Builder()
+    compound = TopoDS_Compound()
+    builder.MakeCompound(compound)
+    n = 0
+    exp = TopExp_Explorer(fk, TopAbs_WIRE)
+    while exp.More():
+        builder.Add(compound, topods.Wire(exp.Current()))
+        n += 1
+        exp.Next()
+    if n == 0:
+        return None
+    return compound
 
 
 def _edge_face_ancestor_map(shape: Any) -> TopTools_IndexedDataMapOfShapeListOfShape:
@@ -223,6 +287,24 @@ def default_material() -> Graphic3d_MaterialAspect:
 DEFAULT_MATERIAL = default_material()
 
 
+def overlay_flat_pbr_material() -> Graphic3d_MaterialAspect:
+    """Fully diffuse PBR: hover face tint reads close to ``SetColor`` (satin bodies look darker)."""
+    mat = Graphic3d_MaterialAspect()
+    pbr = Graphic3d_PBRMaterial()
+    pbr.SetMetallic(0.0)
+    pbr.SetRoughness(1.0)
+    pbr.SetIOR(1.5)
+    mat.SetPBRMaterial(pbr)
+    mat.SetShininess(0.0)
+    return mat
+
+
+OVERLAY_FLAT_PBR_MATERIAL = overlay_flat_pbr_material()
+
+# Translucent measurement anchor face: same plastic PBR as assembly bodies (visible specular).
+OVERLAY_SATIN_PBR_MATERIAL = DEFAULT_MATERIAL
+
+
 def setup_root_face_boundary_and_iso(drawer: Any) -> tuple[Any, Any]:
     """Black BRep boundaries, G1 suppression, zero isolines on a ``Prs3d_Drawer`` (root or custom)."""
     drawer.SetFaceBoundaryDraw(True)
@@ -237,6 +319,23 @@ def setup_root_face_boundary_and_iso(drawer: Any) -> tuple[Any, Any]:
     drawer.SetIsoOnPlane(False)
     drawer.SetIsoOnTriangulation(False)
     return no_iso, no_iso_v
+
+
+def configure_single_face_overlay_black_boundaries(ais: AIS_ColoredShape, face_shape: Any) -> None:
+    """Root + ``CustomAspects(face)`` black BRep boundaries (``AIS_ColoredShape`` only; not on ``AIS_Shape``)."""
+    drawer = ais.Attributes()
+    no_iso, no_iso_v = setup_root_face_boundary_and_iso(drawer)
+    face = topods.Face(face_shape)
+    ca = ais.CustomAspects(face)
+    ca.SetFaceBoundaryDraw(True)
+    ca.SetupOwnFaceBoundaryAspect()
+    ca.FaceBoundaryAspect().SetColor(BLACK)
+    ca.FaceBoundaryAspect().SetWidth(2.0)
+    ca.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
+    ca.SetUIsoAspect(no_iso)
+    ca.SetVIsoAspect(no_iso_v)
+    ca.SetIsoOnPlane(False)
+    ca.SetIsoOnTriangulation(False)
 
 
 def configure_uniform_ais_shape(ais: AIS_Shape) -> None:

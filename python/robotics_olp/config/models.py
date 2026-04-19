@@ -164,22 +164,35 @@ class ViewerHighlightConfig(StrictBaseModel):
     through ``AIS_Shape.SetWidth`` here).
     """
 
-    hover_face: ColorRGBA = (0.88, 0.82, 0.12, 0.55)  # Dim yellow, lighter than selection
-    hover_line: ColorRGBA = (0.82, 0.78, 0.12, 0.92)  # Dim yellow lines (selection reads stronger)
+    # Face hover: orange edge wire only (no face fill overlay); edge/vertex hover uses hover_line.
+    # Amber #F59E0B (sRGB) — same as AIS dynamic highlight (viewport_widget) and measurement snap hover.
+    hover_line: ColorRGBA = (245 / 255, 158 / 255, 11 / 255, 0.97)
+    hover_boundary_line: ColorRGBA = (245 / 255, 158 / 255, 11 / 255, 1.0)
     selection_face: ColorRGBA = (0.0, 0.7, 0.0, 0.7)  # Green, 70% opacity
     selection_line: ColorRGBA = (0.88, 1.0, 0.88, 1.0)  # Very light green, opaque (covers dark mesh edges)
     selection_boundary_line: ColorRGBA = (0.35, 0.88, 0.35, 1.0)  # Light green outline
-    highlight_line_thickness: float = 6.0  # Single-edge/vertex highlight width in pixels
+    selection_topology_wire: ColorRGBA = (
+        0.0,
+        0.85,
+        0.3,
+        1.0,
+    )  # Focused topology edge/face wire + measurement anchor wires/crosses (same green everywhere)
+    highlight_line_thickness: float = 5.0  # Single-edge/vertex highlight width in pixels
     # Topology hover (focused face/edge wire overlay): scale × highlight_line_thickness, clamped to min.
     topology_hover_line_scale: float = 0.72  # Stronger default; may still render ~1px on macOS OpenGL
     topology_hover_line_min_px: float = 2.25
-    topology_hover_line_thickness_px: float | None = 5  # None  # If set, overrides scale/min for hover only
-    highlight_boundary_thickness: float = 2.0  # Face/instance boundary outline width in pixels
+    topology_hover_line_thickness_px: float | None = 4  # None  # If set, overrides scale/min for hover only
+    highlight_boundary_thickness: float = 4.0  # Face/instance boundary outline width in pixels
     vertex_marker_radius_px: float = 12.0  # Screen-space crosshair arm length in pixels (selected)
     vertex_marker_radius_hover_px: float = 10.0  # Screen-space crosshair arm length (hover)
     vertex_marker_arm_width_px: float = 3.0  # Crosshair arm thickness in pixels
-    depth_offset: int = 2  # Z-bias so highlights render on top
-    wireframe_selection_edge_color: ColorRGBA = (0.0, 0.85, 0.0, 1.0)  # Green edges for selected instance in wireframe mode
+    depth_offset: int = 4  # Polygon-offset scale for topology hover wires (face edge loop vs shaded mesh)
+    wireframe_selection_edge_color: ColorRGBA = (
+        0.0,
+        0.85,
+        0.3,
+        1.0,
+    )  # Same green as selection_topology_wire (reserved for wireframe selection styling)
     ghost_alpha: float = 0.12  # Face opacity for ghosted instances; depth test on, depth write off
     ghost_color: ColorRGBA = (0.48, 0.48, 0.5, 1.0)  # Uniform grey for ghosted faces (RGB used)
     ghost_edges: bool = True  # When True, dim and thin edges on ghosted instances; when False, ghost faces only
@@ -194,16 +207,15 @@ class ViewerHighlightConfig(StrictBaseModel):
     snap_marker_clicked: ColorRGBA = (1.0, 1.0, 1.0, 1.0)  # White for clicked points
     snap_marker_candidate: ColorRGBA = (0.0, 0.7, 0.7, 0.6)  # Dim cyan for candidate markers
     snap_marker_candidate_radius_px: float = 7.0  # Smaller crosshair for candidates
-    pick_radius: int = 8  # AIS pixel tolerance when picking whole instances only
-    pick_radius_edge: int = 8  # AIS pixel tolerance in instance topology mode (edges need more)
+    pick_radius: int = 6  # AIS pixel tolerance when picking whole instances only
+    pick_radius_edge: int = 6  # AIS pixel tolerance in instance topology mode (edges need more)
     pick_radius_vertex: int = 8  # With edge, max() sets AIS pixel tolerance in topology mode
     snap_radius_px: int = 20  # Snap target selection radius (SnapResolver)
     snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face centroid)
     lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)
-    # Measurement crosses / POI threshold (screen px).
-    measurement_hover: ColorRGBA = (1.0, 0.92, 0.15, 1.0)
+    # Measurement crosses / POI threshold (screen px). Non-vertex snap hover uses ``hover_line`` in code.
+    measurement_hover: ColorRGBA = hover_line
     measurement_hover_arm_px: float = 10.0
-    measurement_selected: ColorRGBA = (0.15, 0.88, 0.35, 1.0)
     measurement_selected_arm_px: float = 10.0
     measurement_alternate: ColorRGBA = (0.88, 0.96, 1.0, 1.0)
     measurement_alternate_line_px: float = 3.0

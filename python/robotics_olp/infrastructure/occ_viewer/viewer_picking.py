@@ -31,6 +31,46 @@ from robotics_olp.infrastructure.occ_viewer.viewer_constants import (
 class OccViewerPickingMixin:
     """Pick helpers, focus mode, and topology index maps."""
 
+    def _unfocused_subshape_hover_picking(self) -> bool:
+        """True when AIS exposes BRep (measurement mode or browse-mode topology hover)."""
+        return bool(self._global_topology_picking or self._topology_hover_subshape_activation)
+
+    def _apply_default_ais_selection_modes_to_all(self) -> None:
+        """Whole-shape picking plus optional face/edge/vertex for unfocused topology hover."""
+        if self._global_topology_picking:
+            return
+        if self._focused_uid is not None:
+            return
+        ctx = self._viewport.context
+        want_topo = self._topology_hover_subshape_activation
+        for _uid, ais in self._uuid_to_ais.items():
+            try:
+                ctx.Deactivate(ais)
+            except (TypeError, RuntimeError):
+                pass
+            try:
+                ctx.Activate(ais, AIS_SEL_SHAPE)
+            except (TypeError, RuntimeError):
+                pass
+            if want_topo:
+                for mode in (AIS_SEL_FACE, AIS_SEL_EDGE, AIS_SEL_VERTEX):
+                    try:
+                        ctx.Activate(ais, mode)
+                    except (TypeError, RuntimeError):
+                        pass
+        self._apply_pick_pixel_tolerance(topology=want_topo)
+        try:
+            ctx.UpdateCurrentViewer()
+        except (TypeError, RuntimeError):
+            pass
+
+    def set_topology_hover_subshape_activation(self, active: bool) -> None:
+        """Enable BRep-level AIS detection for face/edge hover when no instance is focused."""
+        self._topology_hover_subshape_activation = bool(active)
+        if self._global_topology_picking or self._focused_uid is not None:
+            return
+        self._apply_default_ais_selection_modes_to_all()
+
     def _find_detected_uuid(self) -> UUID | None:
         """Identify which stored AIS object is currently detected by the context."""
         ctx = self._viewport.context
@@ -54,23 +94,22 @@ class OccViewerPickingMixin:
             return PickResult(mode=mode, instance_id=uid)
         return None
 
-    def pick_topology_priority(self, x: int, y: int, cancelled: Any = None) -> PickResult | None:
+    def pick_topology_priority(self) -> PickResult | None:
         if self._focused_uid is not None:
             return self._resolve_detected_subshape()
-        if getattr(self, "_global_topology_picking", False):
+        if self._unfocused_subshape_hover_picking():
             hits = self._collect_global_topology_hits()
             return self._choose_pick_from_ordered_hits(hits)
-        return self.pick(x, y, PickMode.INSTANCE)
+        return self.pick(0, 0, PickMode.INSTANCE)
 
-    def pick_hover_topology(
-        self,
-        x: int,
-        y: int,
-        face_result: PickResult | None = None,
-        cancelled: Any = None,
-    ) -> PickResult | None:
+    def pick_hover_topology(self, face_result: PickResult | None = None) -> PickResult | None:
         if self._focused_uid is not None:
             return self._resolve_detected_subshape() or face_result
+        if self._unfocused_subshape_hover_picking():
+            hits = self._collect_global_topology_hits()
+            if hits:
+                return self._choose_pick_from_ordered_hits(hits)
+            return face_result
         uid = self._find_detected_uuid()
         if uid is not None:
             return PickResult(mode=PickMode.INSTANCE, instance_id=uid)
@@ -79,14 +118,14 @@ class OccViewerPickingMixin:
     def pick_all(self, x: int, y: int, **kwargs: Any) -> list[PickResult]:
         if self._focused_uid is not None:
             return self._collect_resolved_detection_hits()
-        if getattr(self, "_global_topology_picking", False):
+        if self._unfocused_subshape_hover_picking():
             return self._collect_global_topology_hits()
         result = self.pick(x, y, PickMode.INSTANCE)
         return [result] if result is not None else []
 
     def set_focused_instance(self, uid: UUID | None) -> None:
         """Focus an instance for sub-shape picking, or unfocus (None)."""
-        if getattr(self, "_global_topology_picking", False):
+        if self._global_topology_picking:
             self.set_measurement_topology_picking(False)
         if uid == self._focused_uid:
             return
@@ -113,29 +152,26 @@ class OccViewerPickingMixin:
         self._update_scene_coordinate_axes()
 
     def _unfocus_instance(self) -> None:
-        """Restore whole-shape selection mode on the previously focused instance."""
+        """Clear focused-instance maps and restore default AIS selection modes."""
         self._clear_selection_overlay()
-        if self._focused_uid is not None:
-            ais = self._uuid_to_ais.get(self._focused_uid)
-            if ais is not None:
-                ctx = self._viewport.context
-                ctx.Deactivate(ais)
-                ctx.Activate(ais, AIS_SEL_SHAPE)
         self._focused_uid = None
         self._face_map = None
         self._edge_map = None
         self._vertex_map = None
-        self._apply_pick_pixel_tolerance(topology=False)
+        if self._global_topology_picking:
+            self._apply_pick_pixel_tolerance(topology=True)
+            return
+        self._apply_default_ais_selection_modes_to_all()
 
     def set_measurement_topology_picking(self, active: bool) -> None:
         """Activate face/edge/vertex AIS selection on every instance (measurement; no single focus)."""
-        if active == getattr(self, "_global_topology_picking", False):
+        if active == self._global_topology_picking:
             return
         ctx = self._viewport.context
         if active:
-            self._unfocus_instance()
             self._global_topology_picking = True
             self._measurement_shape_index_maps.clear()
+            self._unfocus_instance()
             for _uid, ais in self._uuid_to_ais.items():
                 ctx.Deactivate(ais)
                 for mode in (AIS_SEL_FACE, AIS_SEL_EDGE, AIS_SEL_VERTEX):
@@ -143,11 +179,8 @@ class OccViewerPickingMixin:
             self._apply_pick_pixel_tolerance(topology=True)
         else:
             self._global_topology_picking = False
-            for _uid, ais in self._uuid_to_ais.items():
-                ctx.Deactivate(ais)
-                ctx.Activate(ais, AIS_SEL_SHAPE)
-            self._apply_pick_pixel_tolerance(topology=False)
             self._measurement_shape_index_maps.clear()
+            self._apply_default_ais_selection_modes_to_all()
         try:
             ctx.UpdateCurrentViewer()
         except (TypeError, RuntimeError):
@@ -368,7 +401,7 @@ class OccViewerPickingMixin:
     def _topology_hover_redundant_with_selection(self, hover: PickResult) -> bool:
         """True only when hover is the same entity as the topology selection (CAD-style).
 
-        Edges and vertices on a selected face may still show hover (yellow) over derived
+        Edges and vertices on a selected face may still show hover (accent) over derived
         selection styling; only the exact selected face/edge/vertex is suppressed.
         """
         sel = self._selection_topology_pick
@@ -411,7 +444,11 @@ class OccViewerPickingMixin:
             if self._face_map is None or self._edge_map is None or self._vertex_map is None:
                 return None
             return self._face_map, self._edge_map, self._vertex_map
-        if getattr(self, "_global_topology_picking", False):
+        if self._global_topology_picking or (
+            result.face_index is not None
+            or result.edge_index is not None
+            or result.vertex_index is not None
+        ):
             return self._measurement_maps_tuple_for_instance(result.instance_id)
         return None
 
@@ -438,16 +475,23 @@ class OccViewerPickingMixin:
 
     def _clear_selection_overlay(self) -> None:
         """Remove the current sub-shape selection overlay from the scene."""
-        if self._selection_overlay is not None:
+        ctx = self._viewport.context
+        for ais in (
+            getattr(self, "_selection_face_boundary_overlay", None),
+            self._selection_overlay,
+        ):
+            if ais is None:
+                continue
             try:
-                self._selection_overlay.SetTransformPersistence(None)
+                ais.SetTransformPersistence(None)
             except Exception:
                 pass
             try:
-                self._viewport.context.Remove(self._selection_overlay, False)
+                ctx.Remove(ais, False)
             except Exception:
                 pass
-            self._selection_overlay = None
+        self._selection_overlay = None
+        self._selection_face_boundary_overlay = None
         self._selection_vertex_tune = None
         self._selection_topology_key = None
         self._selection_topology_pick = None

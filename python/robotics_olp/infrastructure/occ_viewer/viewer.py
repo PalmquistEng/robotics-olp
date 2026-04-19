@@ -9,7 +9,7 @@ import logging
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from OCC.Core.AIS import AIS_Shape
+from OCC.Core.AIS import AIS_ColoredShape, AIS_Shape
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopTools import TopTools_IndexedMapOfShape
 from OCC.Core.gp import gp_Pnt
@@ -74,13 +74,15 @@ class OccViewer(
 
         self._hover_instance_wire_overlays: list[AIS_Shape] = []
         self._hover_vertex_overlay: AIS_Shape | None = None
-        self._hover_subshape_overlay: AIS_Shape | None = None
+        self._hover_subshape_overlay: AIS_Shape | AIS_ColoredShape | None = None
+        self._hover_face_boundary_overlay: AIS_Shape | None = None
         self._hover_vertex_tune: tuple[gp_Pnt, TopLoc_Location, float] | None = None
         self._selection_vertex_tune: tuple[gp_Pnt, TopLoc_Location, float] | None = None
         self._ghosted_uids: set[UUID] = set()
         self._selected_uids: set[UUID] = set()
         self._focused_uid: UUID | None = None
         self._selection_overlay: AIS_Shape | None = None
+        self._selection_face_boundary_overlay: AIS_Shape | None = None
         self._selection_topology_key: tuple[object, ...] | None = None
         self._selection_topology_pick: PickResult | None = None
         self._hover_applied_key: tuple[object, ...] | None = None
@@ -94,9 +96,12 @@ class OccViewer(
         ] = {}
 
         self.scene_controller = OccSceneController(self)
+        self._viewport.apply_viewer_highlight_config(self._highlight)
 
         self._ais_drives_hover = False
         self._ais_drives_selection = False
+        self._global_topology_picking = False
+        self._topology_hover_subshape_activation = False
 
         self._view_mode: ViewMode = ViewMode.SHADED
         self._isolation_visible_ids: set[UUID] | None = None
@@ -121,6 +126,10 @@ class OccViewer(
             float(h.topology_hover_line_min_px),
             float(h.highlight_line_thickness) * float(h.topology_hover_line_scale),
         )
+
+    def _topology_hover_boundary_line_width(self) -> float:
+        """Line width (px) for the outer boundary wire around face hover (matches boundary scale)."""
+        return max(1.0, float(self._highlight.highlight_boundary_thickness))
 
     def _world_mm_per_pixel_at(self, world: gp_Pnt) -> float:
         """Vertical model extent (mm) per viewport pixel at *world* (approx. constant screen size)."""
@@ -151,6 +160,16 @@ class OccViewer(
             ctx.SetPixelTolerance(px)
         except (TypeError, RuntimeError, AttributeError):
             pass
+
+    def clear_transient_topology_hover_for_pick(self) -> None:
+        """Remove hover/snap AIS that sit above the model so ``MoveTo`` hits the part (measurement clicks)."""
+        self._clear_hover_subshape_overlay()
+        self._clear_hover_vertex_overlay()
+        self.clear_snap()
+
+    def sync_ais_pick_at(self, px: int, py: int) -> None:
+        """Refresh AIS detection at pixel coordinates after the scene graph changed."""
+        self._viewport.display.MoveTo(int(px), int(py))
 
     def refresh_vertex_marker_scale(self) -> None:
         """Rescale vertex wire crosses after camera moves (constant apparent size in px)."""

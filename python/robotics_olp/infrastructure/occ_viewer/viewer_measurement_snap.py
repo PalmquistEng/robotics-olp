@@ -1,4 +1,4 @@
-"""Measurement: wire crosses for POI hover (yellow) / candidates (white) / anchors (green)."""
+"""Measurement: wire crosses for POI hover (``hover_line``) / candidates (white) / anchors (topology green)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,14 @@ from robotics_olp.infrastructure.occ_viewer.vertex_marker import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def _snap_cross_unpickable(ais: AIS_Shape) -> None:
+    """Keep POI / anchor crosses from intercepting ``MoveTo`` picking on the body underneath."""
+    try:
+        ais.SetSelectable(False)
+    except (AttributeError, TypeError, RuntimeError):
+        pass
 
 
 def _identity_location() -> TopLoc_Location:
@@ -99,13 +107,14 @@ class OccViewerMeasurementSnapMixin:
                 lw = max(1.5, float(h.vertex_marker_arm_width_px) * 0.85)
             else:
                 arm_px = float(hover_arm_px) if hover_arm_px is not None else float(h.measurement_hover_arm_px)
-                col = rgba_to_quantity_color(h.measurement_hover)
+                col = rgba_to_quantity_color(h.hover_line)
                 lw = max(float(h.vertex_marker_arm_width_px), 2.0)
             arm = self._vertex_half_arm_mm(hp, arm_px)
             if self._measure_snap_hover_ais is None:
                 self._measure_snap_hover_ais = make_vertex_cross_ais(hp, col, lw, half_arm_mm=arm)
                 ctx.Display(self._measure_snap_hover_ais, False)
                 apply_marker_presentation(ctx, self._measure_snap_hover_ais)
+                _snap_cross_unpickable(self._measure_snap_hover_ais)
             else:
                 try:
                     replace_vertex_cross_shape(self._measure_snap_hover_ais, hp, arm)
@@ -118,6 +127,7 @@ class OccViewerMeasurementSnapMixin:
                     except (TypeError, RuntimeError, AttributeError):
                         pass
                     ctx.Redisplay(self._measure_snap_hover_ais, False)
+                    _snap_cross_unpickable(self._measure_snap_hover_ais)
                 except (TypeError, RuntimeError, AttributeError):
                     log.debug("measurement hover cross update failed", exc_info=True)
             loc = _identity_location()
@@ -130,7 +140,7 @@ class OccViewerMeasurementSnapMixin:
                 pass
         self._measure_snap_point_aiss = []
         self._measure_snap_point_tunes = []
-        col = rgba_to_quantity_color(h.measurement_selected)
+        col = rgba_to_quantity_color(h.selection_topology_wire)
         lw = max(float(h.vertex_marker_arm_width_px), 2.0)
         for wp in points:
             p = gp_Pnt(float(wp[0]), float(wp[1]), float(wp[2]))
@@ -138,6 +148,7 @@ class OccViewerMeasurementSnapMixin:
             ais = make_vertex_cross_ais(p, col, lw, half_arm_mm=arm)
             ctx.Display(ais, False)
             apply_marker_presentation(ctx, ais)
+            _snap_cross_unpickable(ais)
             self._measure_snap_point_aiss.append(ais)
             self._measure_snap_point_tunes.append(
                 (ais, p, _identity_location(), float(h.measurement_selected_arm_px)),
@@ -163,6 +174,7 @@ class OccViewerMeasurementSnapMixin:
             ais = make_vertex_cross_ais(p, col, lw, half_arm_mm=arm)
             ctx.Display(ais, False)
             apply_marker_presentation(ctx, ais)
+            _snap_cross_unpickable(ais)
             self._measure_snap_alt_aiss.append(ais)
             self._measure_snap_alt_tunes.append((ais, p, _identity_location(), alt_px))
 
