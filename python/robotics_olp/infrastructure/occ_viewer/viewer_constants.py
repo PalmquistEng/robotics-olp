@@ -58,4 +58,5 @@ def topology_pick_key(result: PickResult) -> tuple[object, ...]:
         result.source_edge_index,
         getattr(result, "source_face_index", None),
         getattr(result, "measurement_face_boundary_only", False),
+        getattr(result, "measurement_poi_owner_hint", False),
     )

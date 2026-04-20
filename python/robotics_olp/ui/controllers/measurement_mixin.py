@@ -187,7 +187,8 @@ class MeasurementMixin:
                 return _MeasurementHoverResolved(_HoverYellowKind.EDGE, topo, False, None, ())
             local, _kind = pair
             w_poi = _transform_point(local, self._instance_world_matrix(inst))
-            return _MeasurementHoverResolved(_HoverYellowKind.POI_ONLY, None, False, w_poi, ())
+            owner = topo.model_copy(update={"measurement_poi_owner_hint": True})
+            return _MeasurementHoverResolved(_HoverYellowKind.POI_ONLY, owner, False, w_poi, ())
         if topo.mode == PickMode.FACE and topo.face_index is not None:
             part = inst.part
             brep_fi = self._viewer.resolve_brep_face_index(part, topo.face_index)
@@ -202,7 +203,13 @@ class MeasurementMixin:
                 )
             local, _kind = pair_fc
             w_poi = _transform_point(local, self._instance_world_matrix(inst))
-            return _MeasurementHoverResolved(_HoverYellowKind.POI_ONLY, None, False, w_poi, ())
+            owner = topo.model_copy(
+                update={
+                    "measurement_poi_owner_hint": True,
+                    "measurement_face_boundary_only": True,
+                },
+            )
+            return _MeasurementHoverResolved(_HoverYellowKind.POI_ONLY, owner, True, w_poi, ())
         return _MeasurementHoverResolved(_HoverYellowKind.NONE, None, False, None, ())
 
     def _resolve_hover(self, px: int, py: int) -> _MeasurementHoverResolved:
@@ -314,6 +321,8 @@ class MeasurementMixin:
 
     def _suppress_topology_yellow(self, first: PickResult | None, wire: PickResult | None) -> bool:
         if first is None or wire is None:
+            return False
+        if getattr(wire, "measurement_poi_owner_hint", False):
             return False
         if topology_pick_key(first) == topology_pick_key(wire):
             return True
@@ -456,6 +465,7 @@ class MeasurementMixin:
             wire is not None
             and wire.mode == PickMode.FACE
             and getattr(wire, "measurement_face_boundary_only", False)
+            and not getattr(wire, "measurement_poi_owner_hint", False)
         ):
             wire = wire.model_copy(update={"measurement_face_boundary_only": False})
         if hr.yellow_kind == _HoverYellowKind.POI_ONLY and hr.snap_yellow_world is not None:

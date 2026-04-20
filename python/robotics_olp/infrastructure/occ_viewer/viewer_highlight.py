@@ -156,12 +156,21 @@ class OccViewerHighlightMixin:
         return fill, wire_ais
 
     def _display_face_hover_all_edges_wire(
-        self, face_shape: Any, loc: Any, boundary_rgba: tuple[float, ...] | None = None,
+        self,
+        face_shape: Any,
+        loc: Any,
+        boundary_rgba: tuple[float, ...] | None = None,
+        *,
+        line_width_px: float | None = None,
     ) -> AIS_Shape | None:
         """All BRep edges of the hovered face; color from *boundary_rgba* or ``hover_face_boundary_line``."""
         ctx = self._viewport.context
         h = self._highlight
-        line_px = self._topology_hover_boundary_line_width()
+        line_px = (
+            float(line_width_px)
+            if line_width_px is not None
+            else self._topology_hover_boundary_line_width()
+        )
         try:
             wire = build_face_boundary_wires_compound(face_shape)
         except (TypeError, RuntimeError, AttributeError):
@@ -176,6 +185,41 @@ class OccViewerHighlightMixin:
         else:
             qc = rgba_to_quantity_color(h.hover_face_boundary_line)
         overlay = AIS_Shape(wire)
+        overlay.SetColor(qc)
+        overlay.SetWidth(line_px)
+        self._apply_topology_wire_drawer(overlay, qc, line_px)
+        try:
+            overlay.SetDisplayMode(AIS_WireFrame)
+        except (TypeError, RuntimeError):
+            pass
+        ctx.SetLocation(overlay, loc)
+        try:
+            ctx.SetDisplayMode(overlay, AIS_WireFrame, False)
+        except (TypeError, RuntimeError, AttributeError):
+            pass
+        try:
+            ctx.Deactivate(overlay)
+        except (TypeError, RuntimeError):
+            pass
+        apply_marker_presentation(ctx, overlay)
+        try:
+            overlay.SetSelectable(False)
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        self._apply_topology_hover_wire_depth_bias(ctx, overlay)
+        ctx.Display(overlay, False)
+        return overlay
+
+    def _display_topology_poi_owner_hint_wire(self, shape: Any, loc: Any) -> AIS_Shape:
+        """Single wire (edge or compound) for SHIFT+POI owner hint — subtle white, measurement config."""
+        ctx = self._viewport.context
+        h = self._highlight
+        rgba = tuple(h.measurement_shift_poi_owner_line)
+        line_px = max(1.0, float(h.measurement_shift_poi_owner_line_px))
+        qc = rgba_to_quantity_color(
+            (float(rgba[0]), float(rgba[1]), float(rgba[2]), float(rgba[3]) if len(rgba) > 3 else 1.0),
+        )
+        overlay = AIS_Shape(shape)
         overlay.SetColor(qc)
         overlay.SetWidth(line_px)
         self._apply_topology_wire_drawer(overlay, qc, line_px)
@@ -458,7 +502,22 @@ class OccViewerHighlightMixin:
                 if result.mode == PickMode.VERTEX:
                     self._display_topology_vertex_hover(ctx, sub_shape, loc)
                 elif result.mode == PickMode.FACE:
-                    self._set_face_hover_overlays(sub_shape, loc, result.instance_id)
+                    if (
+                        getattr(result, "measurement_poi_owner_hint", False)
+                        and getattr(result, "measurement_face_boundary_only", False)
+                    ):
+                        h = self._highlight
+                        rgba = tuple(h.measurement_shift_poi_owner_line)
+                        lw = max(1.0, float(h.measurement_shift_poi_owner_line_px))
+                        self._hover_face_boundary_overlay = self._display_face_hover_all_edges_wire(
+                            sub_shape, loc, rgba, line_width_px=lw,
+                        )
+                    else:
+                        self._set_face_hover_overlays(sub_shape, loc, result.instance_id)
+                elif getattr(result, "measurement_poi_owner_hint", False):
+                    self._hover_subshape_overlay = self._display_topology_poi_owner_hint_wire(
+                        sub_shape, loc,
+                    )
                 else:
                     halo, core = self._display_topology_edge_hover_halo_core(sub_shape, loc)
                     self._hover_subshape_halo_overlay = halo

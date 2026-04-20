@@ -98,3 +98,5 @@ class PickResult(StrictBaseModel):
     source_face_index: int | None = None
     # When True, face hover is drawn as outer boundary wire only (measurement mode).
     measurement_face_boundary_only: bool = False
+    # SHIFT + POI hover: draw owning edge / face boundary in a subtle wire (see viewer highlight).
+    measurement_poi_owner_hint: bool = False

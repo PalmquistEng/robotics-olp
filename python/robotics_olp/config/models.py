@@ -248,6 +248,9 @@ class ViewerHighlightConfig(StrictBaseModel):
     measurement_alternate: ColorRGBA = (0.88, 0.96, 1.0, 1.0)
     measurement_alternate_line_px: float = 2.1
     measurement_alternate_arm_px: float = 5.6
+    # SHIFT + edge/face centroid POI: subtle white wire on the owning edge or face boundary.
+    measurement_shift_poi_owner_line: ColorRGBA = (0.98, 0.99, 1.0, 0.9)
+    measurement_shift_poi_owner_line_px: float = 2.25
     measurement_poi_screen_threshold_px: float = 9.0
     measurement_poi_marker_arm_px: float = 6.3
     measurement_poi_marker_hover_arm_px: float = 8.4
