@@ -112,8 +112,8 @@ class OccViewerMeasurementSnapMixin:
             arm = self._vertex_half_arm_mm(hp, arm_px)
             if self._measure_snap_hover_ais is None:
                 self._measure_snap_hover_ais = make_vertex_cross_ais(hp, col, lw, half_arm_mm=arm)
-                ctx.Display(self._measure_snap_hover_ais, False)
                 apply_marker_presentation(ctx, self._measure_snap_hover_ais)
+                ctx.Display(self._measure_snap_hover_ais, False)
                 _snap_cross_unpickable(self._measure_snap_hover_ais)
             else:
                 try:
@@ -146,8 +146,8 @@ class OccViewerMeasurementSnapMixin:
             p = gp_Pnt(float(wp[0]), float(wp[1]), float(wp[2]))
             arm = self._vertex_half_arm_mm(p, float(h.measurement_selected_arm_px))
             ais = make_vertex_cross_ais(p, col, lw, half_arm_mm=arm)
-            ctx.Display(ais, False)
             apply_marker_presentation(ctx, ais)
+            ctx.Display(ais, False)
             _snap_cross_unpickable(ais)
             self._measure_snap_point_aiss.append(ais)
             self._measure_snap_point_tunes.append(
@@ -172,8 +172,8 @@ class OccViewerMeasurementSnapMixin:
             p = gp_Pnt(float(wp[0]), float(wp[1]), float(wp[2]))
             arm = self._vertex_half_arm_mm(p, alt_px)
             ais = make_vertex_cross_ais(p, col, lw, half_arm_mm=arm)
-            ctx.Display(ais, False)
             apply_marker_presentation(ctx, ais)
+            ctx.Display(ais, False)
             _snap_cross_unpickable(ais)
             self._measure_snap_alt_aiss.append(ais)
             self._measure_snap_alt_tunes.append((ais, p, _identity_location(), alt_px))

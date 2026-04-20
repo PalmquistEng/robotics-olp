@@ -168,7 +168,8 @@ class ViewerHighlightConfig(StrictBaseModel):
     # Amber #F59E0B (sRGB) — same as AIS dynamic highlight (viewport_widget) and measurement snap hover.
     hover_line: ColorRGBA = (245 / 255, 158 / 255, 11 / 255, 0.97)
     hover_boundary_line: ColorRGBA = (245 / 255, 158 / 255, 11 / 255, 1.0)
-    selection_face: ColorRGBA = (0.0, 0.7, 0.0, 0.7)  # Green, 70% opacity
+    # RGBA: A controls how much body shows through the green (lower A = more see-through).
+    selection_face: ColorRGBA = (0.0, 0.7, 0.0, 0.4)
     selection_line: ColorRGBA = (0.88, 1.0, 0.88, 1.0)  # Very light green, opaque (covers dark mesh edges)
     selection_boundary_line: ColorRGBA = (0.35, 0.88, 0.35, 1.0)  # Light green outline
     selection_topology_wire: ColorRGBA = (

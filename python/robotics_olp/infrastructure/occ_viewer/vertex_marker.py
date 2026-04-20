@@ -1,7 +1,10 @@
-"""Wire-cross vertex markers: part-local geometry, same AIS location as the body.
+"""Wire-cross vertex markers + topology overlay Z-layer (hover/selection).
 
-World arm length is updated from the camera in ``OccViewer.refresh_vertex_marker_scale``;
-``Graphic3d_TMF_ZoomPers`` is not used (offset/parallax with ``AIS_Shape`` + ``SetLocation``).
+World arm length is updated from the camera in ``OccViewer.refresh_vertex_marker_scale``.
+
+Topology overlays use a **custom Z-layer** inserted after Topmost when supported, with depth
+test/write off and ``SetDepthOffsetNegative`` on the layer. ``SetZLayer`` is invoked with the
+**two-argument** form first (many pythonocc builds reject a third ``Standard_Boolean`` argument).
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-from OCC.Core.AIS import AIS_Shape, AIS_WireFrame
+from OCC.Core.AIS import AIS_Shaded, AIS_Shape, AIS_WireFrame
 from OCC.Core.Aspect import Aspect_TOL_SOLID
 from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
@@ -86,12 +89,169 @@ def replace_vertex_cross_shape(ais: AIS_Shape, part_local_center: gp_Pnt, half_a
         log.debug("AIS_Shape.SetShape unavailable; vertex cross scale not updated")
 
 
+def _mutate_overlay_zlayer_settings(zs: Any) -> None:
+    zs.SetEnableDepthTest(False)
+    zs.SetEnableDepthWrite(False)
+    try:
+        zs.SetRenderInDepthPrepass(False)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        zs.SetClearDepth(True)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        zs.SetImmediate(True)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        zs.SetDepthOffsetNegative()
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+
+
+def _new_overlay_zlayer_settings() -> Any:
+    from OCC.Core.Graphic3d import Graphic3d_ZLayerSettings
+
+    zs = Graphic3d_ZLayerSettings()
+    _mutate_overlay_zlayer_settings(zs)
+    return zs
+
+
+def topology_overlay_zlayer_id(ctx: Any) -> Any | None:
+    """Return a custom Z-layer id after Topmost, or ``None`` (use built-in Topmost only).
+
+    Cached on ``ctx`` as ``_robotics_olp_topology_overlay_zlid`` (id or ``\"unavailable\"``).
+    """
+    cached = getattr(ctx, "_robotics_olp_topology_overlay_zlid", None)
+    if cached == "unavailable":
+        return None
+    if cached is not None:
+        return cached
+    viewer = ctx.CurrentViewer()
+    insert = getattr(viewer, "InsertLayerAfter", None)
+    if not callable(insert):
+        setattr(ctx, "_robotics_olp_topology_overlay_zlid", "unavailable")
+        return None
+    try:
+        from OCC.Core.Graphic3d import Graphic3d_ZLayerId, Graphic3d_ZLayerId_Topmost
+
+        new_id = Graphic3d_ZLayerId()
+        zs = _new_overlay_zlayer_settings()
+        try:
+            res = insert(new_id, zs, Graphic3d_ZLayerId_Topmost)
+            if isinstance(res, tuple) and len(res) >= 1:
+                ok = bool(res[0])
+                if len(res) >= 2:
+                    new_id = res[1]
+            else:
+                ok = res if isinstance(res, bool) else bool(res)
+        except TypeError:
+            try:
+                res = insert(Graphic3d_ZLayerId_Topmost, new_id, zs)
+                if isinstance(res, tuple) and len(res) >= 1:
+                    ok = bool(res[0])
+                    if len(res) >= 2:
+                        new_id = res[1]
+                else:
+                    ok = res if isinstance(res, bool) else bool(res)
+            except TypeError as exc:
+                log.debug("InsertLayerAfter topology overlay: no matching overload", exc_info=exc)
+                setattr(ctx, "_robotics_olp_topology_overlay_zlid", "unavailable")
+                return None
+        except (RuntimeError, AttributeError) as exc:
+            log.debug("InsertLayerAfter topology overlay failed", exc_info=exc)
+            setattr(ctx, "_robotics_olp_topology_overlay_zlid", "unavailable")
+            return None
+        if not ok:
+            setattr(ctx, "_robotics_olp_topology_overlay_zlid", "unavailable")
+            return None
+        setattr(ctx, "_robotics_olp_topology_overlay_zlid", new_id)
+        return new_id
+    except (ImportError, TypeError, RuntimeError, AttributeError, ValueError):
+        log.debug("topology custom Z-layer creation failed", exc_info=True)
+        setattr(ctx, "_robotics_olp_topology_overlay_zlid", "unavailable")
+        return None
+
+
+def sync_topology_overlay_zlayer_depth(ctx: Any) -> None:
+    """Re-apply depth-off settings on the custom overlay layer, or Topmost if no custom layer."""
+    try:
+        viewer = ctx.CurrentViewer()
+        if not (hasattr(viewer, "ZLayerSettings") and hasattr(viewer, "SetZLayerSettings")):
+            return
+        lid_custom = topology_overlay_zlayer_id(ctx)
+        if lid_custom is not None:
+            zs = viewer.ZLayerSettings(lid_custom)
+            _mutate_overlay_zlayer_settings(zs)
+            viewer.SetZLayerSettings(lid_custom, zs)
+            return
+        from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Topmost
+
+        lid = Graphic3d_ZLayerId_Topmost
+        zs = viewer.ZLayerSettings(lid)
+        _mutate_overlay_zlayer_settings(zs)
+        viewer.SetZLayerSettings(lid, zs)
+    except (ImportError, TypeError, RuntimeError, AttributeError, ValueError):
+        log.debug("topology overlay Z-layer depth sync skipped", exc_info=True)
+
+
+def _zlayer_set_candidates(zid: Any) -> list[Any]:
+    """``SetZLayer`` may need ``int`` (layer index) on some pythonocc builds."""
+    if zid is None:
+        return []
+    out: list[Any] = [zid]
+    try:
+        iv = int(zid)
+    except (TypeError, ValueError):
+        return out
+    if iv != zid:
+        out.append(iv)
+    return out
+
+
+def _set_zlayer_topology_overlay(ctx: Any, ais: AIS_Shape) -> None:
+    """Assign *ais* to the overlay stack (custom above Topmost, else Topmost / Top)."""
+    from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Top, Graphic3d_ZLayerId_Topmost
+
+    to_try: list[Any] = []
+    custom = topology_overlay_zlayer_id(ctx)
+    if custom is not None:
+        to_try.extend(_zlayer_set_candidates(custom))
+    to_try.extend([Graphic3d_ZLayerId_Topmost, Graphic3d_ZLayerId_Top])
+    for lid in to_try:
+        try:
+            ctx.SetZLayer(ais, lid)
+            return
+        except TypeError:
+            for force in (True, False):
+                try:
+                    ctx.SetZLayer(ais, lid, force)
+                    return
+                except TypeError:
+                    break
+                except (RuntimeError, AttributeError):
+                    continue
+        except (RuntimeError, AttributeError):
+            continue
+    log.debug("topology overlay SetZLayer failed for all candidate layer ids")
+
+
 def apply_marker_presentation(ctx: Any, ais: AIS_Shape) -> None:
-    """Raise to top Z-layer, wireframe display, clear any transform persistence."""
+    """Wireframe topology overlays: overlay Z-layer, own line aspects, slight transparency."""
+    sync_topology_overlay_zlayer_depth(ctx)
     try:
         ais.SetTransformPersistence(None)
     except (TypeError, RuntimeError):
         pass
+    drawer = ais.Attributes()
+    for setup in ("SetupOwnWireAspect", "SetupOwnLineAspect"):
+        fn = getattr(drawer, setup, None)
+        if callable(fn):
+            try:
+                fn()
+            except (TypeError, RuntimeError, AttributeError):
+                pass
     try:
         ctx.SetDisplayMode(ais, AIS_WireFrame, False)
     except (TypeError, RuntimeError, AttributeError):
@@ -99,17 +259,101 @@ def apply_marker_presentation(ctx: Any, ais: AIS_Shape) -> None:
             ais.SetDisplayMode(AIS_WireFrame)
         except (TypeError, RuntimeError):
             pass
+    _set_zlayer_topology_overlay(ctx, ais)
     try:
-        from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Top
+        if hasattr(ctx, "SetTransparency"):
+            ctx.SetTransparency(ais, 0.1, False)
+        else:
+            ais.SetTransparency(0.1)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        la = drawer.LineAspect()
+        asp = getattr(la, "Aspect", None)
+        if callable(asp):
+            a = asp()
+            if a is not None:
+                try:
+                    from OCC.Core.Graphic3d import Graphic3d_AlphaMode_BlendUnordered
 
-        ctx.SetZLayer(ais, Graphic3d_ZLayerId_Top, False)
+                    a.SetAlphaMode(Graphic3d_AlphaMode_BlendUnordered, 0.0)
+                except (ImportError, TypeError, RuntimeError, AttributeError):
+                    pass
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        ctx.SetDisplayPriority(ais, 110, False)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        ctx.Redisplay(ais, False)
+    except (TypeError, RuntimeError):
+        pass
+
+
+def apply_shaded_topology_overlay_presentation(ctx: Any, ais: AIS_Shape) -> None:
+    """Shaded selection-face fill: overlay Z-layer, flat PBR tint, unlit + unordered alpha."""
+    sync_topology_overlay_zlayer_depth(ctx)
+    try:
+        ais.SetTransformPersistence(None)
+    except (TypeError, RuntimeError):
+        pass
+    try:
+        from robotics_olp.infrastructure.occ_viewer.shape_display import OVERLAY_FLAT_PBR_MATERIAL
+
+        if hasattr(ctx, "SetMaterial"):
+            ctx.SetMaterial(ais, OVERLAY_FLAT_PBR_MATERIAL, False)
+        else:
+            ais.SetMaterial(OVERLAY_FLAT_PBR_MATERIAL)
     except (ImportError, TypeError, RuntimeError, AttributeError):
+        pass
+    drawer = ais.Attributes()
+    for setup in ("SetupOwnShadingAspect", "SetupOwnFaceShadingAspect"):
+        fn = getattr(drawer, setup, None)
+        if callable(fn):
+            try:
+                fn()
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+    try:
+        ctx.SetDisplayMode(ais, AIS_Shaded, False)
+    except (TypeError, RuntimeError, AttributeError):
         try:
-            from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Topmost
-
-            ctx.SetZLayer(ais, Graphic3d_ZLayerId_Topmost, False)
-        except (ImportError, TypeError, RuntimeError, AttributeError):
+            ais.SetDisplayMode(AIS_Shaded)
+        except (TypeError, RuntimeError, AttributeError):
             pass
+    _set_zlayer_topology_overlay(ctx, ais)
+    try:
+        sa = drawer.ShadingAspect()
+        get_asp = getattr(sa, "Aspect", None)
+        if callable(get_asp):
+            asp = get_asp()
+            if asp is not None:
+                try:
+                    from OCC.Core.Graphic3d import Graphic3d_AlphaMode_BlendUnordered
+
+                    asp.SetAlphaMode(Graphic3d_AlphaMode_BlendUnordered, 0.0)
+                except (ImportError, TypeError, RuntimeError, AttributeError):
+                    pass
+                try:
+                    from OCC.Core.Graphic3d import Graphic3d_TOSM_UNLIT
+
+                    asp.SetShadingModel(Graphic3d_TOSM_UNLIT)
+                except (ImportError, TypeError, RuntimeError, AttributeError):
+                    try:
+                        from OCC.Core.Graphic3d import Graphic3d_TypeOfShadingModel as SM
+
+                        ul = getattr(SM, "Graphic3d_TOSM_UNLIT", None) or getattr(SM, "TOSM_UNLIT", None)
+                        if ul is not None:
+                            asp.SetShadingModel(ul)
+                    except (ImportError, TypeError, RuntimeError, AttributeError):
+                        pass
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        ctx.SetDisplayPriority(ais, 105, False)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
     try:
         ctx.Redisplay(ais, False)
     except (TypeError, RuntimeError):
