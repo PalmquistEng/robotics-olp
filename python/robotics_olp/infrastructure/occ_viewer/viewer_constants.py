@@ -46,14 +46,6 @@ def topology_resolution_rank(mode: PickMode) -> TopologyResolutionRank:
     return _PICK_MODE_TO_RESOLUTION_RANK[mode]
 
 
-# When the first AIS hit is a face, later hits are scanned in list order within each tier;
-# tiers follow vertex → edge → fall back to the face (see ``OccViewerPickingMixin._choose_pick_from_ordered_hits``).
-TOPOLOGY_FACE_ADJACENT_PREFERENCE: tuple[PickMode, PickMode] = (
-    PickMode.VERTEX,
-    PickMode.EDGE,
-)
-
-
 def topology_pick_key(result: PickResult) -> tuple[object, ...]:
     """Key for comparing topology picks (aligned with SelectionMixin._pick_key)."""
     return (

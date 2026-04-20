@@ -21,7 +21,6 @@ from robotics_olp.infrastructure.occ_viewer.viewer_constants import (
     AIS_SEL_SHAPE,
     AIS_SEL_VERTEX,
     TOPABS_TO_PICK_MODE,
-    TOPOLOGY_FACE_ADJACENT_PREFERENCE,
     TopologyResolutionRank,
     topology_pick_key,
     topology_resolution_rank,
@@ -204,6 +203,15 @@ class OccViewerPickingMixin:
             exp.Next()
         return False
 
+    @staticmethod
+    def _vertex_belongs_to_edge(edge: Any, vertex: Any) -> bool:
+        exp = TopExp_Explorer(edge, TopAbs_VERTEX)
+        while exp.More():
+            if topods.Vertex(exp.Current()).IsSame(vertex):
+                return True
+            exp.Next()
+        return False
+
     def _resolved_pick_from_owner(self, owner: Any) -> PickResult | None:
         """Resolve one AIS detection owner to a ``PickResult`` (focused topology or instance)."""
         if owner is None:
@@ -359,17 +367,32 @@ class OccViewerPickingMixin:
         return hits
 
     def _choose_pick_from_ordered_hits(self, hits: list[PickResult]) -> PickResult | None:
-        """Hover/click choice from full hit list (AIS order).
+        """Hover/click choice from the full AIS hit list (``InitDetected`` / ``MoreDetected`` order).
 
-        Uses :class:`TopologyResolutionRank`: vertex/edge win immediately when first; when
-        the first hit is a face, scan later hits in AIS order for each mode in
-        ``TOPOLOGY_FACE_ADJACENT_PREFERENCE`` (vertex, then edge) bound to that face;
-        otherwise keep the face. Any other first hit is returned as-is.
+        Vertex / POI first: return as-is. Edge first: first later vertex on that edge (same
+        instance) wins in list order, else the edge. Not a face (e.g. instance): return first.
+        Face first: first later vertex or edge on that face (same instance) in list order,
+        else the face.
         """
         if not hits:
             return None
         first = hits[0]
-        if topology_resolution_rank(first.mode) >= TopologyResolutionRank.EDGE:
+        if topology_resolution_rank(first.mode) == TopologyResolutionRank.VERTEX:
+            return first
+        if first.mode == PickMode.EDGE:
+            if len(hits) == 1:
+                return first
+            edge_shape = self._get_subshape_from_result(first)
+            if edge_shape is None:
+                return first
+            for h in hits[1:]:
+                if h.instance_id != first.instance_id:
+                    continue
+                if h.mode != PickMode.VERTEX:
+                    continue
+                sub = self._get_subshape_from_result(h)
+                if sub is not None and self._vertex_belongs_to_edge(edge_shape, sub):
+                    return h
             return first
         if first.mode != PickMode.FACE:
             return first
@@ -378,16 +401,16 @@ class OccViewerPickingMixin:
         face_shape = self._get_subshape_from_result(first)
         if face_shape is None:
             return first
-        for tier in TOPOLOGY_FACE_ADJACENT_PREFERENCE:
-            for h in hits[1:]:
-                if h.instance_id != first.instance_id or h.mode != tier:
-                    continue
+        for h in hits[1:]:
+            if h.instance_id != first.instance_id:
+                continue
+            if h.mode == PickMode.VERTEX:
                 sub = self._get_subshape_from_result(h)
-                if sub is None:
-                    continue
-                if tier == PickMode.VERTEX and self._vertex_belongs_to_face(face_shape, sub):
+                if sub is not None and self._vertex_belongs_to_face(face_shape, sub):
                     return h
-                if tier == PickMode.EDGE and self._edge_belongs_to_face(face_shape, sub):
+            elif h.mode == PickMode.EDGE:
+                sub = self._get_subshape_from_result(h)
+                if sub is not None and self._edge_belongs_to_face(face_shape, sub):
                     return h
         return first
 

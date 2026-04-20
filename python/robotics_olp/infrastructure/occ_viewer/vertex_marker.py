@@ -26,7 +26,7 @@ from OCC.Core.gce import gce_MakeCirc
 from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
 # Fallback when view/camera is not ready (mm).
-_DEFAULT_CROSS_HALF_ARM_MM = 25.0
+_DEFAULT_CROSS_HALF_ARM_MM = 17.5
 
 
 def _screen_uv_dirs_part_local(view: Any, loc: Any) -> tuple[gp_Dir, gp_Dir]:

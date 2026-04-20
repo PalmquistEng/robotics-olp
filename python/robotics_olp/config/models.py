@@ -188,12 +188,12 @@ class ViewerHighlightConfig(StrictBaseModel):
     # Vertex / POI hover: small filled dot (shaded sphere).
     hover_vertex_dot_fill: ColorRGBA = (0.96, 0.97, 0.99, 1.0)
     # Screen-space half-arm (px) for topology vertex hover (+ marker).
-    hover_vertex_dot_radius_px: float = 16.0
-    # Focused topology vertex selection (view-plane +, green).
-    selection_vertex_dot_fill: ColorRGBA = (0.12, 0.62, 0.30, 1.0)
+    hover_vertex_dot_radius_px: float = 11.2
+    # Legacy field; focused vertex cross uses ``selection_topology_wire`` (same as measurement anchors).
+    selection_vertex_dot_fill: ColorRGBA = (0.0, 0.85, 0.3, 1.0)
     selection_vertex_ring_line: ColorRGBA = (0.08, 0.48, 0.22, 1.0)
-    selection_vertex_dot_radius_px: float = 17.0
-    selection_vertex_ring_radius_px: float = 10.0
+    selection_vertex_dot_radius_px: float = 11.9
+    selection_vertex_ring_radius_px: float = 7.0
     selection_vertex_ring_line_px: float = 1.75
     # RGBA: A controls how much body shows through the green (lower A = more see-through).
     selection_face: ColorRGBA = (0.0, 0.7, 0.0, 0.4)
@@ -211,9 +211,9 @@ class ViewerHighlightConfig(StrictBaseModel):
     topology_hover_line_min_px: float = 2.25
     topology_hover_line_thickness_px: float | None = 4  # None  # If set, overrides scale/min for hover only
     highlight_boundary_thickness: float = 4.0  # Face/instance boundary outline width in pixels
-    vertex_marker_radius_px: float = 17.0  # Screen-space marker half-arm in pixels (selected)
-    vertex_marker_radius_hover_px: float = 16.0  # Screen-space marker half-arm (hover)
-    vertex_marker_arm_width_px: float = 3.0  # Crosshair arm thickness in pixels
+    vertex_marker_radius_px: float = 11.9  # Screen-space marker half-arm in pixels (selected)
+    vertex_marker_radius_hover_px: float = 11.2  # Screen-space marker half-arm (hover)
+    vertex_marker_arm_width_px: float = 2.1  # Crosshair arm thickness in pixels
     depth_offset: int = 4  # Polygon-offset scale for topology hover wires (face edge loop vs shaded mesh)
     wireframe_selection_edge_color: ColorRGBA = (
         0.0,
@@ -234,7 +234,7 @@ class ViewerHighlightConfig(StrictBaseModel):
     snap_marker_hover: ColorRGBA = (0.0, 1.0, 1.0, 1.0)  # Cyan for snap hover
     snap_marker_clicked: ColorRGBA = (1.0, 1.0, 1.0, 1.0)  # White for clicked points
     snap_marker_candidate: ColorRGBA = (0.0, 0.7, 0.7, 0.6)  # Dim cyan for candidate markers
-    snap_marker_candidate_radius_px: float = 7.0  # Smaller crosshair for candidates
+    snap_marker_candidate_radius_px: float = 4.9  # Smaller crosshair for candidates
     pick_radius: int = 6  # AIS pixel tolerance when picking whole instances only
     pick_radius_edge: int = 6  # AIS pixel tolerance in instance topology mode (edges need more)
     pick_radius_vertex: int = 8  # With edge, max() sets AIS pixel tolerance in topology mode
@@ -243,14 +243,14 @@ class ViewerHighlightConfig(StrictBaseModel):
     lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)
     # Measurement snap / POI hover tint (non-vertex snap still draws a small cross in this color).
     measurement_hover: ColorRGBA = (0.74, 0.76, 0.80, 0.96)
-    measurement_hover_arm_px: float = 10.0
-    measurement_selected_arm_px: float = 15.0
+    measurement_hover_arm_px: float = 7.0
+    measurement_selected_arm_px: float = 10.5
     measurement_alternate: ColorRGBA = (0.88, 0.96, 1.0, 1.0)
-    measurement_alternate_line_px: float = 3.0
-    measurement_alternate_arm_px: float = 8.0
+    measurement_alternate_line_px: float = 2.1
+    measurement_alternate_arm_px: float = 5.6
     measurement_poi_screen_threshold_px: float = 9.0
-    measurement_poi_marker_arm_px: float = 4.5
-    measurement_poi_marker_hover_arm_px: float = 6.0
+    measurement_poi_marker_arm_px: float = 6.3
+    measurement_poi_marker_hover_arm_px: float = 8.4
 
 
 class ViewerMeshConfig(StrictBaseModel):

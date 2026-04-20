@@ -541,7 +541,7 @@ class OccViewerHighlightMixin:
                 arm_px = float(h.selection_vertex_dot_radius_px)
                 w = max(2.5, float(h.vertex_marker_arm_width_px))
                 half = self._vertex_half_arm_mm(world, arm_px)
-                qc = rgba_to_quantity_color(h.selection_vertex_dot_fill)
+                qc = rgba_to_quantity_color(h.selection_topology_wire)
                 view = self._viewport.view
                 overlay = make_vertex_screen_plane_cross_ais(p, qc, w, loc, view, half_arm_mm=half)
                 ctx.SetLocation(overlay, loc)
