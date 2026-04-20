@@ -17,27 +17,31 @@ from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.occ_viewer.shape_display import (
     build_face_boundary_wires_compound,
+    resolve_instance_face_display_rgba,
+    rgba_lift_value_soft_desaturate,
     rgba_to_quantity_color,
 )
 from robotics_olp.infrastructure.occ_viewer.vertex_marker import (
     apply_marker_presentation,
     apply_shaded_topology_overlay_presentation,
-    make_vertex_cross_ais,
+    make_vertex_screen_plane_cross_ais,
 )
 from robotics_olp.infrastructure.occ_viewer.viewer_constants import topology_pick_key
 
 
 class OccViewerHighlightMixin:
-    """Hover overlays: face hover is orange edge wire only; edge/vertex wires; focused face selection is shaded fill + green boundary wire."""
+    """Hover overlays: brightened face fill + grey edges; edge halo+core; vertex dots; instance outline."""
 
-    def _apply_topology_hover_wire_depth_bias(self, ctx: Any, overlay: AIS_Shape) -> None:
+    def _apply_topology_hover_wire_depth_bias(
+        self, ctx: Any, overlay: AIS_Shape, *, offset_scale: float = 1.0,
+    ) -> None:
         """Bias wire depth so BRep edges on a face are not lost to the shaded face behind them.
 
         Face-hover wires lie in the surface; without polygon offset, much of the loop loses the
         depth test to tessellated triangles. Uses ``ViewerHighlightConfig.depth_offset``.
         """
         try:
-            off = int(self._highlight.depth_offset)
+            off = int(round(float(self._highlight.depth_offset) * float(offset_scale)))
         except (TypeError, ValueError):
             off = 4
         if off <= 0:
@@ -151,8 +155,10 @@ class OccViewerHighlightMixin:
             wire_ais = wov
         return fill, wire_ais
 
-    def _display_face_hover_all_edges_wire(self, face_shape: Any, loc: Any) -> AIS_Shape | None:
-        """All BRep edges of the hovered face (outer loop, holes, seams) in ``hover_boundary_line``."""
+    def _display_face_hover_all_edges_wire(
+        self, face_shape: Any, loc: Any, boundary_rgba: tuple[float, ...] | None = None,
+    ) -> AIS_Shape | None:
+        """All BRep edges of the hovered face; color from *boundary_rgba* or ``hover_face_boundary_line``."""
         ctx = self._viewport.context
         h = self._highlight
         line_px = self._topology_hover_boundary_line_width()
@@ -162,7 +168,13 @@ class OccViewerHighlightMixin:
             return None
         if wire is None:
             return None
-        qc = rgba_to_quantity_color(h.hover_boundary_line)
+        if boundary_rgba is not None:
+            br = boundary_rgba
+            qc = rgba_to_quantity_color(
+                (float(br[0]), float(br[1]), float(br[2]), float(br[3]) if len(br) > 3 else 1.0),
+            )
+        else:
+            qc = rgba_to_quantity_color(h.hover_face_boundary_line)
         overlay = AIS_Shape(wire)
         overlay.SetColor(qc)
         overlay.SetWidth(line_px)
@@ -189,18 +201,52 @@ class OccViewerHighlightMixin:
         ctx.Display(overlay, False)
         return overlay
 
-    def _set_face_hover_overlays(self, face_shape: Any, loc: Any, _instance_id: UUID) -> None:
-        """Face hover: part face unchanged; all face edges in ``hover_boundary_line`` (orange wire)."""
+    def _set_face_hover_overlays(self, face_shape: Any, loc: Any, instance_id: UUID) -> None:
+        """Face hover: lightly lifted fill; boundary wires a bit brighter than that fill."""
+        ctx = self._viewport.context
         self._hover_subshape_overlay = None
-        self._hover_face_boundary_overlay = self._display_face_hover_all_edges_wire(face_shape, loc)
+        self._hover_subshape_halo_overlay = None
+        h = self._highlight
+        ci = self._uuid_to_instance.get(instance_id)
+        if ci is not None and getattr(ci.part, "occ_shape", None) is not None:
+            base = resolve_instance_face_display_rgba(ci, face_shape)
+        else:
+            base = (0.55, 0.56, 0.58, 1.0)
+        lifted = rgba_lift_value_soft_desaturate(
+            base,
+            value_lift=float(h.hover_face_value_lift),
+            saturation_scale=float(h.hover_face_saturation_scale),
+        )
+        alpha = max(0.05, min(1.0, float(h.hover_face_overlay_alpha)))
+        rgba_overlay = (lifted[0], lifted[1], lifted[2], alpha)
+        fill = AIS_Shape(face_shape)
+        ctx.SetLocation(fill, loc)
+        self._apply_shaded_selection_face_presentation(ctx, fill, rgba_overlay)
+        ctx.Display(fill, False)
+        apply_shaded_topology_overlay_presentation(ctx, fill)
+        try:
+            fill.SetSelectable(False)
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        ctx.Deactivate(fill)
+        self._hover_face_shaded_overlay = fill
+        edge_rgb = rgba_lift_value_soft_desaturate(
+            (lifted[0], lifted[1], lifted[2], 1.0),
+            value_lift=float(h.hover_face_edge_extra_value_lift),
+            saturation_scale=1.0,
+        )
+        boundary_rgba = (float(edge_rgb[0]), float(edge_rgb[1]), float(edge_rgb[2]), 1.0)
+        self._hover_face_boundary_overlay = self._display_face_hover_all_edges_wire(
+            face_shape, loc, boundary_rgba,
+        )
 
-    def _display_wire_hover_overlay(self, shape: Any, loc: Any) -> AIS_Shape:
-        """Shared wireframe hover presentation (honors ``SetWidth`` / topology hover config)."""
+    def _display_instance_hover_outline(self, shape: Any, loc: Any) -> AIS_Shape:
+        """Whole-part instance hover: subtle grey outline (wire copy of the body)."""
         ctx = self._viewport.context
         h = self._highlight
         overlay = AIS_Shape(shape)
-        overlay.SetColor(rgba_to_quantity_color(h.hover_line))
-        overlay.SetWidth(self._topology_hover_overlay_line_width())
+        overlay.SetColor(rgba_to_quantity_color(h.instance_hover_outline_line))
+        overlay.SetWidth(max(1.0, float(h.instance_hover_outline_thickness_px)))
         try:
             overlay.SetDisplayMode(AIS_WireFrame)
         except (TypeError, RuntimeError):
@@ -221,6 +267,48 @@ class OccViewerHighlightMixin:
             pass
         ctx.Display(overlay, False)
         return overlay
+
+    def _display_topology_edge_hover_halo_core(self, shape: Any, loc: Any) -> tuple[AIS_Shape, AIS_Shape]:
+        """Edge hover: wide light-grey halo then narrow dark core (two AIS shapes)."""
+        ctx = self._viewport.context
+        h = self._highlight
+        halo_px = max(1.0, float(h.hover_edge_halo_thickness_px))
+        core_px = max(1.0, float(h.hover_edge_core_thickness_px))
+        halo_q = rgba_to_quantity_color(h.hover_edge_halo_line)
+        core_q = rgba_to_quantity_color(h.hover_edge_core_line)
+
+        def _wire(color: Any, wpx: float) -> AIS_Shape:
+            o = AIS_Shape(shape)
+            o.SetColor(color)
+            o.SetWidth(wpx)
+            self._apply_topology_wire_drawer(o, color, wpx)
+            try:
+                o.SetDisplayMode(AIS_WireFrame)
+            except (TypeError, RuntimeError):
+                pass
+            ctx.SetLocation(o, loc)
+            try:
+                ctx.SetDisplayMode(o, AIS_WireFrame, False)
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+            try:
+                ctx.Deactivate(o)
+            except (TypeError, RuntimeError):
+                pass
+            apply_marker_presentation(ctx, o)
+            try:
+                o.SetSelectable(False)
+            except (AttributeError, TypeError, RuntimeError):
+                pass
+            return o
+
+        halo = _wire(halo_q, halo_px)
+        core = _wire(core_q, core_px)
+        self._apply_topology_hover_wire_depth_bias(ctx, halo, offset_scale=0.45)
+        self._apply_topology_hover_wire_depth_bias(ctx, core, offset_scale=1.0)
+        ctx.Display(halo, False)
+        ctx.Display(core, False)
+        return halo, core
 
     def _display_measurement_anchor_edge_wire(self, shape: Any, loc: Any) -> AIS_Shape:
         """Committed measurement anchor edge: same wire treatment as focused topology selection."""
@@ -262,7 +350,7 @@ class OccViewerHighlightMixin:
             return
         ctx = self._viewport.context
         loc = ctx.Location(ais_main)
-        overlay = self._display_wire_hover_overlay(ci.part.occ_shape, loc)
+        overlay = self._display_instance_hover_outline(ci.part.occ_shape, loc)
         self._hover_instance_wire_overlays.append(overlay)
 
     def _clear_hover_instance_wire_overlays(self) -> None:
@@ -275,7 +363,7 @@ class OccViewerHighlightMixin:
         self._hover_instance_wire_overlays.clear()
 
     def _clear_hover_vertex_overlay(self) -> None:
-        """Remove the transient vertex hover cross (wire AIS)."""
+        """Remove the transient vertex hover marker."""
         if self._hover_vertex_overlay is None:
             return
         ctx = self._viewport.context
@@ -291,14 +379,16 @@ class OccViewerHighlightMixin:
         self._hover_vertex_tune = None
 
     def _display_topology_vertex_hover(self, ctx: Any, sub_shape: Any, loc: Any) -> None:
-        """Orange cross at vertex (shared unfocused / focused topology hover)."""
+        """View-aligned 2D + cross at vertex (topology hover)."""
         p = BRep_Tool.Pnt(topods.Vertex(sub_shape))
         h = self._highlight
-        color = rgba_to_quantity_color(h.hover_line)
-        w = max(1.5, float(h.vertex_marker_arm_width_px) * 0.85)
-        arm_px = float(h.vertex_marker_radius_hover_px)
-        half = self._vertex_half_arm_mm(p.Transformed(loc.Transformation()), arm_px)
-        overlay = make_vertex_cross_ais(p, color, w, half_arm_mm=half)
+        color = rgba_to_quantity_color(h.hover_vertex_dot_fill)
+        arm_px = float(h.hover_vertex_dot_radius_px)
+        w = max(2.25, float(h.vertex_marker_arm_width_px))
+        world = p.Transformed(loc.Transformation())
+        half = self._vertex_half_arm_mm(world, arm_px)
+        view = self._viewport.view
+        overlay = make_vertex_screen_plane_cross_ais(p, color, w, loc, view, half_arm_mm=half)
         ctx.SetColor(overlay, color, False)
         ctx.SetLocation(overlay, loc)
         apply_marker_presentation(ctx, overlay)
@@ -313,7 +403,12 @@ class OccViewerHighlightMixin:
     def _clear_hover_subshape_overlay(self) -> None:
         """Remove transient face/edge hover overlay (focused-instance topology hover)."""
         ctx = self._viewport.context
-        for name in ("_hover_face_boundary_overlay", "_hover_subshape_overlay"):
+        for name in (
+            "_hover_subshape_halo_overlay",
+            "_hover_subshape_overlay",
+            "_hover_face_shaded_overlay",
+            "_hover_face_boundary_overlay",
+        ):
             ais = getattr(self, name, None)
             if ais is None:
                 continue
@@ -365,7 +460,9 @@ class OccViewerHighlightMixin:
                 elif result.mode == PickMode.FACE:
                     self._set_face_hover_overlays(sub_shape, loc, result.instance_id)
                 else:
-                    self._hover_subshape_overlay = self._display_wire_hover_overlay(sub_shape, loc)
+                    halo, core = self._display_topology_edge_hover_halo_core(sub_shape, loc)
+                    self._hover_subshape_halo_overlay = halo
+                    self._hover_subshape_overlay = core
                 self._hover_applied_key = incoming
             ctx.UpdateCurrentViewer()
             return
@@ -392,7 +489,9 @@ class OccViewerHighlightMixin:
                     if result.mode == PickMode.FACE:
                         self._set_face_hover_overlays(sub_shape, loc, result.instance_id)
                     else:
-                        self._hover_subshape_overlay = self._display_wire_hover_overlay(sub_shape, loc)
+                        halo, core = self._display_topology_edge_hover_halo_core(sub_shape, loc)
+                        self._hover_subshape_halo_overlay = halo
+                        self._hover_subshape_overlay = core
                     self._hover_applied_key = incoming
                 ctx.UpdateCurrentViewer()
                 return
@@ -437,19 +536,29 @@ class OccViewerHighlightMixin:
             self._selection_vertex_tune = None
             h = self._highlight
             if result.mode == PickMode.VERTEX:
-                color = rgba_to_quantity_color(h.selection_topology_wire)
-                w = max(2.0, float(h.vertex_marker_arm_width_px))
                 p = BRep_Tool.Pnt(topods.Vertex(sub_shape))
-                arm_px = float(h.vertex_marker_radius_px)
-                half = self._vertex_half_arm_mm(p.Transformed(loc.Transformation()), arm_px)
-                overlay = make_vertex_cross_ais(p, color, w, half_arm_mm=half)
-                ctx.SetColor(overlay, color, False)
+                world = p.Transformed(loc.Transformation())
+                arm_px = float(h.selection_vertex_dot_radius_px)
+                w = max(2.5, float(h.vertex_marker_arm_width_px))
+                half = self._vertex_half_arm_mm(world, arm_px)
+                qc = rgba_to_quantity_color(h.selection_vertex_dot_fill)
+                view = self._viewport.view
+                overlay = make_vertex_screen_plane_cross_ais(p, qc, w, loc, view, half_arm_mm=half)
                 ctx.SetLocation(overlay, loc)
-                self._selection_vertex_tune = (p, loc, arm_px)
+                ctx.SetColor(overlay, qc, False)
                 apply_marker_presentation(ctx, overlay)
                 ctx.Display(overlay, False)
-                ctx.Deactivate(overlay)
+                try:
+                    overlay.SetSelectable(False)
+                except (AttributeError, TypeError, RuntimeError):
+                    pass
+                try:
+                    ctx.Deactivate(overlay)
+                except (TypeError, RuntimeError):
+                    pass
+                self._selection_vertex_tune = (p, loc, arm_px)
                 self._selection_overlay = overlay
+                self._selection_vertex_ring_overlay = None
                 self._selection_face_boundary_overlay = None
             elif result.mode == PickMode.FACE:
                 fill, wov = self._display_face_topology_green_overlays(ctx, sub_shape, loc)
@@ -503,7 +612,7 @@ class OccViewerHighlightMixin:
         self,
         anchors: list[tuple[PickResult, Point3 | None]],
     ) -> None:
-        """Draw committed anchors: face = shaded green + boundary wire; edge = green wire; vertex/POI = cross."""
+        """Draw committed anchors: face = shaded green + boundary wire; edge = green wire; POI = view + cross."""
         self.clear_measurement_anchor_highlights()
         if not anchors:
             return
@@ -538,7 +647,10 @@ class OccViewerHighlightMixin:
                 continue
             p = gp_Pnt(float(world[0]), float(world[1]), float(world[2]))
             arm = self._vertex_half_arm_mm(p, arm_px)
-            ais = make_vertex_cross_ais(p, color, w, half_arm_mm=arm)
+            view = self._viewport.view
+            ais = make_vertex_screen_plane_cross_ais(
+                p, color, w, identity_loc, view, half_arm_mm=arm,
+            )
             apply_marker_presentation(ctx, ais)
             ctx.Display(ais, False)
             try:

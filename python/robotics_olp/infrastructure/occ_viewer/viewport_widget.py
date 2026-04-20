@@ -148,7 +148,7 @@ class OccViewport(QWidget):
             pass
 
     def _configure_highlight_styles(self) -> None:
-        """Orange wireframe dynamic highlight; selection visually invisible.
+        """Cool-grey AIS preselection wire; selection style kept visually minimal.
 
         Hover RGB matches ``ViewerHighlightConfig.hover_line`` when the viewer
         has registered config via ``apply_viewer_highlight_config``.
@@ -159,7 +159,7 @@ class OccViewport(QWidget):
         if self._highlight_for_ais is not None:
             hover_color = rgba_to_quantity_color(self._highlight_for_ais.hover_line)
         else:
-            hover_color = Quantity_Color(245 / 255, 158 / 255, 11 / 255, Quantity_TOC_sRGB)
+            hover_color = Quantity_Color(0.72, 0.74, 0.78, Quantity_TOC_sRGB)
 
         for hl_type in (
             Prs3d_TypeOfHighlight_Dynamic,

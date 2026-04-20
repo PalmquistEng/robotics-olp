@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 
 from robotics_olp.core_types import ColorRGBA, Dimensions3, EulerAngles, NearFar, Point3
 from robotics_olp.domain.model.base import StrictBaseModel
@@ -164,10 +164,37 @@ class ViewerHighlightConfig(StrictBaseModel):
     through ``AIS_Shape.SetWidth`` here).
     """
 
-    # Face hover: orange edge wire only (no face fill overlay); edge/vertex hover uses hover_line.
-    # Amber #F59E0B (sRGB) — same as AIS dynamic highlight (viewport_widget) and measurement snap hover.
-    hover_line: ColorRGBA = (245 / 255, 158 / 255, 11 / 255, 0.97)
-    hover_boundary_line: ColorRGBA = (245 / 255, 158 / 255, 11 / 255, 1.0)
+    # --- Hover / preselection (cool greys; CAD-style, no orange) ---
+    # AIS MoveTo dynamic highlight + generic wire accents (viewport_widget).
+    hover_line: ColorRGBA = (0.72, 0.74, 0.78, 0.98)
+    # Fallback face-hover boundary wire if base face color is unavailable.
+    hover_face_boundary_line: ColorRGBA = Field(
+        (0.80, 0.82, 0.86, 1.0),
+        validation_alias=AliasChoices("hover_face_boundary_line", "hover_boundary_line"),
+    )
+    hover_face_overlay_alpha: float = 0.32  # Alpha of hover fill (lower = subtler on mesh)
+    hover_face_value_lift: float = 0.03  # HSV V added to base for fill (keep small — easy to overshoot)
+    hover_face_saturation_scale: float = 1.0  # 1.0 = leave saturation unchanged (avoids “glowing” mids)
+    # Extra HSV V on top of *fill* tint so boundary wires read brighter than the hover face.
+    hover_face_edge_extra_value_lift: float = 0.085
+    # Edge topology hover: thick halo + thin dark core (two AIS passes).
+    hover_edge_halo_line: ColorRGBA = (0.86, 0.88, 0.91, 1.0)
+    hover_edge_core_line: ColorRGBA = (0.06, 0.07, 0.09, 1.0)
+    hover_edge_halo_thickness_px: float = 6.5
+    hover_edge_core_thickness_px: float = 2.0
+    # Whole-instance hover: subtle outline of the part.
+    instance_hover_outline_line: ColorRGBA = (0.70, 0.72, 0.76, 0.92)
+    instance_hover_outline_thickness_px: float = 2.1
+    # Vertex / POI hover: small filled dot (shaded sphere).
+    hover_vertex_dot_fill: ColorRGBA = (0.96, 0.97, 0.99, 1.0)
+    # Screen-space half-arm (px) for topology vertex hover (+ marker).
+    hover_vertex_dot_radius_px: float = 16.0
+    # Focused topology vertex selection (view-plane +, green).
+    selection_vertex_dot_fill: ColorRGBA = (0.12, 0.62, 0.30, 1.0)
+    selection_vertex_ring_line: ColorRGBA = (0.08, 0.48, 0.22, 1.0)
+    selection_vertex_dot_radius_px: float = 17.0
+    selection_vertex_ring_radius_px: float = 10.0
+    selection_vertex_ring_line_px: float = 1.75
     # RGBA: A controls how much body shows through the green (lower A = more see-through).
     selection_face: ColorRGBA = (0.0, 0.7, 0.0, 0.4)
     selection_line: ColorRGBA = (0.88, 1.0, 0.88, 1.0)  # Very light green, opaque (covers dark mesh edges)
@@ -184,8 +211,8 @@ class ViewerHighlightConfig(StrictBaseModel):
     topology_hover_line_min_px: float = 2.25
     topology_hover_line_thickness_px: float | None = 4  # None  # If set, overrides scale/min for hover only
     highlight_boundary_thickness: float = 4.0  # Face/instance boundary outline width in pixels
-    vertex_marker_radius_px: float = 12.0  # Screen-space crosshair arm length in pixels (selected)
-    vertex_marker_radius_hover_px: float = 10.0  # Screen-space crosshair arm length (hover)
+    vertex_marker_radius_px: float = 17.0  # Screen-space marker half-arm in pixels (selected)
+    vertex_marker_radius_hover_px: float = 16.0  # Screen-space marker half-arm (hover)
     vertex_marker_arm_width_px: float = 3.0  # Crosshair arm thickness in pixels
     depth_offset: int = 4  # Polygon-offset scale for topology hover wires (face edge loop vs shaded mesh)
     wireframe_selection_edge_color: ColorRGBA = (
@@ -214,10 +241,10 @@ class ViewerHighlightConfig(StrictBaseModel):
     snap_radius_px: int = 20  # Snap target selection radius (SnapResolver)
     snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face centroid)
     lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)
-    # Measurement crosses / POI threshold (screen px). Non-vertex snap hover uses ``hover_line`` in code.
-    measurement_hover: ColorRGBA = hover_line
+    # Measurement snap / POI hover tint (non-vertex snap still draws a small cross in this color).
+    measurement_hover: ColorRGBA = (0.74, 0.76, 0.80, 0.96)
     measurement_hover_arm_px: float = 10.0
-    measurement_selected_arm_px: float = 10.0
+    measurement_selected_arm_px: float = 15.0
     measurement_alternate: ColorRGBA = (0.88, 0.96, 1.0, 1.0)
     measurement_alternate_line_px: float = 3.0
     measurement_alternate_arm_px: float = 8.0

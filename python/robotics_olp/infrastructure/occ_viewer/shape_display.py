@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import colorsys
 import math
 from typing import Any
 
@@ -39,6 +40,24 @@ def rgba_almost_equal(a: tuple[float, ...], b: tuple[float, ...], *, eps: float 
     if len(a) < 4 or len(b) < 4:
         return False
     return all(abs(float(a[i]) - float(b[i])) <= eps for i in range(4))
+
+
+def rgba_lift_value_soft_desaturate(
+    rgba: tuple[float, ...],
+    *,
+    value_lift: float,
+    saturation_scale: float,
+) -> tuple[float, float, float, float]:
+    """Brighten face tint for hover: raise HSV value, scale saturation down (not uniform RGB scale)."""
+    r = max(0.0, min(1.0, float(rgba[0])))
+    g = max(0.0, min(1.0, float(rgba[1])))
+    b = max(0.0, min(1.0, float(rgba[2])))
+    a = max(0.0, min(1.0, float(rgba[3]) if len(rgba) > 3 else 1.0))
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    v = max(0.0, min(1.0, v + float(value_lift)))
+    s = max(0.0, min(1.0, s * float(saturation_scale)))
+    r2, g2, b2 = colorsys.hsv_to_rgb(h, s, v)
+    return (r2, g2, b2, a)
 
 
 def face_index_on_shape(root_shape: Any, target_face: Any) -> int | None:

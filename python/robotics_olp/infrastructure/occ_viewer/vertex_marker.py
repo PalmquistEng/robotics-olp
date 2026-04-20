@@ -1,6 +1,6 @@
-"""Wire-cross vertex markers + topology overlay Z-layer (hover/selection).
+"""Vertex / POI markers (view-plane + or axis cross) + topology overlay Z-layer.
 
-World arm length is updated from the camera in ``OccViewer.refresh_vertex_marker_scale``.
+Screen-plane crosses are rebuilt in ``OccViewer.refresh_vertex_marker_scale`` when the camera moves.
 
 Topology overlays use a **custom Z-layer** inserted after Topmost when supported, with depth
 test/write off and ``SetDepthOffsetNegative`` on the layer. ``SetZLayer`` is invoked with the
@@ -18,13 +18,50 @@ from OCC.Core.AIS import AIS_Shaded, AIS_Shape, AIS_WireFrame
 from OCC.Core.Aspect import Aspect_TOL_SOLID
 from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeSphere
 from OCC.Core.Prs3d import Prs3d_LineAspect
 from OCC.Core.Quantity import Quantity_Color
 from OCC.Core.TopoDS import TopoDS_Compound
-from OCC.Core.gp import gp_Pnt, gp_Vec
+from OCC.Core.gce import gce_MakeCirc
+from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
 # Fallback when view/camera is not ready (mm).
 _DEFAULT_CROSS_HALF_ARM_MM = 25.0
+
+
+def _screen_uv_dirs_part_local(view: Any, loc: Any) -> tuple[gp_Dir, gp_Dir]:
+    """Unit directions in part-local space spanning the plane perpendicular to the view axis."""
+    cam = view.Camera()
+    d_w = gp_Vec(cam.Direction())
+    up_w = gp_Vec(cam.Up())
+    u_w = d_w.Crossed(up_w)
+    if u_w.SquareMagnitude() < 1e-24:
+        u_w = d_w.Crossed(gp_Vec(1.0, 0.0, 0.0))
+    if u_w.SquareMagnitude() < 1e-24:
+        u_w = d_w.Crossed(gp_Vec(0.0, 1.0, 0.0))
+    u_w.Normalize()
+    v_w = d_w.Crossed(u_w)
+    v_w.Normalize()
+    du = gp_Dir(u_w)
+    dv = gp_Dir(v_w)
+    trsf_inv = loc.Transformation().Inverted()
+    return du.Transformed(trsf_inv), dv.Transformed(trsf_inv)
+
+
+def _compound_planar_screen_cross_at(
+    center: gp_Pnt, u_dir: gp_Dir, v_dir: gp_Dir, half_arm: float,
+) -> TopoDS_Compound:
+    """Two perpendicular edges in the (u,v) plane — reads as a 2D + facing the viewer."""
+    uu = gp_Vec(u_dir).Multiplied(float(half_arm))
+    vv = gp_Vec(v_dir).Multiplied(float(half_arm))
+    e1 = BRepBuilderAPI_MakeEdge(center.Translated(uu.Reversed()), center.Translated(uu)).Edge()
+    e2 = BRepBuilderAPI_MakeEdge(center.Translated(vv.Reversed()), center.Translated(vv)).Edge()
+    comp = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(comp)
+    builder.Add(comp, e1)
+    builder.Add(comp, e2)
+    return comp
 
 
 def _compound_axis_cross_at(center: gp_Pnt, half_arm: float) -> TopoDS_Compound:
@@ -77,6 +114,7 @@ def make_vertex_cross_ais(
         drawer.SetFaceBoundaryDraw(False)
     except (TypeError, RuntimeError):
         pass
+    setattr(ais, "_robotics_screen_plane_cross", False)
     return ais
 
 
@@ -87,6 +125,131 @@ def replace_vertex_cross_shape(ais: AIS_Shape, part_local_center: gp_Pnt, half_a
         ais.SetShape(shape)
     except (TypeError, RuntimeError, AttributeError):
         log.debug("AIS_Shape.SetShape unavailable; vertex cross scale not updated")
+
+
+def make_vertex_screen_plane_cross_ais(
+    part_local_center: gp_Pnt,
+    color: Quantity_Color,
+    line_width: float,
+    loc: Any,
+    view: Any,
+    *,
+    half_arm_mm: float = _DEFAULT_CROSS_HALF_ARM_MM,
+) -> AIS_Shape:
+    """Wire cross in the plane facing the camera (part-local center + instance ``loc``)."""
+    u, v = _screen_uv_dirs_part_local(view, loc)
+    shape = _compound_planar_screen_cross_at(part_local_center, u, v, half_arm_mm)
+    ais = AIS_Shape(shape)
+    try:
+        ais.SetDisplayMode(AIS_WireFrame)
+    except (TypeError, RuntimeError):
+        pass
+    try:
+        ais.SetWidth(float(line_width))
+    except (TypeError, RuntimeError):
+        pass
+    drawer = ais.Attributes()
+    line = Prs3d_LineAspect(color, Aspect_TOL_SOLID, float(line_width))
+    drawer.SetWireAspect(line)
+    drawer.SetLineAspect(line)
+    try:
+        drawer.SetWireDraw(True)
+    except (TypeError, RuntimeError):
+        pass
+    try:
+        drawer.SetFaceBoundaryDraw(False)
+    except (TypeError, RuntimeError):
+        pass
+    setattr(ais, "_robotics_screen_plane_cross", True)
+    return ais
+
+
+def replace_vertex_screen_plane_cross_shape(
+    ais: AIS_Shape, part_local_center: gp_Pnt, half_arm_mm: float, loc: Any, view: Any,
+) -> None:
+    """Update view-aligned cross geometry in-place (camera orbit / zoom)."""
+    u, v = _screen_uv_dirs_part_local(view, loc)
+    shape = _compound_planar_screen_cross_at(part_local_center, u, v, half_arm_mm)
+    try:
+        ais.SetShape(shape)
+    except (TypeError, RuntimeError, AttributeError):
+        log.debug("AIS_Shape.SetShape unavailable; screen-plane cross not updated")
+
+
+def make_vertex_sphere_marker_ais(
+    part_local_center: gp_Pnt,
+    color: Quantity_Color,
+    *,
+    radius_mm: float,
+) -> AIS_Shape:
+    """Small shaded sphere in part-local space (vertex / POI hover dot)."""
+    shape = BRepPrimAPI_MakeSphere(part_local_center, float(radius_mm)).Shape()
+    ais = AIS_Shape(shape)
+    ais.SetColor(color)
+    try:
+        ais.SetDisplayMode(AIS_Shaded)
+    except (TypeError, RuntimeError):
+        pass
+    return ais
+
+
+def replace_vertex_sphere_marker_shape(ais: AIS_Shape, part_local_center: gp_Pnt, radius_mm: float) -> None:
+    """Update sphere radius in-place for camera-driven screen size."""
+    shape = BRepPrimAPI_MakeSphere(part_local_center, float(radius_mm)).Shape()
+    try:
+        ais.SetShape(shape)
+    except (TypeError, RuntimeError, AttributeError):
+        log.debug("AIS_Shape.SetShape unavailable; sphere marker scale not updated")
+
+
+def make_vertex_ring_wire_ais(
+    part_local_center: gp_Pnt,
+    color: Quantity_Color,
+    line_width: float,
+    *,
+    radius_mm: float,
+    normal: gp_Dir | None = None,
+) -> AIS_Shape:
+    """Horizontal circle in part-local space (selection ring around vertex dot)."""
+    n = normal if normal is not None else gp_Dir(0.0, 0.0, 1.0)
+    ax = gp_Ax2(part_local_center, n)
+    circ = gce_MakeCirc(ax, float(radius_mm)).Value()
+    edge = BRepBuilderAPI_MakeEdge(circ).Edge()
+    ais = AIS_Shape(edge)
+    try:
+        ais.SetDisplayMode(AIS_WireFrame)
+    except (TypeError, RuntimeError):
+        pass
+    try:
+        ais.SetWidth(float(line_width))
+    except (TypeError, RuntimeError):
+        pass
+    drawer = ais.Attributes()
+    line = Prs3d_LineAspect(color, Aspect_TOL_SOLID, float(line_width))
+    drawer.SetWireAspect(line)
+    drawer.SetLineAspect(line)
+    try:
+        drawer.SetWireDraw(True)
+    except (TypeError, RuntimeError):
+        pass
+    return ais
+
+
+def replace_vertex_ring_wire_shape(
+    ais: AIS_Shape,
+    part_local_center: gp_Pnt,
+    radius_mm: float,
+    *,
+    normal: gp_Dir | None = None,
+) -> None:
+    n = normal if normal is not None else gp_Dir(0.0, 0.0, 1.0)
+    ax = gp_Ax2(part_local_center, n)
+    circ = gce_MakeCirc(ax, float(radius_mm)).Value()
+    edge = BRepBuilderAPI_MakeEdge(circ).Edge()
+    try:
+        ais.SetShape(edge)
+    except (TypeError, RuntimeError, AttributeError):
+        log.debug("AIS_Shape.SetShape unavailable; ring marker scale not updated")
 
 
 def _mutate_overlay_zlayer_settings(zs: Any) -> None:
@@ -235,6 +398,38 @@ def _set_zlayer_topology_overlay(ctx: Any, ais: AIS_Shape) -> None:
         except (RuntimeError, AttributeError):
             continue
     log.debug("topology overlay SetZLayer failed for all candidate layer ids")
+
+
+def apply_point_marker_presentation(ctx: Any, ais: AIS_Shape) -> None:
+    """Shaded point marker (sphere dot): overlay Z-layer without forcing wireframe."""
+    sync_topology_overlay_zlayer_depth(ctx)
+    try:
+        ais.SetTransformPersistence(None)
+    except (TypeError, RuntimeError):
+        pass
+    try:
+        ctx.SetDisplayMode(ais, AIS_Shaded, False)
+    except (TypeError, RuntimeError, AttributeError):
+        try:
+            ais.SetDisplayMode(AIS_Shaded)
+        except (TypeError, RuntimeError):
+            pass
+    _set_zlayer_topology_overlay(ctx, ais)
+    try:
+        if hasattr(ctx, "SetTransparency"):
+            ctx.SetTransparency(ais, 0.06, False)
+        else:
+            ais.SetTransparency(0.06)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        ctx.SetDisplayPriority(ais, 108, False)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        ctx.Redisplay(ais, False)
+    except (TypeError, RuntimeError):
+        pass
 
 
 def apply_marker_presentation(ctx: Any, ais: AIS_Shape) -> None:

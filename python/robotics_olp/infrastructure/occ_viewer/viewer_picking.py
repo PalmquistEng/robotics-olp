@@ -478,6 +478,7 @@ class OccViewerPickingMixin:
         ctx = self._viewport.context
         for ais in (
             getattr(self, "_selection_face_boundary_overlay", None),
+            getattr(self, "_selection_vertex_ring_overlay", None),
             self._selection_overlay,
         ):
             if ais is None:
@@ -491,6 +492,7 @@ class OccViewerPickingMixin:
             except Exception:
                 pass
         self._selection_overlay = None
+        self._selection_vertex_ring_overlay = None
         self._selection_face_boundary_overlay = None
         self._selection_vertex_tune = None
         self._selection_topology_key = None

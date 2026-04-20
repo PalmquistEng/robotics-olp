@@ -39,8 +39,11 @@ class OccViewerLoadMixin:
         self._hover_vertex_overlay = None
         self._hover_vertex_tune = None
         self._hover_subshape_overlay = None
+        self._hover_subshape_halo_overlay = None
         self._hover_face_boundary_overlay = None
+        self._hover_face_shaded_overlay = None
         self._selection_vertex_tune = None
+        self._selection_vertex_ring_overlay = None
 
         self._assembly = assembly
         self._uuid_to_ais.clear()

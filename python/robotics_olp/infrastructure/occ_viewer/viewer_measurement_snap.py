@@ -1,4 +1,4 @@
-"""Measurement: wire crosses for POI hover (``hover_line``) / candidates (white) / anchors (topology green)."""
+"""Measurement: snap hover / candidates / anchors (view-aligned + markers where appropriate)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from robotics_olp.infrastructure.occ_viewer.shape_display import rgba_to_quantit
 from robotics_olp.infrastructure.occ_viewer.vertex_marker import (
     apply_marker_presentation,
     make_vertex_cross_ais,
+    make_vertex_screen_plane_cross_ais,
     replace_vertex_cross_shape,
+    replace_vertex_screen_plane_cross_shape,
 )
 
 log = logging.getLogger(__name__)
@@ -32,7 +34,7 @@ def _identity_location() -> TopLoc_Location:
 
 
 class OccViewerMeasurementSnapMixin:
-    """Wire crosses for measurement hover and POI candidates."""
+    """Measurement snap markers (view-plane + for vertex-style hover / POI points)."""
 
     def clear_snap(self) -> None:
         ctx = self._viewport.context
@@ -102,22 +104,44 @@ class OccViewerMeasurementSnapMixin:
             self._measure_snap_hover_vertex_style = bool(hover_match_vertex_cross)
             hp = gp_Pnt(float(hover_pos[0]), float(hover_pos[1]), float(hover_pos[2]))
             if hover_match_vertex_cross:
-                arm_px = float(h.vertex_marker_radius_hover_px)
-                col = rgba_to_quantity_color(h.hover_line)
-                lw = max(1.5, float(h.vertex_marker_arm_width_px) * 0.85)
+                arm_px = float(h.hover_vertex_dot_radius_px)
+                col = rgba_to_quantity_color(h.measurement_hover)
+                lw = max(2.0, float(h.vertex_marker_arm_width_px) * 0.9)
             else:
                 arm_px = float(hover_arm_px) if hover_arm_px is not None else float(h.measurement_hover_arm_px)
-                col = rgba_to_quantity_color(h.hover_line)
+                col = rgba_to_quantity_color(h.measurement_hover)
                 lw = max(float(h.vertex_marker_arm_width_px), 2.0)
             arm = self._vertex_half_arm_mm(hp, arm_px)
+            loc0 = _identity_location()
+            view = self._viewport.view
+            if self._measure_snap_hover_ais is not None:
+                want_plane = bool(hover_match_vertex_cross)
+                has_plane = bool(getattr(self._measure_snap_hover_ais, "_robotics_screen_plane_cross", False))
+                if want_plane != has_plane:
+                    try:
+                        ctx.Remove(self._measure_snap_hover_ais, False)
+                    except (TypeError, RuntimeError):
+                        pass
+                    self._measure_snap_hover_ais = None
+                    self._measure_snap_hover_tune = None
             if self._measure_snap_hover_ais is None:
-                self._measure_snap_hover_ais = make_vertex_cross_ais(hp, col, lw, half_arm_mm=arm)
+                if hover_match_vertex_cross:
+                    self._measure_snap_hover_ais = make_vertex_screen_plane_cross_ais(
+                        hp, col, lw, loc0, view, half_arm_mm=arm,
+                    )
+                else:
+                    self._measure_snap_hover_ais = make_vertex_cross_ais(hp, col, lw, half_arm_mm=arm)
                 apply_marker_presentation(ctx, self._measure_snap_hover_ais)
                 ctx.Display(self._measure_snap_hover_ais, False)
                 _snap_cross_unpickable(self._measure_snap_hover_ais)
             else:
                 try:
-                    replace_vertex_cross_shape(self._measure_snap_hover_ais, hp, arm)
+                    if hover_match_vertex_cross:
+                        replace_vertex_screen_plane_cross_shape(
+                            self._measure_snap_hover_ais, hp, arm, loc0, view,
+                        )
+                    else:
+                        replace_vertex_cross_shape(self._measure_snap_hover_ais, hp, arm)
                     try:
                         ctx.SetColor(self._measure_snap_hover_ais, col, False)
                     except (TypeError, RuntimeError, AttributeError):
@@ -129,9 +153,8 @@ class OccViewerMeasurementSnapMixin:
                     ctx.Redisplay(self._measure_snap_hover_ais, False)
                     _snap_cross_unpickable(self._measure_snap_hover_ais)
                 except (TypeError, RuntimeError, AttributeError):
-                    log.debug("measurement hover cross update failed", exc_info=True)
-            loc = _identity_location()
-            self._measure_snap_hover_tune = (hp, loc, arm_px)
+                    log.debug("measurement hover marker update failed", exc_info=True)
+            self._measure_snap_hover_tune = (hp, loc0, arm_px)
 
         for ais in self._measure_snap_point_aiss:
             try:
@@ -142,10 +165,12 @@ class OccViewerMeasurementSnapMixin:
         self._measure_snap_point_tunes = []
         col = rgba_to_quantity_color(h.selection_topology_wire)
         lw = max(float(h.vertex_marker_arm_width_px), 2.0)
+        view = self._viewport.view
+        loc0 = _identity_location()
         for wp in points:
             p = gp_Pnt(float(wp[0]), float(wp[1]), float(wp[2]))
             arm = self._vertex_half_arm_mm(p, float(h.measurement_selected_arm_px))
-            ais = make_vertex_cross_ais(p, col, lw, half_arm_mm=arm)
+            ais = make_vertex_screen_plane_cross_ais(p, col, lw, loc0, view, half_arm_mm=arm)
             apply_marker_presentation(ctx, ais)
             ctx.Display(ais, False)
             _snap_cross_unpickable(ais)
@@ -168,10 +193,12 @@ class OccViewerMeasurementSnapMixin:
             3.0,
         )
         alt_px = float(alt_arm_px) if alt_arm_px is not None else float(h.measurement_alternate_arm_px)
+        view = self._viewport.view
+        loc0 = _identity_location()
         for wp in alts:
             p = gp_Pnt(float(wp[0]), float(wp[1]), float(wp[2]))
             arm = self._vertex_half_arm_mm(p, alt_px)
-            ais = make_vertex_cross_ais(p, col, lw, half_arm_mm=arm)
+            ais = make_vertex_screen_plane_cross_ais(p, col, lw, loc0, view, half_arm_mm=arm)
             apply_marker_presentation(ctx, ais)
             ctx.Display(ais, False)
             _snap_cross_unpickable(ais)

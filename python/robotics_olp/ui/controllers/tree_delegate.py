@@ -1,4 +1,4 @@
-"""Tree delegate for assembly tree: paints selection (green) and hover (orange) rows."""
+"""Tree delegate for assembly tree: paints selection (green) and hover (muted accent) rows."""
 
 from __future__ import annotations
 
