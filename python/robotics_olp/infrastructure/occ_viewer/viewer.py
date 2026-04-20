@@ -28,6 +28,10 @@ from robotics_olp.infrastructure.occ_viewer.viewer_coordinate_system import OccV
 from robotics_olp.infrastructure.occ_viewer.viewer_highlight import OccViewerHighlightMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_lifecycle import OccViewerLifecycleMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_load import OccViewerLoadMixin
+from robotics_olp.infrastructure.occ_viewer.viewer_measurement_display import (
+    OccViewerMeasurementDisplayMixin,
+    _DimensionDisplay,
+)
 from robotics_olp.infrastructure.occ_viewer.viewer_measurement_snap import OccViewerMeasurementSnapMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_picking import OccViewerPickingMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_poi import OccViewerPoiMixin
@@ -51,6 +55,7 @@ class OccViewer(
     OccViewerVisibilityMixin,
     OccViewerStubsMixin,
     OccViewerMeasurementSnapMixin,
+    OccViewerMeasurementDisplayMixin,
     OccViewerScreenGeometryMixin,
     OccViewerPoiMixin,
     OccViewerAisIntegrationMixin,
@@ -113,6 +118,8 @@ class OccViewer(
         self._isolation_visible_ids: set[UUID] | None = None
         self._manual_hidden_instance_ids: set[UUID] = set()
         self._wf_overlay_instance_ids: frozenset[UUID] = frozenset()
+
+        self._measurement_displays: dict[UUID, _DimensionDisplay] = {}
 
     @property
     def _height(self) -> int:
@@ -207,6 +214,9 @@ class OccViewer(
             _refresh_pair(pair[0], pair[1])
         for ais, p, loc, arm_px in getattr(self, "_measurement_anchor_tunes", []) or []:
             _refresh_pair(ais, (p, loc, arm_px))
+        for entry in getattr(self, "_measurement_displays", {}).values():
+            for ais, p, loc, arm_px in entry.anchor_tunes:
+                _refresh_pair(ais, (p, loc, arm_px))
         if getattr(self, "_measure_snap_hover_ais", None) is not None and getattr(
             self, "_measure_snap_hover_tune", None,
         ) is not None:
@@ -215,6 +225,10 @@ class OccViewer(
             _refresh_pair(ais, (p, loc, arm_px))
         for ais, p, loc, arm_px in getattr(self, "_measure_snap_alt_tunes", []) or []:
             _refresh_pair(ais, (p, loc, arm_px))
+        try:
+            self.refresh_measurement_displays_scale()
+        except Exception:
+            log.debug("refresh_measurement_displays_scale failed", exc_info=True)
         self._scene_csys_refresh_scale()
         if touched:
             ctx.UpdateCurrentViewer()

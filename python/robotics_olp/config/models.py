@@ -254,6 +254,41 @@ class ViewerHighlightConfig(StrictBaseModel):
     measurement_poi_screen_threshold_px: float = 9.0
     measurement_poi_marker_arm_px: float = 6.3
     measurement_poi_marker_hover_arm_px: float = 8.4
+    # Committed distance measurement dimension (line/arrows = black world-space, text = black billboard).
+    measurement_dim_line_color: ColorRGBA = (0.05, 0.05, 0.05, 1.0)
+    measurement_dim_line_px: float = 2.0
+    measurement_dim_text_color: ColorRGBA = (0.05, 0.05, 0.05, 1.0)
+    measurement_dim_text_height_px: float = 32.0
+    measurement_dim_arrow_length_px: float = 18.0
+    measurement_dim_arrow_half_width_px: float = 3.2
+    """Half of the arrow base width in px; paired with ``arrow_length_px`` this gives a
+    drawing-style arrow with ~20° included angle (``2·atan(3.2/18) ≈ 20°``)."""
+    measurement_dim_short_threshold_px: float = 70.0
+    """Screen-length (px) below which arrows flip outward and the label snaps beside one arrow."""
+    measurement_dim_text_offset_px: float = 14.0
+    """Perpendicular screen offset (px) of the text from the dimension line (midpoint case)."""
+    measurement_committed_anchor_color: ColorRGBA = (0.05, 0.05, 0.05, 1.0)
+    """Color of the anchor markers kept on screen after a measurement is committed.
+    Kept black (matching the dim line) so the whole annotation reads as one object
+    rather than competing with the green active-selection color."""
+    measurement_committed_anchor_arm_px: float = 5.25
+    """Half-arm of the POI cross for committed-measurement anchors (≈75% of the
+    active-pick arm ``measurement_selected_arm_px=7.0``). Smaller = "reference marker",
+    not "currently selected"."""
+    measurement_committed_anchor_line_px: float = 1.6
+    """Line width of committed-measurement anchor overlays (cross arms, edge / face
+    boundary wires). Thinner than the active topology wire so it reads as annotation."""
+    measurement_dim_extension_line_color: ColorRGBA = (0.05, 0.05, 0.05, 1.0)
+    """Color of projected-dimension extension lines (from the original picks to the
+    axis-aligned dim line). Same black as the main dim line so the annotation reads as
+    one object."""
+    measurement_dim_extension_line_px: float = 1.0
+    """Line width (px) for projected-dim extension lines. Thinner than the main dim
+    line so the dim reads as the primary geometry and the extensions as connectors."""
+    measurement_dim_hit_tolerance_px: float = 6.0
+    """Screen-space tolerance (px) for hit-testing a committed measurement. Clicks
+    within this distance of the dim line / arrows / text anchor are treated as
+    "cycle projection on this measurement" instead of starting a new pick."""
 
 
 class ViewerMeshConfig(StrictBaseModel):

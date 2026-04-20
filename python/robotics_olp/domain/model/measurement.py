@@ -22,10 +22,13 @@ class MeasurementType(str, Enum):
 
 
 class MeasurementMethod(str, Enum):
+    FREE = "free"                # direct 3D distance between the two anchors (p1 -> p2)
     MIN = "min"                  # closest distance
     MAX = "max"                  # farthest distance
     CENTER_TO_CENTER = "c2c"
-    PROJECTED = "projected"
+    PROJECTED_X = "projected_x"
+    PROJECTED_Y = "projected_y"
+    PROJECTED_Z = "projected_z"
     ALONG_VECTOR = "along_vector"
 
 

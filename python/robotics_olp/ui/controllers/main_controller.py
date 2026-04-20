@@ -318,6 +318,7 @@ class MainController(
         t_mode = time.perf_counter()
         self._viewer.set_measurement_topology_picking(False)
         self._reset_measurement_interaction()
+        self._clear_committed_measurements()
         if self._measurement_mode_active:
             self._measurement_mode_active = False
             act = self._window.action_measurement_mode

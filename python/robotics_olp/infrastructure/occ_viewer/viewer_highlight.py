@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -27,6 +28,45 @@ from robotics_olp.infrastructure.occ_viewer.vertex_marker import (
     make_vertex_screen_plane_cross_ais,
 )
 from robotics_olp.infrastructure.occ_viewer.viewer_constants import topology_pick_key
+
+
+def _restyle_ais_shape(ctx: Any, ais: Any, color: Any, line_px: float) -> None:
+    """Post-tint an already-displayed AIS so the final color/width match a later style override.
+
+    Used for committed-measurement edge/face anchor overlays, whose creation helpers bake
+    in the active-pick green palette. We re-set color and (for wireframe) line width, then
+    ``Redisplay`` so the change reaches the scene without re-computing the shape.
+    """
+    if ais is None:
+        return
+    try:
+        ais.SetColor(color)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        ais.SetWidth(float(line_px))
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    try:
+        ctx.Redisplay(ais, False)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+
+
+@dataclass(frozen=True)
+class AnchorOverlayStyle:
+    """Visual override for persistent measurement-anchor overlays.
+
+    When ``None`` the builder uses the active-pick green topology style (selection
+    color, active arm/line widths). When set, the builder applies *color_rgba* to
+    POI crosses and post-tints edge/face overlays, plus uses *arm_px* / *line_px*
+    for sizing. Used by committed measurements to render muted black reference
+    markers instead of the "currently selected" green.
+    """
+
+    color_rgba: tuple[float, float, float, float]
+    arm_px: float
+    line_px: float
 
 
 class OccViewerHighlightMixin:
@@ -667,22 +707,36 @@ class OccViewerHighlightMixin:
         except (TypeError, RuntimeError):
             pass
 
-    def set_measurement_anchor_highlights(
+    def build_measurement_anchor_overlays(
         self,
         anchors: list[tuple[PickResult, Point3 | None]],
-    ) -> None:
-        """Draw committed anchors: face = shaded green + boundary wire; edge = green wire; POI = view + cross."""
-        self.clear_measurement_anchor_highlights()
-        if not anchors:
-            return
+        *,
+        style: AnchorOverlayStyle | None = None,
+    ) -> tuple[list[Any], list[tuple[Any, gp_Pnt, TopLoc_Location, float]]]:
+        """Create anchor overlays (face fill/boundary, edge wire, or POI cross) and return them.
+
+        Pure builder: no instance-attribute mutation. The caller stores the overlays into
+        whichever pool it needs (transient-pick highlights vs persistent committed
+        measurement anchors) and is responsible for calling ``ctx.Remove`` on them when
+        no longer needed. *tunes* entries drive camera-aware rescale of POI crosses.
+
+        When *style* is provided, the active-pick green/arm/line defaults are replaced
+        with *style.color* / *style.arm_px* / *style.line_px* (edge & face overlays are
+        post-tinted and re-widened; POI crosses are built at the overridden size).
+        """
         ctx = self._viewport.context
         h = self._highlight
-        color = rgba_to_quantity_color(h.selection_topology_wire)
-        w = max(2.0, float(h.vertex_marker_arm_width_px))
-        self._measurement_anchor_overlays = []
-        self._measurement_anchor_tunes = []
+        if style is None:
+            color = rgba_to_quantity_color(h.selection_topology_wire)
+            line_w = max(2.0, float(h.vertex_marker_arm_width_px))
+            arm_px = float(h.measurement_selected_arm_px)
+        else:
+            color = rgba_to_quantity_color(style.color_rgba)
+            line_w = max(1.0, float(style.line_px))
+            arm_px = float(style.arm_px)
         identity_loc = TopLoc_Location()
-        arm_px = float(h.measurement_selected_arm_px)
+        overlays: list[Any] = []
+        tunes: list[tuple[Any, gp_Pnt, TopLoc_Location, float]] = []
         for pick, world in anchors:
             if pick.mode == PickMode.EDGE and pick.edge_index is not None:
                 sub = self._subshape_from_pick_result_unfocused(pick)
@@ -690,7 +744,9 @@ class OccViewerHighlightMixin:
                 if sub is not None and ais_obj is not None:
                     loc = ctx.Location(ais_obj)
                     ow = self._display_measurement_anchor_edge_wire(sub, loc)
-                    self._measurement_anchor_overlays.append(ow)
+                    if style is not None:
+                        _restyle_ais_shape(ctx, ow, color, line_w)
+                    overlays.append(ow)
                 continue
             if pick.mode == PickMode.FACE and pick.face_index is not None:
                 sub = self._subshape_from_pick_result_unfocused(pick)
@@ -698,9 +754,13 @@ class OccViewerHighlightMixin:
                 if sub is not None and ais_obj is not None:
                     loc = ctx.Location(ais_obj)
                     fill, wov = self._display_face_topology_green_overlays(ctx, sub, loc)
-                    self._measurement_anchor_overlays.append(fill)
+                    if style is not None:
+                        _restyle_ais_shape(ctx, fill, color, line_w)
+                        if wov is not None:
+                            _restyle_ais_shape(ctx, wov, color, line_w)
+                    overlays.append(fill)
                     if wov is not None:
-                        self._measurement_anchor_overlays.append(wov)
+                        overlays.append(wov)
                 continue
             if world is None:
                 continue
@@ -708,7 +768,7 @@ class OccViewerHighlightMixin:
             arm = self._vertex_half_arm_mm(p, arm_px)
             view = self._viewport.view
             ais = make_vertex_screen_plane_cross_ais(
-                p, color, w, identity_loc, view, half_arm_mm=arm,
+                p, color, line_w, identity_loc, view, half_arm_mm=arm,
             )
             apply_marker_presentation(ctx, ais)
             ctx.Display(ais, False)
@@ -720,8 +780,22 @@ class OccViewerHighlightMixin:
                 ctx.Deactivate(ais)
             except (TypeError, RuntimeError):
                 pass
-            self._measurement_anchor_overlays.append(ais)
-            self._measurement_anchor_tunes.append((ais, p, identity_loc, arm_px))
+            overlays.append(ais)
+            tunes.append((ais, p, identity_loc, arm_px))
+        return overlays, tunes
+
+    def set_measurement_anchor_highlights(
+        self,
+        anchors: list[tuple[PickResult, Point3 | None]],
+    ) -> None:
+        """Draw transient-pick anchor highlights (single shared pool; replaces any previous set)."""
+        self.clear_measurement_anchor_highlights()
+        if not anchors:
+            return
+        overlays, tunes = self.build_measurement_anchor_overlays(anchors)
+        self._measurement_anchor_overlays = overlays
+        self._measurement_anchor_tunes = tunes
+        ctx = self._viewport.context
         try:
             ctx.UpdateCurrentViewer()
         except (TypeError, RuntimeError):

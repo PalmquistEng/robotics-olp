@@ -16,6 +16,12 @@ from robotics_olp.domain.measurement.interaction_state_machine import (
     transition_measurement_pick,
 )
 from robotics_olp.domain.model.brep_model import CurveType, SurfaceType
+from robotics_olp.domain.model.measurement import (
+    Measurement,
+    MeasurementType,
+    MeasurementUnit,
+    MeasurementValue,
+)
 from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.occ_viewer.viewer_constants import topology_pick_key
 
@@ -551,8 +557,8 @@ class MeasurementMixin:
                     state, MeasurementPickEvent.CLICK_SECOND_ANCHOR_COMPLETE,
                 )
                 if t.emit_measurement_pair:
-                    log.info("Measurement pair (deferred): %s | %s", first, eff)
-                self._measurement_shown_anchors = [first, eff]
+                    self._commit_distance_measurement(first, eff)
+                self._measurement_shown_anchors = []
                 self._measurement_first_pick = None
                 self._measurement_pick_state = t.new_state
 
@@ -563,6 +569,70 @@ class MeasurementMixin:
         if first.mode != PickMode.EDGE or new_pick.mode != PickMode.POI:
             return False
         return self._same_physical_edge(first, new_pick)
+
+    def _ensure_committed_measurements(self) -> dict:
+        d = getattr(self, "_committed_measurements", None)
+        if d is None:
+            d = {}
+            self._committed_measurements = d
+        return d
+
+    def _format_distance_mm(self, value_mm: float) -> str:
+        """Human-readable distance label (mm, 2-3 decimals depending on magnitude)."""
+        av = abs(value_mm)
+        if av >= 100.0:
+            return f"{value_mm:.2f} mm"
+        if av >= 1.0:
+            return f"{value_mm:.3f} mm"
+        return f"{value_mm:.4f} mm"
+
+    def _commit_distance_measurement(
+        self, ref1: PickResult, ref2: PickResult,
+    ) -> Measurement | None:
+        """Resolve world anchors, compute distance, store :class:`Measurement`, draw dimension."""
+        inst1 = self._find_instance(ref1.instance_id)
+        inst2 = self._find_instance(ref2.instance_id)
+        if inst1 is None or inst2 is None:
+            log.debug("commit: missing instance for ref1=%s ref2=%s", ref1, ref2)
+            return None
+        w1 = self._pick_anchor_world(inst1, ref1)
+        w2 = self._pick_anchor_world(inst2, ref2)
+        if w1 is None or w2 is None:
+            # For point-to-point MVP we need two world-resolvable anchors
+            # (edge picks have no single world point; user should refine via SHIFT+POI).
+            log.info(
+                "commit skipped: anchor without world point (ref1=%s world=%s, ref2=%s world=%s)",
+                ref1.mode, w1, ref2.mode, w2,
+            )
+            return None
+        dx = float(w2[0]) - float(w1[0])
+        dy = float(w2[1]) - float(w1[1])
+        dz = float(w2[2]) - float(w1[2])
+        dist_mm = (dx * dx + dy * dy + dz * dz) ** 0.5
+
+        m = Measurement(
+            ref1=ref1,
+            ref2=ref2,
+            values=(
+                MeasurementValue(
+                    type=MeasurementType.DISTANCE,
+                    value=float(dist_mm),
+                    unit=MeasurementUnit.MM,
+                ),
+            ),
+        )
+        self._ensure_committed_measurements()[m.id] = m
+        label = self._format_distance_mm(dist_mm)
+        anchors = [(ref1, w1), (ref2, w2)]
+        self._viewer.add_distance_measurement(m.id, w1, w2, label, anchors)
+        log.info("Measurement committed: %s = %s", m.id, label)
+        return m
+
+    def _clear_committed_measurements(self) -> None:
+        """Drop all committed measurements (dict + viewer). Call on model load, not mode toggle."""
+        self._committed_measurements = {}
+        if hasattr(self._viewer, "clear_measurements"):
+            self._viewer.clear_measurements()
 
     def _on_measurement_hover(self, px: int, py: int) -> None:
         self._apply_hover_visuals(px, py)
