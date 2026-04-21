@@ -20,7 +20,11 @@ from PySide6.QtWidgets import (
 )
 
 from robotics_olp.infrastructure.occ_viewer.viewport_widget import OccViewport
+from robotics_olp.ui.widgets.measurement_panel import MeasurementPanel
 from robotics_olp.ui.widgets.property_panel import PropertyPanel
+
+_PROPERTIES_TAB_TITLE = "Properties"
+_MEASUREMENT_TAB_TITLE = "Measurement"
 
 _UI_PATH = Path(__file__).parent / "main_window.ui"
 
@@ -232,7 +236,14 @@ class MainWindow:
         return viewport
 
     def _replace_properties_table_with_panel(self) -> None:
-        """Replace the legacy QTableWidget with the structured PropertyPanel."""
+        """Replace the legacy QTableWidget with the structured PropertyPanel.
+
+        Both the PropertyPanel and MeasurementPanel are parented into the same
+        ``propertiesLayout``; exactly one is visible at a time (see
+        :meth:`set_measurement_panel_active`). Measurement mode re-titles the tab to
+        "Measurement" — swapping *widgets* rather than *tabs* keeps the user's tab
+        position in the splitter stable across mode changes.
+        """
         from PySide6.QtWidgets import QTableWidget
 
         table = self._window.findChild(QTableWidget, "propertiesTable")
@@ -243,7 +254,27 @@ class MainWindow:
         table.setParent(None)
         table.deleteLater()
         self.property_panel = PropertyPanel()
+        self.measurement_panel = MeasurementPanel()
+        self.measurement_panel.setVisible(False)
         layout.addWidget(self.property_panel)
+        layout.addWidget(self.measurement_panel)
+        self._properties_tab_index = self.properties_panel.indexOf(
+            self.properties_panel.findChild(QWidget, "tabProperties"),
+        )
+
+    def set_measurement_panel_active(self, active: bool) -> None:
+        """Swap the left-bottom panel to the Measurement view while Measure mode is on.
+
+        Flips widget visibility and retitles the "Properties" tab so the user sees
+        ``Measurement`` while picking. The tab stays in the same splitter position
+        so the layout doesn't jump on mode changes.
+        """
+        self.property_panel.setVisible(not active)
+        self.measurement_panel.setVisible(active)
+        title = _MEASUREMENT_TAB_TITLE if active else _PROPERTIES_TAB_TITLE
+        idx = getattr(self, "_properties_tab_index", -1)
+        if idx >= 0:
+            self.properties_panel.setTabText(idx, title)
 
     @property
     def widget(self) -> QMainWindow:

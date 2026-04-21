@@ -285,6 +285,16 @@ class ViewerHighlightConfig(StrictBaseModel):
     measurement_dim_extension_line_px: float = 1.0
     """Line width (px) for projected-dim extension lines. Thinner than the main dim
     line so the dim reads as the primary geometry and the extensions as connectors."""
+    measurement_dim_extension_gap_px: float = 6.0
+    """Screen-space gap (px) between the *edge* of the pick cross and the start of
+    the extension line. Matches mechanical-drawing convention — the extension line
+    does not touch the feature, leaving a small visual breather. Measured from the
+    outside of the cross (not the center), so changing the cross arm length does not
+    change the apparent gap."""
+    measurement_dim_extension_overshoot_px: float = 6.0
+    """Screen-space overshoot (px) of the extension line past the dim line. The
+    extension runs slightly beyond the arrow so it reads as a drawing-style
+    extension line rather than a connector that stops at the dim line."""
     measurement_dim_hit_tolerance_px: float = 6.0
     """Screen-space tolerance (px) for hit-testing a committed measurement. Clicks
     within this distance of the dim line / arrows / text anchor are treated as

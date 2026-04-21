@@ -33,6 +33,7 @@ from robotics_olp.domain.services.snap_resolver import SnapResolver
 
 from robotics_olp.ui.controllers.material_mixin import MaterialMixin
 from robotics_olp.ui.controllers.measurement_mixin import MeasurementMixin
+from robotics_olp.ui.controllers.measurement_panel_mixin import MeasurementPanelMixin
 from robotics_olp.ui.controllers.properties_mixin import PropertiesMixin
 from robotics_olp.ui.controllers.selection_mixin import SelectionMixin
 from robotics_olp.ui.controllers.tree_delegate import TreeDelegate
@@ -49,6 +50,7 @@ log = logging.getLogger(__name__)
 class MainController(
     QObject,
     TreeMixin,
+    MeasurementPanelMixin,
     MeasurementMixin,
     SelectionMixin,
     PropertiesMixin,
@@ -105,7 +107,9 @@ class MainController(
         )
         self._measurement_hover_time = 0.0
 
+        self._ensure_measurement_panel_state()
         self._connect_signals()
+        self._connect_measurement_panel()
 
         # Sync viewer projection to match the UI default (Orthographic checked on startup)
         checked = self._window.projection_group.checkedAction()
@@ -319,12 +323,21 @@ class MainController(
         self._viewer.set_measurement_topology_picking(False)
         self._reset_measurement_interaction()
         self._clear_committed_measurements()
+        # Panel-mixin state (active id, pinned ids) must be cleared alongside the
+        # domain dict so the Measurement panel doesn't reference a stale model.
+        self._active_measurement_id = None
+        self._pinned_measurement_ids = set()
         if self._measurement_mode_active:
             self._measurement_mode_active = False
             act = self._window.action_measurement_mode
             act.blockSignals(True)
             act.setChecked(False)
             act.blockSignals(False)
+            # Mode was off'd silently — swap the panel back to Properties to match.
+            swap = getattr(self._window, "set_measurement_panel_active", None)
+            if swap is not None:
+                swap(False)
+        self._update_measurement_panel()
         self._snap_resolver_instance.clear_lock()
         self._viewer.fit_all()
         t_fit = time.perf_counter()
@@ -420,3 +433,7 @@ class MainController(
                 "Measurement: hover vertex / edge / face; hold Shift for midpoint, arc center, or face centroid; two anchors; empty click clears.",
                 6000,
             )
+        # Swap the left-bottom panel between Properties and Measurement so the user
+        # sees mode-appropriate controls (radio projection selector, Clear / Pin,
+        # precision) while picking. Panel state is refreshed inside the helper.
+        self._set_measurement_panel_mode(self._measurement_mode_active)

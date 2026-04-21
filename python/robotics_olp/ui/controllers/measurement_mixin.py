@@ -6,6 +6,8 @@ import logging
 import time
 from dataclasses import dataclass
 from enum import Enum, auto
+from uuid import UUID
+
 import numpy as np
 
 from robotics_olp.core_types import Point3
@@ -18,6 +20,7 @@ from robotics_olp.domain.measurement.interaction_state_machine import (
 from robotics_olp.domain.model.brep_model import CurveType, SurfaceType
 from robotics_olp.domain.model.measurement import (
     Measurement,
+    MeasurementMethod,
     MeasurementType,
     MeasurementUnit,
     MeasurementValue,
@@ -517,6 +520,24 @@ class MeasurementMixin:
     def _on_measurement_pick(self, px: int, py: int) -> None:
         # Face fill + POI crosses sit above the body; clear them before MoveTo so picking matches the part.
         self._viewer.clear_transient_topology_hover_for_pick()
+
+        # Click-on-dimension: when no pick is in progress and the click lands on an
+        # existing committed measurement, make it the *active* measurement (reflected
+        # in the side panel) — projection changes now come from the panel radio, not
+        # from cycling via the click. We still consume the click so the user's
+        # selection is stable while mid-dim clicking.
+        state = getattr(self, "_measurement_pick_state", MeasurementPickState.IDLE)
+        if state == MeasurementPickState.IDLE:
+            hit_test = getattr(self._viewer, "hit_test_committed_measurement", None)
+            if hit_test is not None:
+                hit_id = hit_test(float(px), float(py))
+                if hit_id is not None:
+                    activate = getattr(self, "_activate_measurement", None)
+                    if activate is not None:
+                        activate(hit_id)
+                    self._apply_hover_visuals(px, py)
+                    return
+
         self._viewer.sync_ais_pick_at(px, py)
         self._apply_hover_visuals(px, py)
         eff = self._effective_pick_from_hr(self._measurement_visual_hr, px, py)
@@ -534,6 +555,7 @@ class MeasurementMixin:
                     self._measurement_shown_anchors = []
                     self._refresh_measurement_anchors()
             self._apply_hover_visuals(px, py)
+            self._notify_measurement_panel()
             return
 
         state = getattr(self, "_measurement_pick_state", MeasurementPickState.IDLE)
@@ -564,6 +586,17 @@ class MeasurementMixin:
 
         self._refresh_measurement_anchors()
         self._apply_hover_visuals(px, py)
+        self._notify_measurement_panel()
+
+    def _notify_measurement_panel(self) -> None:
+        """Ask the panel mixin to repaint if it's mixed in. No-op otherwise.
+
+        We call this after every state-change in the pick flow; the panel mixin is
+        optional (the measurement flow works without it) so we gate on ``hasattr``.
+        """
+        fn = getattr(self, "_update_measurement_panel", None)
+        if fn is not None:
+            fn()
 
     def _replace_first_poi_same_edge(self, first: PickResult, new_pick: PickResult) -> bool:
         if first.mode != PickMode.EDGE or new_pick.mode != PickMode.POI:
@@ -578,7 +611,16 @@ class MeasurementMixin:
         return d
 
     def _format_distance_mm(self, value_mm: float) -> str:
-        """Human-readable distance label (mm, 2-3 decimals depending on magnitude)."""
+        """Human-readable distance label (mm).
+
+        Uses the user's panel precision when the panel mixin is active (so the 3D
+        label always matches the side-panel readout). Falls back to the adaptive
+        2-4 decimal format when the panel isn't in play.
+        """
+        decimals = getattr(self, "_measurement_panel_precision", None)
+        if decimals is not None:
+            d = max(0, min(8, int(decimals)))
+            return f"{float(value_mm):.{d}f} mm"
         av = abs(value_mm)
         if av >= 100.0:
             return f"{value_mm:.2f} mm"
@@ -589,7 +631,14 @@ class MeasurementMixin:
     def _commit_distance_measurement(
         self, ref1: PickResult, ref2: PickResult,
     ) -> Measurement | None:
-        """Resolve world anchors, compute distance, store :class:`Measurement`, draw dimension."""
+        """Resolve world anchors, compute distance, store :class:`Measurement`, draw dimension.
+
+        Enforces the "one measurement on screen at a time" policy: before committing the
+        new dimension we drop **all** previously committed measurements (domain dict +
+        viewer displays). If the user needs multiple dimensions at once we can revisit,
+        but for now this keeps the interaction clean — click two points → see a dim,
+        click again somewhere new → replace it.
+        """
         inst1 = self._find_instance(ref1.instance_id)
         inst2 = self._find_instance(ref2.instance_id)
         if inst1 is None or inst2 is None:
@@ -610,6 +659,11 @@ class MeasurementMixin:
         dz = float(w2[2]) - float(w1[2])
         dist_mm = (dx * dx + dy * dy + dz * dz) ** 0.5
 
+        # Pinned measurements survive the pre-commit clear; everything else is
+        # removed so the "one measurement on screen at a time" policy still holds
+        # for unpinned dims.
+        self._clear_unpinned_committed_measurements()
+
         m = Measurement(
             ref1=ref1,
             ref2=ref2,
@@ -626,7 +680,99 @@ class MeasurementMixin:
         anchors = [(ref1, w1), (ref2, w2)]
         self._viewer.add_distance_measurement(m.id, w1, w2, label, anchors)
         log.info("Measurement committed: %s = %s", m.id, label)
+        on_committed = getattr(self, "_on_measurement_committed", None)
+        if on_committed is not None:
+            on_committed(m.id)
         return m
+
+    def _clear_unpinned_committed_measurements(self) -> None:
+        """Remove committed measurements that aren't in ``_pinned_measurement_ids``.
+
+        The panel mixin owns the pin set; if it isn't mixed in we fall back to the
+        full clear so existing "one-at-a-time" behaviour is preserved.
+        """
+        pinned: set[UUID] | None = getattr(self, "_pinned_measurement_ids", None)
+        committed = self._ensure_committed_measurements()
+        if not pinned:
+            self._clear_committed_measurements()
+            return
+        viewer = self._viewer
+        for mid in list(committed.keys()):
+            if mid in pinned:
+                continue
+            committed.pop(mid, None)
+            remove = getattr(viewer, "remove_measurement", None)
+            if remove is not None:
+                remove(mid)
+
+    _PROJECTED_AXIS: dict[MeasurementMethod, int] = {
+        MeasurementMethod.PROJECTED_X: 0,
+        MeasurementMethod.PROJECTED_Y: 1,
+        MeasurementMethod.PROJECTED_Z: 2,
+    }
+    _PROJECTED_AXIS_LABEL: dict[MeasurementMethod, str] = {
+        MeasurementMethod.PROJECTED_X: "X",
+        MeasurementMethod.PROJECTED_Y: "Y",
+        MeasurementMethod.PROJECTED_Z: "Z",
+    }
+
+    def _format_measurement_label(
+        self, value_mm: float, method: MeasurementMethod,
+    ) -> str:
+        """Format the on-screen dim label, prefixing the projection axis when relevant.
+
+        * FREE → ``"81.146 mm"`` (no prefix — the 3D direct distance).
+        * PROJECTED_X/Y/Z → ``"X: 81.146 mm"`` etc., so the user can tell at a glance
+          which axis the collapsed value belongs to.
+        """
+        base = self._format_distance_mm(value_mm)
+        axis_label = self._PROJECTED_AXIS_LABEL.get(method)
+        if axis_label is None:
+            return base
+        return f"{axis_label}: {base}"
+
+    def _projected_distance_mm(
+        self,
+        p1: Point3,
+        p2: Point3,
+        method: MeasurementMethod,
+    ) -> float:
+        axis = self._PROJECTED_AXIS.get(method)
+        if axis is None:
+            dx = float(p2[0]) - float(p1[0])
+            dy = float(p2[1]) - float(p1[1])
+            dz = float(p2[2]) - float(p1[2])
+            return (dx * dx + dy * dy + dz * dz) ** 0.5
+        return abs(float(p2[axis]) - float(p1[axis]))
+
+    def _cycle_measurement_projection(self, measurement_id: UUID) -> None:
+        """Advance *measurement_id*'s projection FREE → X → Y → Z → FREE and redraw.
+
+        Viewer owns the cycle order + display rebuild; controller is responsible for
+        recomputing the projected distance and formatting the new label so the text
+        stays consistent with :meth:`_format_distance_mm`.
+        """
+        viewer = self._viewer
+        next_method = getattr(viewer, "cycle_measurement_projection", lambda _id: None)(
+            measurement_id,
+        )
+        if next_method is None:
+            return
+        endpoints = getattr(viewer, "measurement_endpoints", lambda _id: None)(
+            measurement_id,
+        )
+        if endpoints is None:
+            return
+        p1, p2 = endpoints
+        dist = self._projected_distance_mm(p1, p2, next_method)
+        label = self._format_measurement_label(dist, next_method)
+        set_proj = getattr(viewer, "set_measurement_projection", None)
+        if set_proj is not None:
+            set_proj(measurement_id, next_method, label)
+        log.info(
+            "Measurement projection cycled: %s -> %s (%s)",
+            measurement_id, next_method.value, label,
+        )
 
     def _clear_committed_measurements(self) -> None:
         """Drop all committed measurements (dict + viewer). Call on model load, not mode toggle."""

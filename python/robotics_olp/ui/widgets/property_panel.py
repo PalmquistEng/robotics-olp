@@ -33,22 +33,9 @@ class PropertyPanel(QWidget):
         self._scroll: QScrollArea = root.findChild(QScrollArea, "scrollArea")  # type: ignore[assignment]
         self._container = self._scroll.widget()
         self._layout: QVBoxLayout = self._container.layout()  # type: ignore[assignment]
-
-        self._container.setStyleSheet("""
-            #section {
-                font-weight: 600;
-                border: 1px solid #d0d0d0;
-                border-radius: 6px;
-                margin-top: 6px;
-            }
-            #section QPushButton {
-                text-align: left;
-                padding: 6px 8px;
-            }
-            #section QLabel {
-                text-align: left;
-            }
-        """)
+        # Section styling (rounded border, left-aligned bold header) now lives on
+        # :class:`PropertySection` itself so every consumer — this panel and the
+        # Measurement panel — gets the same look without re-declaring the CSS.
 
     def clear(self) -> None:
         """Remove all sections (keep the stretch at the end)."""
