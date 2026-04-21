@@ -43,7 +43,16 @@ def _screen_dist(ax: float, ay: float, bx: float, by: float) -> float:
 
 
 def _polyline_midpoint_local(poly: list[Point3]) -> Point3 | None:
-    """Geometric midpoint for a 2-point edge; otherwise sample at chain mid index."""
+    """Arc-length midpoint of a polyline (world- or local-space tuples).
+
+    For two-point polylines this is the geometric midpoint. For longer
+    polylines we walk the cumulative segment lengths and linearly
+    interpolate inside the segment that straddles the half-length mark.
+    This is robust regardless of how the polyline was sampled — a plain
+    ``poly[n // 2]`` fallback picks the middle *index*, which for a
+    non-uniformly parameterised freeform curve can be far from the
+    visual midpoint.
+    """
     n = len(poly)
     if n < 2:
         return None
@@ -54,7 +63,30 @@ def _polyline_midpoint_local(poly: list[Point3]) -> Point3 | None:
             0.5 * (float(a[1]) + float(b[1])),
             0.5 * (float(a[2]) + float(b[2])),
         )
-    return poly[n // 2]
+    lengths: list[float] = []
+    total = 0.0
+    for i in range(1, n):
+        ax, ay, az = poly[i - 1]
+        bx, by, bz = poly[i]
+        seg = ((bx - ax) ** 2 + (by - ay) ** 2 + (bz - az) ** 2) ** 0.5
+        lengths.append(seg)
+        total += seg
+    if total <= 0.0:
+        return poly[n // 2]
+    target = total / 2.0
+    acc = 0.0
+    for i, seg in enumerate(lengths, start=1):
+        if acc + seg >= target and seg > 0.0:
+            t = (target - acc) / seg
+            ax, ay, az = poly[i - 1]
+            bx, by, bz = poly[i]
+            return (
+                float(ax) + t * (float(bx) - float(ax)),
+                float(ay) + t * (float(by) - float(ay)),
+                float(az) + t * (float(bz) - float(az)),
+            )
+        acc += seg
+    return poly[-1]
 
 
 class _HoverYellowKind(Enum):

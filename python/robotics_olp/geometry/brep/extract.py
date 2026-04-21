@@ -30,6 +30,7 @@ from OCC.Core.GeomAbs import (
     GeomAbs_SurfaceOfRevolution,
     GeomAbs_Torus,
 )
+from OCC.Core.GCPnts import GCPnts_AbscissaPoint
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
 from OCC.Core.TopExp import TopExp_Explorer, topexp
@@ -158,14 +159,50 @@ def shape_to_edges(shape: TopoDS_Shape, *, samples_per_edge: int = 10) -> EdgeDa
 
 
 def _discretize_edge(occ_edge: "TopoDS_Shape", n_samples: int) -> list[Point3]:
-    """Sample *n_samples* points along an OCC edge curve (fallback)."""
+    """Sample *n_samples* points along an OCC edge curve (arc-length parameterised).
+
+    For LINE and CIRCLE curves, uniform-in-parameter already coincides
+    with uniform-in-arc-length so the fast parametric path is used. For
+    BSpline / Bezier / offset / other freeform curves with non-uniform
+    parameterisation we locate each sample's parameter via
+    ``GCPnts_AbscissaPoint`` so the polyline's vertices are evenly
+    spaced along the curve — crucial for polyline-based midpoints,
+    nearest-point queries, and hover feedback.
+    """
     trsf = occ_edge.Location().Transformation()
     adaptor = BRepAdaptor_Curve(topods.Edge(occ_edge))
     first, last = adaptor.FirstParameter(), adaptor.LastParameter()
-    step = (last - first) / max(1, n_samples - 1)
+    ctype = adaptor.GetType()
+
+    params: list[float] = []
+    if ctype not in (GeomAbs_Line, GeomAbs_Circle):
+        try:
+            gp = GProp_GProps()
+            brepgprop.LinearProperties(occ_edge, gp)
+            total = float(gp.Mass())
+        except (RuntimeError, TypeError):
+            total = 0.0
+        if total > 0.0:
+            params.append(first)
+            for i in range(1, n_samples - 1):
+                s = total * (i / max(1, n_samples - 1))
+                try:
+                    apt = GCPnts_AbscissaPoint(adaptor, s, first)
+                    if apt.IsDone():
+                        params.append(float(apt.Parameter()))
+                        continue
+                except (RuntimeError, TypeError):
+                    pass
+                # Linear fallback if the abscissa solver fails.
+                params.append(first + (last - first) * (i / max(1, n_samples - 1)))
+            params.append(last)
+    if not params:
+        step = (last - first) / max(1, n_samples - 1)
+        params = [first + i * step for i in range(n_samples)]
+
     pts: list[Point3] = []
-    for i in range(n_samples):
-        p = adaptor.Value(first + i * step)
+    for p_val in params:
+        p = adaptor.Value(p_val)
         q = p.Transformed(trsf)
         pts.append((q.X(), q.Y(), q.Z()))
     return pts
@@ -295,7 +332,25 @@ def _extract_edge_props(occ_edge) -> EdgeExtractResult:
         brepgprop.LinearProperties(occ_edge, gp)
         length = gp.Mass()
 
+        # Arc-length midpoint: for LINE / CIRCLE this coincides with the
+        # parametric midpoint, but for BSpline / Bezier / offset / other
+        # freeform curves with non-uniform parameterisation the two can
+        # differ dramatically (halfway in parameter can be nowhere near
+        # halfway along the curve). Use ``GCPnts_AbscissaPoint`` to find
+        # the parameter at ``length / 2`` so the "midpoint POI" is always
+        # the visually central point of the edge.
         mid_param = (first + last) / 2
+        if (
+            length is not None
+            and length > 0.0
+            and ctype not in (GeomAbs_Line, GeomAbs_Circle)
+        ):
+            try:
+                abs_pt = GCPnts_AbscissaPoint(adaptor, float(length) / 2.0, first)
+                if abs_pt.IsDone():
+                    mid_param = float(abs_pt.Parameter())
+            except (RuntimeError, TypeError):
+                pass
         p_mid = adaptor.Value(mid_param).Transformed(trsf)
         mid_point = _point_from_gp(p_mid)
 

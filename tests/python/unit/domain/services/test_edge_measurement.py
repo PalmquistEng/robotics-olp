@@ -225,13 +225,28 @@ class TestEdgePreviewInfoCircleAndArc:
 class TestEdgePreviewInfoRejections:
     """Cases where ``edge_preview_info`` falls through to the no-preview path."""
 
-    def test_unsupported_curve_type_returns_none(self):
+    def test_bspline_returns_freeform_preview(self):
+        """BSpline / freeform edges classify as FREEFORM and expose arc length."""
         edge = Edge(
             occ_index=0,
-            polyline=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
+            polyline=[
+                (0.0, 0.0, 0.0),
+                (1.0, 1.0, 0.0),
+                (2.0, 0.0, 0.0),
+                (3.0, -1.0, 0.0),
+                (4.0, 0.0, 0.0),
+            ],
             curve_type=CurveType.BSPLINE,
+            length=6.0,
         )
-        assert edge_preview_info(edge, None) is None
+        info = edge_preview_info(edge, None)
+        assert info is not None
+        assert info.kind == EdgePreviewKind.FREEFORM
+        assert math.isclose(info.length_mm, 6.0, abs_tol=1e-9)
+        # Mid-point should be populated for panel rendering; arc-length
+        # midpoint of this symmetric W polyline lies near (2, 0, 0).
+        assert info.mid_point is not None
+        assert _vec_approx(info.mid_point, (2.0, 0.0, 0.0), tol=1e-6)
 
     def test_short_polyline_returns_none(self):
         edge = Edge(occ_index=0, polyline=[(0.0, 0.0, 0.0)],
@@ -249,6 +264,85 @@ class TestEdgePreviewInfoRejections:
             circle_normal=(0.0, 0.0, 1.0),
         )
         assert edge_preview_info(edge, None) is None
+
+
+class TestEdgePreviewInfoFreeform:
+    """Freeform (BSpline / Bezier / offset / other) edges."""
+
+    def test_length_falls_back_to_polyline_when_unset(self):
+        # No ``length`` field on the edge → ``edge_preview_info`` must
+        # synthesise it from the polyline so the panel still shows a
+        # value for freeform edges.
+        edge = Edge(
+            occ_index=0,
+            polyline=[(0.0, 0.0, 0.0), (3.0, 4.0, 0.0), (3.0, 4.0, 12.0)],
+            curve_type=CurveType.BSPLINE,
+        )
+        info = edge_preview_info(edge, None)
+        assert info is not None
+        assert info.kind == EdgePreviewKind.FREEFORM
+        # sqrt(9 + 16) + 12 = 5 + 12 = 17
+        assert math.isclose(info.length_mm, 17.0, abs_tol=1e-9)
+
+    def test_zero_length_returns_none(self):
+        # Degenerate edge with zero polyline length (all points coincident):
+        # no usable preview info to show.
+        edge = Edge(
+            occ_index=0,
+            polyline=[(1.0, 2.0, 3.0), (1.0, 2.0, 3.0), (1.0, 2.0, 3.0)],
+            curve_type=CurveType.BSPLINE,
+        )
+        assert edge_preview_info(edge, None) is None
+
+    def test_mid_point_from_polyline_when_unset(self):
+        # When ``mid_point`` isn't stored on the edge, the service must
+        # derive an arc-length midpoint from the polyline. Test a
+        # pathologically non-uniform polyline — short cluster at the
+        # start, long tail — where the middle-index sample would be
+        # nowhere near the visual midpoint.
+        edge = Edge(
+            occ_index=0,
+            polyline=[
+                (0.0, 0.0, 0.0),
+                (0.1, 0.0, 0.0),
+                (0.2, 0.0, 0.0),
+                (10.0, 0.0, 0.0),
+            ],
+            curve_type=CurveType.BSPLINE,
+            length=10.0,
+        )
+        info = edge_preview_info(edge, None)
+        assert info is not None
+        assert info.kind == EdgePreviewKind.FREEFORM
+        assert info.mid_point is not None
+        # Polyline arc length is 10; midpoint is at x = 5 (halfway along
+        # the final long segment). The middle-index sample would have
+        # returned (0.2, 0, 0) — ~50× further from the truth.
+        assert _vec_approx(info.mid_point, (5.0, 0.0, 0.0), tol=1e-9)
+
+    def test_endpoints_and_length_respect_world_matrix(self):
+        # Freeform edge + translation. Endpoints, midpoint, and arc-
+        # length-derived length must all be world-space. Length is
+        # translation-invariant; endpoints/midpoint slide by the
+        # translation.
+        edge = Edge(
+            occ_index=0,
+            polyline=[(0.0, 0.0, 0.0), (3.0, 0.0, 0.0), (3.0, 4.0, 0.0)],
+            curve_type=CurveType.BSPLINE,
+        )
+        mat = np.eye(4)
+        mat[0, 3] = 100.0
+        mat[1, 3] = 200.0
+        info = edge_preview_info(edge, mat)
+        assert info is not None
+        assert info.kind == EdgePreviewKind.FREEFORM
+        assert _vec_approx(info.endpoint_a, (100.0, 200.0, 0.0), tol=1e-9)
+        assert _vec_approx(info.endpoint_b, (103.0, 204.0, 0.0), tol=1e-9)
+        # Total polyline length is 3 + 4 = 7; midpoint is at arc-length
+        # 3.5 → halfway down the second segment → (103, 200.5, 0).
+        assert info.mid_point is not None
+        assert math.isclose(info.length_mm, 7.0, abs_tol=1e-9)
+        assert _vec_approx(info.mid_point, (103.0, 200.5, 0.0), tol=1e-9)
 
 
 class TestNearestPointOnEdgeLine:
@@ -281,6 +375,96 @@ class TestNearestPointOnEdgeLine:
         p = nearest_point_on_edge(edge, (5.0, 8.0, 0.0), mat)
         assert p is not None
         assert _vec_approx(p, (5.0, 5.0, 0.0), tol=1e-9)
+
+
+class TestNearestPointOnEdgeFreeform:
+    """Polyline sweep on freeform (BSpline / Bezier / ...) edges."""
+
+    def test_sweeps_all_segments_not_just_endpoints(self):
+        # V-shape polyline: the nearest point to (2, -10, 0) is the
+        # apex (2, -2, 0), which is neither endpoint. Proves the sweep
+        # visits interior segments instead of clamping to polyline ends.
+        edge = Edge(
+            occ_index=0,
+            polyline=[(0.0, 0.0, 0.0), (2.0, -2.0, 0.0), (4.0, 0.0, 0.0)],
+            curve_type=CurveType.BSPLINE,
+            length=2.0 * math.hypot(2.0, 2.0),
+        )
+        p = nearest_point_on_edge(edge, (2.0, -10.0, 0.0), None)
+        assert p is not None
+        assert _vec_approx(p, (2.0, -2.0, 0.0), tol=1e-9)
+
+    def test_non_uniform_polyline_projects_onto_long_segment(self):
+        # Cluster of 3 short segments near the origin, one long one to
+        # +X = 10. Target (5, 5, 0) projects onto the long segment at
+        # (5, 0, 0). A middle-index fallback would have picked one of
+        # the cluster points — proves we're doing a real sweep.
+        edge = Edge(
+            occ_index=0,
+            polyline=[
+                (0.0, 0.0, 0.0),
+                (0.1, 0.0, 0.0),
+                (0.2, 0.0, 0.0),
+                (10.0, 0.0, 0.0),
+            ],
+            curve_type=CurveType.BSPLINE,
+            length=10.0,
+        )
+        p = nearest_point_on_edge(edge, (5.0, 5.0, 0.0), None)
+        assert p is not None
+        assert _vec_approx(p, (5.0, 0.0, 0.0), tol=1e-9)
+
+    def test_instance_transform_applied_on_freeform(self):
+        # Same V-shape, rotated+translated via an instance matrix.
+        edge = Edge(
+            occ_index=0,
+            polyline=[(0.0, 0.0, 0.0), (2.0, -2.0, 0.0), (4.0, 0.0, 0.0)],
+            curve_type=CurveType.BSPLINE,
+        )
+        mat = np.eye(4)
+        mat[0, 3] = 100.0
+        mat[2, 3] = 50.0
+        # World apex is (102, -2, 50); target directly below it in Y.
+        p = nearest_point_on_edge(edge, (102.0, -99.0, 50.0), mat)
+        assert p is not None
+        assert _vec_approx(p, (102.0, -2.0, 50.0), tol=1e-9)
+
+
+class TestNearestPointOnEdgeByAxisFreeform:
+    """Axis-constrained slide on freeform edges (polyline path)."""
+
+    def test_axis_x_inside_range_on_multi_segment(self):
+        # V-shape in XY. target_x = 3 → find point(s) on the polyline
+        # where x == 3. That falls on the descending leg at (3, -1, 0)
+        # and the ascending leg at (3, -1, 0)? Actually: legs are
+        # (0,0)→(2,-2) and (2,-2)→(4,0). x=3 on second leg → y = -1.
+        # Tie-break on 3D distance picks that single candidate; target
+        # in +Y forces the solver to clamp to the axial minimum, which
+        # is still x = 3.
+        edge = Edge(
+            occ_index=0,
+            polyline=[(0.0, 0.0, 0.0), (2.0, -2.0, 0.0), (4.0, 0.0, 0.0)],
+            curve_type=CurveType.BSPLINE,
+        )
+        p = nearest_point_on_edge_by_axis(
+            edge, (3.0, -1.0, 0.0), axis=0, instance_world_matrix=None,
+        )
+        assert p is not None
+        assert _approx(p[0], 3.0, tol=1e-9)
+
+    def test_axis_x_outside_range_clamps_to_polyline_extreme(self):
+        edge = Edge(
+            occ_index=0,
+            polyline=[(0.0, 0.0, 0.0), (2.0, -2.0, 0.0), (4.0, 0.0, 0.0)],
+            curve_type=CurveType.BSPLINE,
+        )
+        # Target_x = 99 is way past the polyline's max_x = 4. Expect
+        # clamp to the rightmost polyline endpoint.
+        p = nearest_point_on_edge_by_axis(
+            edge, (99.0, 0.0, 0.0), axis=0, instance_world_matrix=None,
+        )
+        assert p is not None
+        assert _vec_approx(p, (4.0, 0.0, 0.0), tol=1e-9)
 
 
 class TestNearestPointOnEdgeCircle:

@@ -40,11 +40,12 @@ _CLOSED_TOL = 5e-3
 
 
 class EdgePreviewKind(str, Enum):
-    """Three supported edge previews (see module docstring for the scope)."""
+    """Supported edge previews (see module docstring for the scope)."""
 
     LINE = "line"
     ARC = "arc"
     CIRCLE = "circle"
+    FREEFORM = "freeform"
 
 
 @dataclass(frozen=True)
@@ -136,8 +137,28 @@ def edge_preview_info(
         )
 
     # Ellipse / BSpline / Bezier / hyperbola / parabola / offset / unknown →
-    # fall through; controller treats this as "plain edge pick, no preview".
-    return None
+    # emit a generic "freeform" preview: the panel can still display the
+    # arc-length and topology label, and the viewer can anchor the label
+    # at the polyline's arc-length midpoint even though we don't have
+    # analytic radius / centre to draw a radial dim.
+    length_mm = (
+        float(edge.length) if edge.length is not None else _polyline_length(
+            edge.polyline, mat,
+        )
+    )
+    if length_mm <= 0.0:
+        return None
+    mid = (
+        _transform(edge.mid_point, mat) if edge.mid_point is not None
+        else _polyline_arclength_midpoint(edge.polyline, mat)
+    )
+    return EdgePreviewInfo(
+        kind=EdgePreviewKind.FREEFORM,
+        length_mm=length_mm,
+        endpoint_a=endpoint_a,
+        endpoint_b=endpoint_b,
+        mid_point=mid,
+    )
 
 
 def nearest_point_on_edge(
@@ -532,6 +553,50 @@ def _dist(a: Point3, b: Point3) -> float:
     dy = float(a[1]) - float(b[1])
     dz = float(a[2]) - float(b[2])
     return (dx * dx + dy * dy + dz * dz) ** 0.5
+
+
+def _polyline_length(polyline: list[Point3], mat: np.ndarray) -> float:
+    """Sum of segment lengths — a close approximation of the curve's arc length."""
+    total = 0.0
+    prev = _transform(polyline[0], mat)
+    for i in range(1, len(polyline)):
+        curr = _transform(polyline[i], mat)
+        total += _dist(prev, curr)
+        prev = curr
+    return total
+
+
+def _polyline_arclength_midpoint(
+    polyline: list[Point3], mat: np.ndarray,
+) -> Point3 | None:
+    """World-space point at arc-length ``total/2`` along the polyline.
+
+    Walks the cumulative segment lengths and linearly interpolates
+    inside the segment that straddles the half-length mark. Arc-length
+    sampling in the extractor makes this a close approximation of the
+    true curve midpoint even for heavily non-uniform freeform curves.
+    """
+    if len(polyline) < 2:
+        return None
+    total = _polyline_length(polyline, mat)
+    if total <= 0.0:
+        return None
+    target = total / 2.0
+    acc = 0.0
+    prev = _transform(polyline[0], mat)
+    for i in range(1, len(polyline)):
+        curr = _transform(polyline[i], mat)
+        seg = _dist(prev, curr)
+        if acc + seg >= target and seg > 0.0:
+            t = (target - acc) / seg
+            return (
+                prev[0] + t * (curr[0] - prev[0]),
+                prev[1] + t * (curr[1] - prev[1]),
+                prev[2] + t * (curr[2] - prev[2]),
+            )
+        acc += seg
+        prev = curr
+    return prev
 
 
 def _closest_point_on_segment(

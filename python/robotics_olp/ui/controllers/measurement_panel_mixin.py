@@ -73,6 +73,7 @@ _EDGE_PREVIEW_LABELS: dict[EdgePreviewKind, str] = {
     EdgePreviewKind.LINE: "Line",
     EdgePreviewKind.ARC: "Arc",
     EdgePreviewKind.CIRCLE: "Circle",
+    EdgePreviewKind.FREEFORM: "Curve",
 }
 
 
@@ -882,7 +883,15 @@ class MeasurementPanelMixin:
         anchors = [(pick, None)]
 
         try:
-            if dim_kind == MeasurementType.LENGTH:
+            if info.kind == EdgePreviewKind.FREEFORM:
+                # Freeform (spline / bezier / offset / other): drawing a
+                # straight distance line between the polyline endpoints
+                # would be misleading (the straight cord is not the arc
+                # length). Skip the 3D dim entirely — the panel still
+                # shows the Length / Selection block, and the hovered-edge
+                # anchor overlay highlights the edge itself.
+                pass
+            elif dim_kind == MeasurementType.LENGTH:
                 add = getattr(viewer, "add_distance_measurement", None)
                 if add is None:
                     return
