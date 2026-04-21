@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 import numpy as np
+from OCC.Core.gp import gp_Dir, gp_Lin, gp_Pnt
+from OCC.Core.IntCurvesFace import IntCurvesFace_Intersector
+from OCC.Core.TopAbs import TopAbs_FACE
 
 from robotics_olp.geometry.transform import occ_location_to_4x4
 
 if TYPE_CHECKING:
     from robotics_olp.core_types import Point3
     from robotics_olp.domain.model.part import PartDefinition
+    from robotics_olp.domain.model.selection import PickResult
+
+log = logging.getLogger(__name__)
 
 
 class OccViewerScreenGeometryMixin:
@@ -69,3 +76,151 @@ class OccViewerScreenGeometryMixin:
         x, y, z = float(world_pos[0]), float(world_pos[1]), float(world_pos[2])
         xp, yp = view.Convert(x, y, z)
         return (float(xp), float(yp))
+
+    def screen_ray_world(
+        self, px: int, py: int,
+    ) -> tuple[Point3, Point3] | None:
+        """Eye point + forward ray direction (world-space) at screen ``(px, py)``.
+
+        Uses ``V3d_View.ConvertWithProj`` which returns the near-plane
+        3D point under the cursor plus the projection direction at that
+        pixel. This is independent of any selector / AIS state, so it
+        works reliably even after hover overlays have been rebuilt.
+
+        Returns ``(eye, direction)`` as world-space ``Point3`` tuples, or
+        ``None`` if the view isn't ready to unproject.
+        """
+        view = self._viewport.view
+        try:
+            ex, ey, ez, dx, dy, dz = view.ConvertWithProj(int(px), int(py))
+        except (AttributeError, TypeError, RuntimeError, ValueError):
+            return None
+        n = (dx * dx + dy * dy + dz * dz) ** 0.5
+        if n < 1e-12:
+            return None
+        return (
+            (float(ex), float(ey), float(ez)),
+            (float(dx) / n, float(dy) / n, float(dz) / n),
+        )
+
+    def face_pick_world_hit(
+        self, pick: PickResult, px: int, py: int,
+    ) -> Point3 | None:
+        """Exact 3D ray-hit on the TopoDS_Face referenced by *pick*.
+
+        Uses ``IntCurvesFace_Intersector`` which handles *any* surface
+        type (plane, cylinder, cone, sphere, torus, BSpline, revolved,
+        swept, …), so this works for planar **and** curved faces alike.
+        Independent of the AIS selector / overlay state.
+
+        Returns ``None`` if *pick* isn't a FACE, the face shape can't be
+        resolved, the ray doesn't intersect the trimmed face, or the
+        view isn't ready to unproject.
+        """
+        if pick.mode.name != "FACE" or pick.face_index is None:
+            return None
+        sub = self._get_subshape_from_result(pick)
+        if sub is None or sub.ShapeType() != TopAbs_FACE:
+            return None
+        ray = self.screen_ray_world(px, py)
+        if ray is None:
+            return None
+        eye, dirw = ray
+
+        # The TopoDS_Face geometry lives in part-local space; the AIS
+        # draws it in world via ``SetLocation``. For the analytic
+        # intersector we need to either (a) transform the face into
+        # world coords or (b) transform the ray into local coords —
+        # (b) is cheaper and avoids copying the shape.
+        ais_obj = self._uuid_to_ais.get(pick.instance_id)
+        if ais_obj is not None:
+            try:
+                loc = self._viewport.context.Location(ais_obj)
+                trsf = loc.Transformation()
+                inv = trsf.Inverted()
+            except (AttributeError, TypeError, RuntimeError):
+                inv = None
+        else:
+            inv = None
+
+        eye_pt = gp_Pnt(float(eye[0]), float(eye[1]), float(eye[2]))
+        # ``gp_Dir`` throws for zero-length vectors — we already
+        # normalised the ray in ``screen_ray_world`` so this is safe.
+        try:
+            dir_d = gp_Dir(float(dirw[0]), float(dirw[1]), float(dirw[2]))
+        except (RuntimeError, ValueError):
+            return None
+
+        if inv is not None:
+            try:
+                eye_pt = eye_pt.Transformed(inv)
+                dir_d = dir_d.Transformed(inv)
+            except (AttributeError, TypeError, RuntimeError):
+                pass
+
+        line = gp_Lin(eye_pt, dir_d)
+        try:
+            inter = IntCurvesFace_Intersector(sub, 1e-6)
+            inter.Perform(line, -1.0e12, 1.0e12)
+        except (RuntimeError, TypeError):
+            return None
+        if not inter.IsDone() or inter.NbPnt() < 1:
+            return None
+
+        # Pick the nearest intersection in ray-parameter order (closest
+        # to the eye). ``WParameter`` is the line parameter so smallest
+        # positive is the front-facing hit.
+        best_idx = 1
+        best_w = inter.WParameter(1)
+        for i in range(2, inter.NbPnt() + 1):
+            w = inter.WParameter(i)
+            if w >= 0 and (best_w < 0 or w < best_w):
+                best_w = w
+                best_idx = i
+        p_local = inter.Pnt(best_idx)
+
+        # Back to world: apply the original forward transformation.
+        if ais_obj is not None:
+            try:
+                trsf = self._viewport.context.Location(ais_obj).Transformation()
+                p_world = p_local.Transformed(trsf)
+                return (float(p_world.X()), float(p_world.Y()), float(p_world.Z()))
+            except (AttributeError, TypeError, RuntimeError):
+                pass
+        return (float(p_local.X()), float(p_local.Y()), float(p_local.Z()))
+
+    def picked_world_point(self, px: int, py: int) -> Point3 | None:
+        """3D ray-hit on the nearest sensitive entity at screen ``(px, py)``.
+
+        Explicitly invokes ``SelectMgr_ViewerSelector.Pick(px, py, view)`` so
+        the selector's picked list is populated in-place — we don't rely on
+        whatever state a prior ``MoveTo`` / overlay rebuild may have left
+        behind (hover-visual rebuilds and snap-point overlays can clobber the
+        selector between a ``MoveTo`` and a later ``PickedPoint`` read).
+
+        Returns the 3D intersection of the picking ray with the closest
+        picked geometry, or ``None`` if no sensitive entity is under the
+        cursor. This lets measurement mode anchor to an arbitrary surface
+        point when the click is not snapped to a POI.
+
+        ``Pick`` does *not* mutate the AIS detection state (``HasDetected``,
+        ``InitDetected / MoreDetected``), so hover / selection pipelines
+        driven by ``MoveTo`` are unaffected.
+        """
+        ctx = self._viewport.context
+        view = self._viewport.view
+        try:
+            selector = ctx.MainSelector()
+            if selector is None:
+                return None
+            selector.Pick(int(px), int(py), view)
+            n_picked = int(selector.NbPicked())
+            if n_picked < 1:
+                return None
+            p = selector.PickedPoint(1)
+        except (TypeError, RuntimeError, AttributeError):
+            return None
+        try:
+            return (float(p.X()), float(p.Y()), float(p.Z()))
+        except (TypeError, RuntimeError, AttributeError):
+            return None

@@ -430,7 +430,7 @@ class MainController(
             self._viewer.set_measurement_topology_picking(True)
             self._measurement_prev_shift = False
             self._window.widget.statusBar().showMessage(
-                "Measurement: hover vertex / edge / face; hold Shift for midpoint, arc center, or face centroid; two anchors; empty click clears.",
+                "Measurement: hover vertex / edge / face; hold Shift for midpoint, arc center, or surface center; two anchors; empty click clears.",
                 6000,
             )
         # Swap the left-bottom panel between Properties and Measurement so the user

@@ -132,7 +132,13 @@ class Face(StrictBaseModel):
 
     # analytic data
     radius: float | None = Field(default=None, description="Radius for cylindrical/spherical/conical faces")
-    centroid: Point3 | None = Field(default=None, description="Surface centroid in part-local space")
+    centroid: Point3 | None = Field(
+        default=None,
+        description=(
+            "Face POI anchor in part-local space: UV-midpoint (surface centre) "
+            "for planar faces, surface centre of mass for curved faces."
+        ),
+    )
     plane_normal: Point3 | None = Field(default=None, description="Normal; only for planar faces")
     axis: Point3 | None = Field(default=None, description="Axis direction; only for cylindrical faces")
     centerline: tuple[Point3, Point3] | None = Field(

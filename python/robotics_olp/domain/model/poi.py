@@ -92,7 +92,13 @@ class EdgePOIData(StrictBaseModel):
 class FacePOIData(StrictBaseModel):
     """Cached POI data for a face."""
 
-    centroid: Point3 = Field(..., description="Surface centroid in part-local space")
+    centroid: Point3 = Field(
+        ...,
+        description=(
+            "Face POI anchor in part-local space: UV-midpoint (surface centre) "
+            "for planar faces, surface centre of mass for curved faces."
+        ),
+    )
     surface_type: SurfaceType = Field(default=SurfaceType.OTHER, description="Plane, Cylinder, Sphere, …")
     plane_normal: Point3 | None = Field(default=None, description="Normal; only for planar faces")
     axis: Point3 | None = Field(default=None, description="Axis direction; only for cylindrical faces")

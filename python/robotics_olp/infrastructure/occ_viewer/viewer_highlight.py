@@ -738,7 +738,16 @@ class OccViewerHighlightMixin:
         overlays: list[Any] = []
         tunes: list[tuple[Any, gp_Pnt, TopLoc_Location, float]] = []
         for pick, world in anchors:
-            if pick.mode == PickMode.EDGE and pick.edge_index is not None:
+            # Subshape-tinted overlays (edge wire / face fill + border) are
+            # only used as visual feedback when we *don't* yet have an
+            # explicit anchor world point — i.e. during the picking phase
+            # for edges whose anchor is a nearest-point computation that
+            # depends on the next pick. As soon as a ``world`` is known
+            # (committed dim or FACE click-point) we render only a marker
+            # at the anchor so the underlying topology keeps its native
+            # shading instead of getting re-tinted (black for committed /
+            # green for active) across an entire face or edge.
+            if pick.mode == PickMode.EDGE and pick.edge_index is not None and world is None:
                 sub = self._subshape_from_pick_result_unfocused(pick)
                 ais_obj = self._uuid_to_ais.get(pick.instance_id)
                 if sub is not None and ais_obj is not None:
@@ -748,7 +757,7 @@ class OccViewerHighlightMixin:
                         _restyle_ais_shape(ctx, ow, color, line_w)
                     overlays.append(ow)
                 continue
-            if pick.mode == PickMode.FACE and pick.face_index is not None:
+            if pick.mode == PickMode.FACE and pick.face_index is not None and world is None:
                 sub = self._subshape_from_pick_result_unfocused(pick)
                 ais_obj = self._uuid_to_ais.get(pick.instance_id)
                 if sub is not None and ais_obj is not None:

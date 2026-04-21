@@ -7,6 +7,7 @@ import logging
 from OCC.Core.BRep import BRep_Tool
 from OCC.Core.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCC.Core.BRepGProp import brepgprop
+from OCC.Core.BRepTools import breptools
 from OCC.Core.GeomAbs import (
     GeomAbs_BSplineCurve,
     GeomAbs_BSplineSurface,
@@ -181,7 +182,17 @@ def _vec_from_gp(v: gp_Vec) -> Point3:
 
 
 def _extract_face_props(occ_face) -> FaceExtractResult:
-    """Compute surface type, area, radius, and POI (centroid, normal, axis) for one OCC face."""
+    """Compute surface type, area, radius, and POI (surface center / centroid, normal, axis) for one OCC face.
+
+    The POI stored in :attr:`FaceExtractResult.centroid` is:
+
+    * the **surface center at the UV midpoint** for planar faces — always a
+      real point on the plane (never inside a hole or outside the trimmed
+      outer boundary for convex planar faces);
+    * the surface centre of mass from :class:`GProp_GProps` for all other
+      surface types (cylinder / sphere / cone / torus / freeform), where
+      the UV midpoint isn't a visually meaningful POI.
+    """
     surface_type = SurfaceType.OTHER
     area: float | None = None
     radius: float | None = None
@@ -208,9 +219,26 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
         brepgprop.SurfaceProperties(occ_face, gp)
         area = gp.Mass()
 
-        c = gp.CentreOfMass()
-        c_tr = c.Transformed(trsf)
-        centroid = _point_from_gp(c_tr)
+        if stype == GeomAbs_Plane:
+            # Surface centre = the point on the plane at the midpoint of the
+            # face's (trimmed) UV parameter range. This is the user-facing
+            # "Surface center" POI — unlike the integrated centre of mass,
+            # it's always a point on the surface itself, which matches the
+            # measurement-mode mental model (snap to a point I can see).
+            umin, umax, vmin, vmax = breptools.UVBounds(occ_face)
+            u_mid = 0.5 * (umin + umax)
+            v_mid = 0.5 * (vmin + vmax)
+            p_mid = adaptor.Value(u_mid, v_mid).Transformed(trsf)
+            centroid = _point_from_gp(p_mid)
+        else:
+            # Non-planar surfaces: keep the surface-integrated centre of
+            # mass. UV midpoint isn't a better anchor here (curved
+            # surfaces have a less intuitive parameter domain), and
+            # non-planar faces usually expose a more useful POI elsewhere
+            # (e.g. ``CYLINDER_AXIS_POINT`` on cylinders).
+            c = gp.CentreOfMass()
+            c_tr = c.Transformed(trsf)
+            centroid = _point_from_gp(c_tr)
 
         if stype == GeomAbs_Plane:
             pln = adaptor.Plane()

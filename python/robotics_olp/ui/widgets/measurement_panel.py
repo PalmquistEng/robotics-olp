@@ -34,17 +34,27 @@ from PySide6.QtWidgets import (
 )
 
 from robotics_olp.core_types import Point3
-from robotics_olp.domain.model.measurement import MeasurementMethod
+from robotics_olp.domain.model.measurement import MeasurementMethod, MeasurementType
 from robotics_olp.ui.widgets.property_section import PropertySection
 
 
 @dataclass(frozen=True)
 class SelectionInfo:
-    """Human-readable info for one anchor (used in Selection 1 / Selection 2)."""
+    """Human-readable info for one anchor (used in Selection 1 / Selection 2).
 
-    topology_label: str          # e.g. "Vertex", "Edge midpoint", "Face centroid"
+    *edge_length_mm* / *edge_radius_mm* / *edge_center_mm* are populated when the
+    pick is an EDGE that was classified as a supported single-edge measurement
+    (line / arc / circle). The selection block renders them as additional rows
+    in place of X/Y/Z when a coord isn't available (which is the normal case
+    for edge picks — there's no single "the" world point).
+    """
+
+    topology_label: str          # e.g. "Vertex", "Edge Midpoint", "Line", "Arc"
     part_name: str               # display name of the owning ComponentInstance
     coord_mm: Point3 | None      # world-space anchor coord, or None (e.g. raw edge pick)
+    edge_length_mm: float | None = None
+    edge_radius_mm: float | None = None
+    edge_center_mm: Point3 | None = None
 
 
 @dataclass(frozen=True)
@@ -60,15 +70,25 @@ class MeasurementPanelState:
 
     selection1: SelectionInfo | None = None
     selection2: SelectionInfo | None = None
+    # Populated only for 3-point angle dims (apex pick is ``selection2``,
+    # outer legs are ``selection1`` / ``selection3``). For all other dim
+    # kinds this stays ``None`` and the panel hides the third block.
+    selection3: SelectionInfo | None = None
     distance_mm: float | None = None
     active_method: MeasurementMethod | None = None
     pinned: bool = False
     precision_decimals: int = 3
     has_active_measurement: bool = False
     available_methods: tuple[MeasurementMethod, ...] = field(default=())
+    # Flavour of the active dimension. DISTANCE is the two-pick case (Mode
+    # radios shown); LENGTH / RADIUS / DIAMETER are single-edge previews
+    # (Mode row hidden, label prefix changes — "Length …", "R …", "Ø …").
+    dim_kind: MeasurementType = MeasurementType.DISTANCE
 
 
-# Radio button order matches the user's UX spec: X, Y, Z, 3D.
+# Radio button order matches the user's UX spec: X, Y, Z, 3D for distance,
+# Min, Max for angle. The panel rebuilds the mode row on demand so only the
+# relevant set of radios is visible for the active dim kind.
 _METHOD_ORDER: tuple[MeasurementMethod, ...] = (
     MeasurementMethod.PROJECTED_X,
     MeasurementMethod.PROJECTED_Y,
@@ -76,11 +96,18 @@ _METHOD_ORDER: tuple[MeasurementMethod, ...] = (
     MeasurementMethod.FREE,
 )
 
+_ANGLE_METHOD_ORDER: tuple[MeasurementMethod, ...] = (
+    MeasurementMethod.MIN,
+    MeasurementMethod.MAX,
+)
+
 _METHOD_LABELS: dict[MeasurementMethod, str] = {
     MeasurementMethod.PROJECTED_X: "X",
     MeasurementMethod.PROJECTED_Y: "Y",
     MeasurementMethod.PROJECTED_Z: "Z",
     MeasurementMethod.FREE: "3D",
+    MeasurementMethod.MIN: "Min",
+    MeasurementMethod.MAX: "Max",
 }
 
 # Precision dropdown: label → decimal count. "0.1234"-style preview makes it obvious
@@ -232,29 +259,43 @@ class MeasurementPanel(QWidget):
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
         self._mode_buttons: dict[MeasurementMethod, QRadioButton] = {}
-        mode_widget = QWidget()
-        mode_hbox = QHBoxLayout(mode_widget)
-        mode_hbox.setContentsMargins(0, 0, 0, 0)
-        mode_hbox.setSpacing(10)
-        for method in _METHOD_ORDER:
+        # The Mode row lives inside a single container so hiding
+        # ``self._mode_row`` for LENGTH / RADIUS / DIAMETER removes both the
+        # label and the radios in one call (a plain ``add_widget_row`` would
+        # leave the "Mode:" label floating when only the widget is hidden).
+        mode_row = QWidget()
+        mode_row_layout = QHBoxLayout(mode_row)
+        mode_row_layout.setContentsMargins(0, 0, 0, 0)
+        mode_row_layout.setSpacing(6)
+        mode_row_label = QLabel("Mode:")
+        mode_row_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+        mode_row_layout.addWidget(mode_row_label)
+        for method in (*_METHOD_ORDER, *_ANGLE_METHOD_ORDER):
             rb = QRadioButton(_METHOD_LABELS[method])
             rb.toggled.connect(self._make_method_handler(method))
             self._mode_group.addButton(rb)
             self._mode_buttons[method] = rb
-            mode_hbox.addWidget(rb)
-        mode_hbox.addStretch(1)
-        self._mode_widget = mode_widget
+            mode_row_layout.addWidget(rb)
+        mode_row_layout.addStretch(1)
+        self._mode_widget = mode_row
 
         self._dimension_section.add_spanning_widget(self._dimension_distance)
-        self._dimension_section.add_widget_row("Mode", self._mode_widget)
+        self._dimension_section.add_spanning_widget(self._mode_widget)
         root.addWidget(self._dimension_section)
 
         # --- Selection blocks ----------------------------------------------
         # Independent top-level sections, collapsed by default.
         self._selection1_block = _SelectionBlock("Selection 1")
         self._selection2_block = _SelectionBlock("Selection 2")
+        # Third selection block — only made visible for 3-point angle dims;
+        # always hidden for distance / single-edge previews so the panel
+        # doesn't show an empty card for the common case.
+        self._selection3_block = _SelectionBlock("Selection 3")
         root.addWidget(self._selection1_block)
         root.addWidget(self._selection2_block)
+        root.addWidget(self._selection3_block)
 
         # --- Placeholder ---------------------------------------------------
         self._placeholder = QLabel("No measurement selected")
@@ -303,26 +344,55 @@ class MeasurementPanel(QWidget):
             self._dimension_section.setVisible(show_distance)
             if show_distance:
                 self._dimension_distance.setText(
-                    self._format_distance_label(
+                    self._format_measurement_label(
                         state.distance_mm or 0.0, state.active_method,
-                        state.precision_decimals,
+                        state.precision_decimals, state.dim_kind,
                     ),
                 )
-                allowed = set(state.available_methods or _METHOD_ORDER)
-                for method, rb in self._mode_buttons.items():
-                    rb.setEnabled(method in allowed)
-                    rb.setChecked(method == state.active_method)
+                # Mode radios only apply to two-anchor DISTANCE (X/Y/Z/3D)
+                # and ANGLE (Min/Max). For LENGTH / RADIUS / DIAMETER
+                # previews there's no projection choice to make — hide the
+                # whole row. When visible, we also show only the relevant
+                # subset (distance-radios OR angle-radios, not both).
+                if state.dim_kind == MeasurementType.DISTANCE:
+                    show_mode = True
+                    relevant_methods: tuple[MeasurementMethod, ...] = _METHOD_ORDER
+                elif state.dim_kind == MeasurementType.ANGLE:
+                    show_mode = True
+                    relevant_methods = _ANGLE_METHOD_ORDER
+                else:
+                    show_mode = False
+                    relevant_methods = ()
+                self._mode_widget.setVisible(show_mode)
+                if show_mode:
+                    allowed = set(state.available_methods or relevant_methods)
+                    for method, rb in self._mode_buttons.items():
+                        is_relevant = method in relevant_methods
+                        rb.setVisible(is_relevant)
+                        rb.setEnabled(is_relevant and method in allowed)
+                        rb.setChecked(method == state.active_method)
 
             # Selection blocks (coords share the panel's precision so the X/Y/Z
             # rows match the Distance readout's decimal count).
             self._selection1_block.set_info(state.selection1, state.precision_decimals)
             self._selection2_block.set_info(state.selection2, state.precision_decimals)
+            # Selection 3 is only present for 3-point angle dims; hide the
+            # whole block (header + content) when ``state.selection3`` is
+            # ``None`` so distance / 2-line angle dims keep their two-block
+            # layout unchanged.
+            has_sel3 = state.selection3 is not None
+            self._selection3_block.setVisible(has_sel3)
+            if has_sel3:
+                self._selection3_block.set_info(
+                    state.selection3, state.precision_decimals,
+                )
 
             # Placeholder when truly empty
             empty = (
                 not state.has_active_measurement
                 and state.selection1 is None
                 and state.selection2 is None
+                and state.selection3 is None
             )
             self._placeholder.setVisible(empty)
         finally:
@@ -338,6 +408,12 @@ class MeasurementPanel(QWidget):
         d = max(0, min(8, int(decimals)))
         return f"{float(value_mm):.{d}f} mm"
 
+    @staticmethod
+    def format_angle_deg(value_deg: float, decimals: int) -> str:
+        """Format *value_deg* as ``"45.32°"`` (no mm, degree sign suffix)."""
+        d = max(0, min(8, int(decimals)))
+        return f"{float(value_deg):.{d}f}\u00b0"
+
     @classmethod
     def _format_distance_label(
         cls,
@@ -351,6 +427,41 @@ class MeasurementPanel(QWidget):
             return f"Distance {formatted}"
         axis = _METHOD_LABELS.get(method, "")
         return f"Distance {axis}: {formatted}" if axis else f"Distance {formatted}"
+
+    @classmethod
+    def _format_measurement_label(
+        cls,
+        value_mm: float,
+        method: MeasurementMethod | None,
+        decimals: int,
+        kind: MeasurementType,
+    ) -> str:
+        """Panel-side label router for the active dim.
+
+        * ``DISTANCE`` → ``"Distance 200 mm"`` (with axis prefix on projections).
+        * ``LENGTH`` → ``"Length 200 mm"`` (single-edge line preview).
+        * ``RADIUS`` → ``"R 12.345 mm"`` (arc preview).
+        * ``DIAMETER`` → ``"Ø 24.691 mm"`` (closed-circle preview).
+        * ``ANGLE`` → ``"Angle 45.32°"`` (two non-parallel straight edges).
+          The caller passes the *already-selected* min/max value via
+          ``value_mm`` (the field is reused as a generic headline value; we
+          format it as degrees here rather than mm because ``kind ==
+          ANGLE``).
+
+        The caller always passes ``method=None`` (or ``FREE``) for the
+        three non-distance, non-angle kinds — they have no projection axis
+        to show.
+        """
+        if kind == MeasurementType.ANGLE:
+            return f"Angle {cls.format_angle_deg(value_mm, decimals)}"
+        formatted = cls.format_distance(value_mm, decimals)
+        if kind == MeasurementType.LENGTH:
+            return f"Length {formatted}"
+        if kind == MeasurementType.RADIUS:
+            return f"R {formatted}"
+        if kind == MeasurementType.DIAMETER:
+            return f"\u00d8 {formatted}"
+        return cls._format_distance_label(value_mm, method, decimals)
 
     # ------------------------------------------------------------------
     # Internal slots
@@ -402,10 +513,15 @@ class _SelectionBlock(QWidget):
         layout.addWidget(self._section)
 
     def set_info(self, info: SelectionInfo | None, decimals: int) -> None:
-        """Render *info*, formatting X/Y/Z with *decimals* significant digits.
+        """Render *info*, formatting coords / edge metrics with *decimals* digits.
 
         Hides the whole section when *info* is ``None``; otherwise rebuilds the
-        rows from scratch so the content always mirrors the latest pick.
+        rows from scratch so the content always mirrors the latest pick. Edge
+        picks that were classified as a supported single-edge preview
+        (line / arc / circle) populate ``edge_*`` fields on *info* — when any
+        of those are present we swap the X/Y/Z rows for a dedicated set of
+        edge-specific rows (``Length``, ``Radius``, ``Center X/Y/Z``) instead
+        of showing empty dashes.
         """
         if info is None:
             self.setVisible(False)
@@ -420,6 +536,26 @@ class _SelectionBlock(QWidget):
         self._section.add_spanning_text(topology_txt, bold=True)
 
         d = max(0, min(8, int(decimals)))
+        has_edge_metrics = (
+            info.edge_length_mm is not None
+            or info.edge_radius_mm is not None
+            or info.edge_center_mm is not None
+        )
+        if has_edge_metrics:
+            if info.edge_radius_mm is not None:
+                self._section.add_row(
+                    "Radius", f"{float(info.edge_radius_mm):.{d}f} mm",
+                )
+            if info.edge_length_mm is not None:
+                self._section.add_row(
+                    "Length", f"{float(info.edge_length_mm):.{d}f} mm",
+                )
+            if info.edge_center_mm is not None:
+                cx, cy, cz = info.edge_center_mm
+                self._section.add_row("Center X", f"{float(cx):.{d}f} mm")
+                self._section.add_row("Center Y", f"{float(cy):.{d}f} mm")
+                self._section.add_row("Center Z", f"{float(cz):.{d}f} mm")
+            return
         if info.coord_mm is None:
             self._section.add_row("X", "—")
             self._section.add_row("Y", "—")

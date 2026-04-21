@@ -239,7 +239,7 @@ class ViewerHighlightConfig(StrictBaseModel):
     pick_radius_edge: int = 6  # AIS pixel tolerance in instance topology mode (edges need more)
     pick_radius_vertex: int = 8  # With edge, max() sets AIS pixel tolerance in topology mode
     snap_radius_px: int = 20  # Snap target selection radius (SnapResolver)
-    snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face centroid)
+    snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face surface center)
     lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)
     # Measurement snap / POI hover tint (non-vertex snap still draws a small cross in this color).
     measurement_hover: ColorRGBA = (0.74, 0.76, 0.80, 0.96)
@@ -248,7 +248,7 @@ class ViewerHighlightConfig(StrictBaseModel):
     measurement_alternate: ColorRGBA = (0.88, 0.96, 1.0, 1.0)
     measurement_alternate_line_px: float = 2.1
     measurement_alternate_arm_px: float = 5.6
-    # SHIFT + edge/face centroid POI: subtle white wire on the owning edge or face boundary.
+    # SHIFT + edge/face surface center POI: subtle white wire on the owning edge or face boundary.
     measurement_shift_poi_owner_line: ColorRGBA = (0.98, 0.99, 1.0, 0.9)
     measurement_shift_poi_owner_line_px: float = 2.25
     measurement_poi_screen_threshold_px: float = 9.0

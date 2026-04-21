@@ -8,8 +8,9 @@ from __future__ import annotations
 from enum import Enum
 from uuid import UUID
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
+from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.base import StrictBaseModel
 
 
@@ -94,9 +95,16 @@ class PickResult(StrictBaseModel):
     # Derived edge POI (measurement); ``source_edge_index`` = viewport / boundary edge index.
     poi_kind: str | None = None
     source_edge_index: int | None = None
-    # Planar face centroid POI (measurement); viewport / boundary face index.
+    # Planar face surface-center (UV midpoint) POI (measurement); viewport / boundary face index.
     source_face_index: int | None = None
     # When True, face hover is drawn as outer boundary wire only (measurement mode).
     measurement_face_boundary_only: bool = False
     # SHIFT + POI hover: draw owning edge / face boundary in a subtle wire (see viewer highlight).
     measurement_poi_owner_hint: bool = False
+    # World-space picking-ray hit on the clicked geometry (set for FACE clicks
+    # outside the POI snap radius, so measurement mode can anchor to the exact
+    # point the user clicked on the surface rather than the face centroid).
+    # Populated at click time from the OCC main selector; ``None`` for picks
+    # that already have an analytic anchor (vertex, edge, POI) or when the
+    # detection was not available.
+    pick_world_point: Point3 | None = Field(default=None)
