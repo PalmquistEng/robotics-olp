@@ -82,6 +82,8 @@ class FaceExtractResult(StrictBaseModel):
     plane_normal: Point3 | None = Field(default=None)
     axis: Point3 | None = Field(default=None)
     centerline: tuple[Point3, Point3] | None = Field(default=None)
+    cone_half_angle_rad: float | None = Field(default=None)
+    minor_radius: float | None = Field(default=None)
 
 
 class EdgeExtractResult(StrictBaseModel):
@@ -140,10 +142,24 @@ class Face(StrictBaseModel):
         ),
     )
     plane_normal: Point3 | None = Field(default=None, description="Normal; only for planar faces")
-    axis: Point3 | None = Field(default=None, description="Axis direction; only for cylindrical faces")
+    axis: Point3 | None = Field(
+        default=None,
+        description="Axis direction; populated for cylindrical and conical faces",
+    )
     centerline: tuple[Point3, Point3] | None = Field(
         default=None,
-        description="(point, direction) centerline; only for cylindrical faces",
+        description="(point, direction) centerline; populated for cylindrical and conical faces",
+    )
+    cone_half_angle_rad: float | None = Field(
+        default=None,
+        description="Semi-angle in radians; only for conical faces",
+    )
+    minor_radius: float | None = Field(
+        default=None,
+        description=(
+            "Minor (tube) radius in mm; only for toroidal faces. "
+            "``radius`` holds the major radius in that case."
+        ),
     )
 
 

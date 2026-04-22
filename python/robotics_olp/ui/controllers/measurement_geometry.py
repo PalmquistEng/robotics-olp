@@ -18,6 +18,22 @@ def transform_point(pt: Point3, mat: np.ndarray) -> Point3:
     return (float(v[0]), float(v[1]), float(v[2]))
 
 
+def transform_direction(vec: Point3, mat: np.ndarray) -> Point3:
+    """Transform a direction by the 3×3 rotation/scale block of *mat* and renormalise.
+
+    Uses ``w = 0`` so the translation component is dropped (directions
+    are invariant under translation). The result is unit-length when
+    the input direction was non-zero; a zero input is returned
+    unchanged.
+    """
+    v = mat @ np.array([vec[0], vec[1], vec[2], 0.0])
+    x, y, z = float(v[0]), float(v[1]), float(v[2])
+    n = (x * x + y * y + z * z) ** 0.5
+    if n <= 0.0:
+        return (x, y, z)
+    return (x / n, y / n, z / n)
+
+
 def screen_dist(ax: float, ay: float, bx: float, by: float) -> float:
     dx = ax - bx
     dy = ay - by

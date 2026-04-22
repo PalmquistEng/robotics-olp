@@ -21,8 +21,30 @@ from dataclasses import dataclass, field
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from robotics_olp.core_types import Point3
+from robotics_olp.domain.model.brep_model import SurfaceType
 from robotics_olp.domain.model.measurement import MeasurementMethod, MeasurementType
 from robotics_olp.ui.widgets.property_section import PropertySection
+
+
+@dataclass(frozen=True)
+class FaceSurfaceInfo:
+    """Analytic info about the surface under a FACE / face-POI pick.
+
+    Populated for picks whose owning B-Rep face has a known analytic
+    type. Fields left ``None`` are simply not rendered (keeps rows
+    concise and surface-specific). ``axis_dir`` / ``plane_normal`` are
+    unit direction vectors in world space; ``axis_point`` is a world
+    coord on the centreline (used for cylinders / cones).
+    """
+
+    surface_type: SurfaceType
+    area_mm2: float | None = None
+    radius_mm: float | None = None
+    minor_radius_mm: float | None = None
+    cone_half_angle_deg: float | None = None
+    plane_normal: Point3 | None = None
+    axis_dir: Point3 | None = None
+    axis_point: Point3 | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +57,10 @@ class SelectionInfo:
     selection block renders them as additional rows in place of X/Y/Z
     when a coord isn't available (which is the normal case for edge
     picks — there's no single "the" world point).
+
+    ``face_surface`` is populated for FACE picks (and for POI-on-face
+    picks i.e. surface-centre POIs) and carries the analytic surface
+    summary — type, radius / diameter, area, axis direction, etc.
     """
 
     topology_label: str          # e.g. "Vertex", "Edge Midpoint", "Line", "Arc"
@@ -43,6 +69,7 @@ class SelectionInfo:
     edge_length_mm: float | None = None
     edge_radius_mm: float | None = None
     edge_center_mm: Point3 | None = None
+    face_surface: FaceSurfaceInfo | None = None
 
 
 @dataclass(frozen=True)
@@ -227,3 +254,42 @@ class SelectionBlock(QWidget):
             self._section.add_row("X", f"{float(x):.{d}f} mm")
             self._section.add_row("Y", f"{float(y):.{d}f} mm")
             self._section.add_row("Z", f"{float(z):.{d}f} mm")
+        if info.face_surface is not None:
+            _append_face_surface_rows(self._section, info.face_surface, d)
+
+
+def _fmt_mm(value: float | None, decimals: int, unit: str = "mm") -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):.{decimals}f} {unit}"
+
+
+def _fmt_deg(value: float | None, decimals: int) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):.{decimals}f}°"
+
+
+def _append_face_surface_rows(
+    section: PropertySection, surf: FaceSurfaceInfo, decimals: int,
+) -> None:
+    """Append surface-specific rows below the clicked-coord X/Y/Z block.
+
+    Scalar-only readout (type / radius / diameter / half-angle / minor
+    radius / area). Direction vectors (plane normal, axis) are
+    intentionally omitted — the raw unit-vector form is rarely what a
+    CAM programmer reaches for, and the part orientation is already
+    visible in the 3D view.
+    """
+    stype = surf.surface_type
+    section.add_row("Surface", stype.value)
+    if surf.radius_mm is not None:
+        section.add_row("Radius", _fmt_mm(surf.radius_mm, decimals))
+        if stype in (SurfaceType.CYLINDER, SurfaceType.SPHERE):
+            section.add_row("Diameter", _fmt_mm(2.0 * surf.radius_mm, decimals))
+    if surf.minor_radius_mm is not None:
+        section.add_row("Minor Radius", _fmt_mm(surf.minor_radius_mm, decimals))
+    if surf.cone_half_angle_deg is not None:
+        section.add_row("Half Angle", _fmt_deg(surf.cone_half_angle_deg, decimals))
+    if surf.area_mm2 is not None:
+        section.add_row("Area", _fmt_mm(surf.area_mm2, decimals, "mm²"))

@@ -159,15 +159,10 @@ def shape_to_edges(shape: TopoDS_Shape, *, samples_per_edge: int = 10) -> EdgeDa
 
 
 def _discretize_edge(occ_edge: "TopoDS_Shape", n_samples: int) -> list[Point3]:
-    """Sample *n_samples* points along an OCC edge curve (arc-length parameterised).
-
-    For LINE and CIRCLE curves, uniform-in-parameter already coincides
-    with uniform-in-arc-length so the fast parametric path is used. For
-    BSpline / Bezier / offset / other freeform curves with non-uniform
-    parameterisation we locate each sample's parameter via
-    ``GCPnts_AbscissaPoint`` so the polyline's vertices are evenly
-    spaced along the curve — crucial for polyline-based midpoints,
-    nearest-point queries, and hover feedback.
+    """Sample *n_samples* points along an OCC edge, arc-length parameterised
+    via :class:`GCPnts_AbscissaPoint` for freeform curves (LINE/CIRCLE use
+    the fast parametric path — uniform-in-parameter already matches
+    uniform-in-arc-length there).
     """
     trsf = occ_edge.Location().Transformation()
     adaptor = BRepAdaptor_Curve(topods.Edge(occ_edge))
@@ -218,17 +213,49 @@ def _vec_from_gp(v: gp_Vec) -> Point3:
     return (v.X(), v.Y(), v.Z())
 
 
+def _surface_center_uv_midpoint(
+    occ_face, adaptor: BRepAdaptor_Surface, trsf,
+) -> Point3 | None:
+    """UV-midpoint POI for a face, or ``None`` for full-revolution faces.
+
+    Planar faces always qualify; curved faces qualify only when
+    neither U nor V spans the full period of a periodic parameter —
+    otherwise the midpoint lands at an arbitrary meridian
+    (``u = π``) and makes a confusing snap target.
+    """
+    try:
+        umin, umax, vmin, vmax = breptools.UVBounds(occ_face)
+    except RuntimeError:
+        return None
+    if adaptor.IsUPeriodic():
+        try:
+            u_period = adaptor.UPeriod()
+        except RuntimeError:
+            u_period = 0.0
+        if u_period > 0.0 and (umax - umin) >= 0.999 * u_period:
+            return None
+    if adaptor.IsVPeriodic():
+        try:
+            v_period = adaptor.VPeriod()
+        except RuntimeError:
+            v_period = 0.0
+        if v_period > 0.0 and (vmax - vmin) >= 0.999 * v_period:
+            return None
+    u_mid = 0.5 * (umin + umax)
+    v_mid = 0.5 * (vmin + vmax)
+    try:
+        p_mid = adaptor.Value(u_mid, v_mid).Transformed(trsf)
+    except RuntimeError:
+        return None
+    return _point_from_gp(p_mid)
+
+
 def _extract_face_props(occ_face) -> FaceExtractResult:
-    """Compute surface type, area, radius, and POI (surface center / centroid, normal, axis) for one OCC face.
+    """Surface type, area, radius, POI (UV midpoint), normal, axis for one OCC face.
 
-    The POI stored in :attr:`FaceExtractResult.centroid` is:
-
-    * the **surface center at the UV midpoint** for planar faces — always a
-      real point on the plane (never inside a hole or outside the trimmed
-      outer boundary for convex planar faces);
-    * the surface centre of mass from :class:`GProp_GProps` for all other
-      surface types (cylinder / sphere / cone / torus / freeform), where
-      the UV midpoint isn't a visually meaningful POI.
+    ``FaceExtractResult.centroid`` is the UV-midpoint surface-centre
+    POI (in part-local space), or ``None`` for full-revolution
+    analytic faces — see :func:`_surface_center_uv_midpoint`.
     """
     surface_type = SurfaceType.OTHER
     area: float | None = None
@@ -237,6 +264,8 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
     plane_normal: Point3 | None = None
     axis: Point3 | None = None
     centerline: tuple[Point3, Point3] | None = None
+    cone_half_angle_rad: float | None = None
+    minor_radius: float | None = None
     try:
         trsf = occ_face.Location().Transformation()
         adaptor = BRepAdaptor_Surface(occ_face)
@@ -248,34 +277,19 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
         elif stype == GeomAbs_Sphere:
             radius = adaptor.Sphere().Radius()
         elif stype == GeomAbs_Cone:
-            radius = adaptor.Cone().RefRadius()
+            cone = adaptor.Cone()
+            radius = cone.RefRadius()
+            cone_half_angle_rad = cone.SemiAngle()
         elif stype == GeomAbs_Torus:
-            radius = adaptor.Torus().MajorRadius()
+            torus = adaptor.Torus()
+            radius = torus.MajorRadius()
+            minor_radius = torus.MinorRadius()
 
         gp = GProp_GProps()
         brepgprop.SurfaceProperties(occ_face, gp)
         area = gp.Mass()
 
-        if stype == GeomAbs_Plane:
-            # Surface centre = the point on the plane at the midpoint of the
-            # face's (trimmed) UV parameter range. This is the user-facing
-            # "Surface center" POI — unlike the integrated centre of mass,
-            # it's always a point on the surface itself, which matches the
-            # measurement-mode mental model (snap to a point I can see).
-            umin, umax, vmin, vmax = breptools.UVBounds(occ_face)
-            u_mid = 0.5 * (umin + umax)
-            v_mid = 0.5 * (vmin + vmax)
-            p_mid = adaptor.Value(u_mid, v_mid).Transformed(trsf)
-            centroid = _point_from_gp(p_mid)
-        else:
-            # Non-planar surfaces: keep the surface-integrated centre of
-            # mass. UV midpoint isn't a better anchor here (curved
-            # surfaces have a less intuitive parameter domain), and
-            # non-planar faces usually expose a more useful POI elsewhere
-            # (e.g. ``CYLINDER_AXIS_POINT`` on cylinders).
-            c = gp.CentreOfMass()
-            c_tr = c.Transformed(trsf)
-            centroid = _point_from_gp(c_tr)
+        centroid = _surface_center_uv_midpoint(occ_face, adaptor, trsf)
 
         if stype == GeomAbs_Plane:
             pln = adaptor.Plane()
@@ -293,6 +307,14 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
             v.Transform(trsf)
             axis = _vec_from_gp(v)
             centerline = (_point_from_gp(loc), _vec_from_gp(v))
+        elif stype == GeomAbs_Cone:
+            ax = adaptor.Cone().Axis()
+            loc = ax.Location().Transformed(trsf)
+            d = ax.Direction()
+            v = gp_Vec(d.X(), d.Y(), d.Z())
+            v.Transform(trsf)
+            axis = _vec_from_gp(v)
+            centerline = (_point_from_gp(loc), _vec_from_gp(v))
     except RuntimeError:
         _log.debug("Failed to extract face properties", exc_info=True)
     return FaceExtractResult(
@@ -303,6 +325,8 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
         plane_normal=plane_normal,
         axis=axis,
         centerline=centerline,
+        cone_half_angle_rad=cone_half_angle_rad,
+        minor_radius=minor_radius,
     )
 
 
@@ -389,17 +413,11 @@ def _extract_edge_props(occ_edge) -> EdgeExtractResult:
 
 
 def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 10) -> BRepModel:
-    """
-    Extract B-Rep topology **and** edge polylines from an OCC shape.
+    """Extract B-Rep topology + edge polylines + analytic face/edge props from an OCC shape.
 
-    Edge polylines are sampled from the parametric curves.  They are used
-    for topological edge picking / highlighting.  Visual edge rendering
-    uses mesh boundary edges instead (see ``boundary_polylines`` in the
-    assembly renderer) so that edges are guaranteed to align with the
-    tessellated faces.
-
-    Geometric properties (surface/curve type, area, length, radius) are
-    computed from OCC and stored on each Face / Edge for the property panel.
+    Edge polylines are parametric samples used for topological picking
+    and highlighting; visual rendering uses mesh boundary edges so it
+    stays aligned with the tessellation.
     """
     faces_brep: list[Face] = []
     edges_brep: list[Edge] = []
@@ -419,6 +437,8 @@ def extract_brep(shape: TopoDS_Shape, samples_per_edge: int = 10) -> BRepModel:
             plane_normal=fp.plane_normal,
             axis=fp.axis,
             centerline=fp.centerline,
+            cone_half_angle_rad=fp.cone_half_angle_rad,
+            minor_radius=fp.minor_radius,
         ))
 
     edge_face_map = TopTools_IndexedDataMapOfShapeListOfShape()

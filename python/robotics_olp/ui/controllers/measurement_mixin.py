@@ -192,7 +192,7 @@ class MeasurementMixin(
                 )
                 if (
                     brep_fi is not None
-                    and self._brep_face_planar_centroid(inst.part, brep_fi) is not None
+                    and self._brep_face_surface_center(inst.part, brep_fi) is not None
                 ):
                     return self._make_face_centroid_poi_pick(
                         inst.id, topo.face_index,

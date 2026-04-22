@@ -1,17 +1,4 @@
-"""Panel-state assembly for the Measurement side panel.
-
-This mixin owns the *read* path: given current controller state
-(committed measurements, in-flight pick, active id, live edge preview)
-it builds a :class:`MeasurementPanelState` snapshot and hands it to the
-panel widget. It also owns the pick-to-:class:`SelectionInfo`
-translation used both for committed dims and in-flight picks.
-
-Paired write counterparts live in
-:mod:`measurement_panel_actions_mixin` (button handlers, method /
-precision application) and :mod:`measurement_edge_preview_mixin` (edge
-preview lifecycle). They're composed together in
-:class:`~robotics_olp.ui.controllers.measurement_panel_mixin.MeasurementPanelMixin`.
-"""
+"""Panel-state assembly for the Measurement side panel (read path)."""
 
 from __future__ import annotations
 
@@ -31,11 +18,15 @@ from robotics_olp.domain.services.edge_measurement import (
     EdgePreviewKind,
     edge_preview_info,
 )
+from robotics_olp.ui.controllers.measurement_face_info import (
+    resolve_face_surface_info,
+)
 from robotics_olp.ui.widgets.measurement_panel import (
     MeasurementPanel,
     MeasurementPanelState,
     SelectionInfo,
 )
+from robotics_olp.ui.widgets.measurement_panel_state import FaceSurfaceInfo
 
 log = logging.getLogger(__name__)
 
@@ -148,24 +139,13 @@ class MeasurementPanelStateMixin:
         self._sync_viewer_active_measurement()
 
     def _sync_viewer_active_measurement(self) -> None:
-        """Push the panel's notion of "active" to the viewer.
-
-        The viewer uses this to colour anchor overlays — green for the
-        active dim, black for the others. While a new pick is in flight
-        we report ``None``: the user is clearly moving on from the
-        previous dim, so its crosses should demote immediately rather
-        than wait for the second click to commit.
-        """
+        """Push the panel's notion of "active" to the viewer so overlay colours follow."""
         viewer = getattr(self, "_viewer", None)
         setter = getattr(viewer, "set_measurement_active", None) if viewer else None
         if setter is None:
             return
-        # Precedence:
-        #   1. Edge preview — single-anchor live preview; treat as active
-        #      so its crosses render in the selection-green style.
-        #   2. In-flight pick — no committed dim → demote any previously
-        #      active one.
-        #   3. Committed active measurement.
+        # Precedence: edge preview → in-flight pick (demotes any active
+        # dim) → the committed active measurement.
         if self._edge_preview_id is not None:
             effective = self._edge_preview_id
         else:
@@ -404,9 +384,15 @@ class MeasurementPanelStateMixin:
                 edge_radius_mm=edge_info.radius_mm,
                 edge_center_mm=edge_info.center,
             )
-        topology = self._topology_label_for(pick)
+        # FACE and face-anchored POI (surface-centre) picks get an
+        # analytic surface summary — type, radius / axis / area, etc.
+        face_surface = self._face_surface_info_for_pick(pick)
+        topology = self._topology_label_for(pick, face_surface)
         return SelectionInfo(
-            topology_label=topology, part_name=part_name, coord_mm=coord,
+            topology_label=topology,
+            part_name=part_name,
+            coord_mm=coord,
+            face_surface=face_surface,
         )
 
     def _edge_info_for_pick(self, pick: PickResult) -> EdgePreviewInfo | None:
@@ -443,17 +429,40 @@ class MeasurementPanelStateMixin:
             return None
 
     @staticmethod
-    def _topology_label_for(pick: PickResult) -> str:
+    def _topology_label_for(
+        pick: PickResult, face_surface: FaceSurfaceInfo | None = None,
+    ) -> str:
         if pick.mode == PickMode.VERTEX:
             return "Vertex"
         if pick.mode == PickMode.EDGE:
             return "Edge"
         if pick.mode == PickMode.FACE:
+            # Use the analytic surface type when we know it — "Cylinder"
+            # reads more useful than "Face" in the panel.
+            if face_surface is not None:
+                return face_surface.surface_type.value
             return "Face"
         if pick.mode == PickMode.POI:
             kind = pick.poi_kind or ""
             return _POI_LABELS.get(kind, "Point of interest")
         return pick.mode.value.capitalize()
+
+    def _face_surface_info_for_pick(
+        self, pick: PickResult,
+    ) -> FaceSurfaceInfo | None:
+        """Thin adapter around :func:`resolve_face_surface_info` that wires up the
+        controller's instance / viewer / world-matrix accessors.
+        """
+        find_inst = getattr(self, "_find_instance", None)
+        viewer = getattr(self, "_viewer", None)
+        world_matrix = getattr(self, "_instance_world_matrix", None)
+        resolve = (
+            getattr(viewer, "resolve_brep_face_index", None)
+            if viewer is not None else None
+        )
+        if find_inst is None or resolve is None or world_matrix is None:
+            return None
+        return resolve_face_surface_info(pick, find_inst, resolve, world_matrix)
 
     def _pick_part_name(self, pick: PickResult) -> str:
         """Human-readable name of the owning ComponentInstance."""

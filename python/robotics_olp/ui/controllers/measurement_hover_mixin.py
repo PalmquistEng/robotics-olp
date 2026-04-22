@@ -16,7 +16,7 @@ from enum import Enum, auto
 
 from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.assembly import ComponentInstance
-from robotics_olp.domain.model.brep_model import CurveType, SurfaceType
+from robotics_olp.domain.model.brep_model import CurveType
 from robotics_olp.domain.model.selection import PickMode, PickResult
 from robotics_olp.infrastructure.occ_viewer.viewer_constants import topology_pick_key
 from robotics_olp.ui.controllers.measurement_geometry import (
@@ -66,15 +66,22 @@ class MeasurementHoverMixin:
         d2 = screen_dist(float(px), float(py), raw[0], raw[1])
         return flipped if d1 <= d2 else raw
 
-    def _brep_face_planar_centroid(
+    def _brep_face_surface_center(
         self, part: object, brep_face_index: int,
     ) -> tuple[Point3, str] | None:
-        """Part-local centroid for planar faces with analytic centroid; else ``None``."""
+        """Part-local surface-centre POI (UV midpoint) for *brep_face_index*, else ``None``.
+
+        Eligibility is pre-decided at extraction time: ``face.centroid``
+        is populated only for faces where the UV midpoint is a
+        meaningful surface-centre (planar, or curved with neither U/V
+        spanning a full period). Full-revolution analytic faces get no
+        POI here.
+        """
         brep = getattr(part, "brep", None)
         if brep is None or brep_face_index < 0 or brep_face_index >= len(brep.faces):
             return None
         f = brep.faces[brep_face_index]
-        if f.surface_type != SurfaceType.PLANE or f.centroid is None:
+        if f.centroid is None:
             return None
         return f.centroid, "face_centroid"
 
@@ -182,7 +189,7 @@ class MeasurementHoverMixin:
             part = inst.part
             brep_fi = self._viewer.resolve_brep_face_index(part, topo.face_index)
             pair_fc = (
-                self._brep_face_planar_centroid(part, brep_fi)
+                self._brep_face_surface_center(part, brep_fi)
                 if brep_fi is not None else None
             )
             if pair_fc is None:
@@ -326,7 +333,7 @@ class MeasurementHoverMixin:
         part = inst.part
         brep_fi = self._viewer.resolve_brep_face_index(part, topo.face_index)
         pair_fc = (
-            self._brep_face_planar_centroid(part, brep_fi)
+            self._brep_face_surface_center(part, brep_fi)
             if brep_fi is not None else None
         )
         if pair_fc is None:
