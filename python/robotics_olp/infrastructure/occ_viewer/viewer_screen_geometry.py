@@ -9,7 +9,12 @@ from uuid import UUID
 import numpy as np
 from OCC.Core.gp import gp_Dir, gp_Lin, gp_Pnt
 from OCC.Core.IntCurvesFace import IntCurvesFace_Intersector
-from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE
+from OCC.Core.TopoDS import topods
+
+from robotics_olp.infrastructure.occ_viewer.shape_display import (
+    build_shape_index_map,
+)
 
 from robotics_olp.geometry.transform import occ_location_to_4x4
 
@@ -49,6 +54,44 @@ class OccViewerScreenGeometryMixin:
                     return i
             return None
         return face_pick_index
+
+    def topo_edge_for_pick(
+        self, instance_id: UUID, edge_pick_index: int,
+    ) -> Any | None:  # noqa: F821 — returned TopoDS_Edge is OCC-opaque
+        """Return the ``TopoDS_Edge`` referenced by a pick, or ``None``.
+
+        Looks the edge up via :meth:`_measurement_maps_tuple_for_instance`
+        when that cache is available (same index map used by the picker,
+        so selection and analytic queries stay in sync). Falls back to
+        building a fresh index map from ``part.occ_shape`` if the cache
+        hasn't been primed — for example when the measurement pipeline
+        asks before the user has hovered over the instance.
+
+        Used by the measurement anchors mixin to run ``Extrema_ExtPC``
+        against the original curve handle, giving freeform edges MIN
+        and MAX precision equal to analytic circles.
+        """
+        ci = getattr(self, "_uuid_to_instance", {}).get(instance_id)
+        if ci is None or ci.part.occ_shape is None:
+            return None
+        edge_map = None
+        maps_fn = getattr(self, "_measurement_maps_tuple_for_instance", None)
+        if maps_fn is not None:
+            trip = maps_fn(instance_id)
+            if trip is not None:
+                edge_map = trip[1]
+        if edge_map is None:
+            try:
+                edge_map = build_shape_index_map(ci.part.occ_shape, TopAbs_EDGE)
+            except (RuntimeError, TypeError):
+                return None
+        try:
+            if edge_pick_index < 0 or edge_pick_index >= edge_map.Size():
+                return None
+            # Index maps are 1-based; PickResult.edge_index is 0-based.
+            return topods.Edge(edge_map.FindKey(edge_pick_index + 1))
+        except (RuntimeError, TypeError, AttributeError):
+            return None
 
     def get_boundary_polyline(self, part: PartDefinition, edge_pick_index: int) -> list[Point3] | None:
         """Return sampled edge polyline in part-local mm, or None if unknown."""

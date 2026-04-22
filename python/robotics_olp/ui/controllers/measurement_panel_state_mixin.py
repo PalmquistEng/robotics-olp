@@ -240,6 +240,18 @@ class MeasurementPanelStateMixin:
             p1, p2 = endpoints
             distance_mm = self._projected_distance_mm(p1, p2, method)
 
+        # Extreme (Min/Max) only applies when at least one of the two
+        # picks is an edge — vertex↔vertex has no distinction. Read
+        # the currently displayed extreme from the viewer so the panel
+        # stays in sync after toggling.
+        extreme_available = self._distance_dim_supports_extreme(m)
+        extreme = MeasurementMethod.MIN
+        extreme_fn = getattr(viewer, "measurement_distance_extreme", None)
+        if extreme_available and extreme_fn is not None:
+            v = extreme_fn(m.id)
+            if v in (MeasurementMethod.MIN, MeasurementMethod.MAX):
+                extreme = v
+
         return MeasurementPanelState(
             selection1=sel1,
             selection2=sel2,
@@ -249,7 +261,16 @@ class MeasurementPanelStateMixin:
             precision_decimals=self._measurement_panel_precision,
             has_active_measurement=True,
             available_methods=ALL_DISTANCE_METHODS,
+            active_extreme=extreme,
+            extreme_available=extreme_available,
         )
+
+    @staticmethod
+    def _distance_dim_supports_extreme(m: Measurement) -> bool:
+        """True iff *m* is a two-anchor distance where MIN / MAX differ."""
+        if m.ref2 is None:
+            return False
+        return m.ref1.mode == PickMode.EDGE or m.ref2.mode == PickMode.EDGE
 
     def _panel_state_from_angle_measurement(
         self, m: Measurement,

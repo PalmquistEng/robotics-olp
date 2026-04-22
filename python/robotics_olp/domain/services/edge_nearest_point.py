@@ -383,3 +383,8 @@ def nearest_point_on_circular_edge_by_axis(
             edge.polyline, target_world, axis, mat,
         )
     return (float(best[0]), float(best[1]), float(best[2]))
+
+
+# Farthest-point helpers (polyline + circle) live in
+# :mod:`edge_farthest_point` — kept separate so this module stays focused
+# on the MIN path and stays well under the 500-line budget.

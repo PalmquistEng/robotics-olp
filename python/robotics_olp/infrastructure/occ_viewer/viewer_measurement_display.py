@@ -1,16 +1,8 @@
 """Committed measurement dimensions — facade over the concern-split mixins.
 
-Dim lines + arrows are 3D world-space ``AIS_Shape`` objects, arrows
-are camera-aware (width axis in the screen plane). Label text is a
-``Graphic3d_Structure`` / ``Prs3d_Text.Draw`` billboard sized from a
-pixel target via :meth:`OccViewer._world_mm_per_pixel_at` so it appears
-roughly constant on screen. Short segments flip arrows outward and
-snap the label beside one endpoint.
-
-Everything rebuilds on camera change via
-:meth:`refresh_measurement_displays_scale`. Render logic is split into
-four sibling mixins (distance / radial / angle / hit-test); this file
-keeps lifecycle + active state + camera rescale + render helpers.
+Lifecycle + active state + camera rescale + render helpers live here;
+render logic is split into four sibling mixins (distance / radial /
+angle / hit-test).
 """
 
 from __future__ import annotations
@@ -147,13 +139,7 @@ class OccViewerMeasurementDisplayMixin(
     # Active state + anchor overlays
     # ------------------------------------------------------------------
     def set_measurement_active(self, active_id: UUID | None) -> None:
-        """Mark *active_id* as the active committed measurement.
-
-        Restyles anchor overlays only — the dim line / arrows / text
-        stay the same black drafting style regardless of active state.
-        Pass ``None`` to demote everything to inactive (black) while the
-        user is mid-pick on a new measurement.
-        """
+        """Restyle anchor overlays: active (selection-green) vs inactive (black)."""
         displays = self._ensure_measurement_displays()
         if self._active_measurement_id == active_id and displays:
             return
@@ -172,11 +158,7 @@ class OccViewerMeasurementDisplayMixin(
     def _rebuild_anchor_overlays_for(
         self, entry: _DimensionDisplay, *, active: bool,
     ) -> None:
-        """Tear down *entry*'s anchor overlays; rebuild in active/inactive style.
-
-        Same :class:`AnchorOverlayStyle` both cases (only color differs)
-        so the two states stay visually comparable.
-        """
+        """Tear down + rebuild *entry*'s anchor overlays (active → green / inactive → black)."""
         builder = getattr(self, "build_measurement_anchor_overlays", None)
         if builder is None or not entry.anchors:
             return
@@ -292,9 +274,11 @@ class OccViewerMeasurementDisplayMixin(
     ) -> None:
         """Switch an existing committed dim to a new projection method.
 
-        Caller formats *label_text*. *anchors_world* optionally
-        overrides ``p1 / p2`` before the rebuild (used when the method
-        change also moves the anchors, e.g. edge picks).
+        When *anchors_world* is provided we also re-stamp the two
+        ``entry.anchors`` slots so the on-screen green / black anchor
+        crosses follow the recomputed edge-slide positions (otherwise
+        the dim line moves but the crosses stay parked on the original
+        MIN-3D points).
         """
         displays = self._ensure_measurement_displays()
         entry = displays.get(measurement_id)
@@ -304,6 +288,14 @@ class OccViewerMeasurementDisplayMixin(
         entry.text = label_text
         if anchors_world is not None:
             entry.p1, entry.p2 = anchors_world
+            if len(entry.anchors) >= 2:
+                pick1, _ = entry.anchors[0]
+                pick2, _ = entry.anchors[1]
+                entry.anchors[0] = (pick1, anchors_world[0])
+                entry.anchors[1] = (pick2, anchors_world[1])
+                self._rebuild_anchor_overlays_for(
+                    entry, active=(self._active_measurement_id == measurement_id),
+                )
         self._rebuild_dimension_geometry(entry)
         try:
             self._viewport.context.UpdateCurrentViewer()
@@ -328,13 +320,8 @@ class OccViewerMeasurementDisplayMixin(
     def cycle_measurement_projection(
         self, measurement_id: UUID,
     ) -> MeasurementMethod | None:
-        """Advance *measurement_id* through FREE → X → Y → Z → FREE.
-
-        Returns the new method (or ``None`` if unknown) so the caller
-        can reformat the label and call :meth:`set_measurement_projection`.
-        """
-        displays = self._ensure_measurement_displays()
-        entry = displays.get(measurement_id)
+        """Advance *measurement_id* through FREE → X → Y → Z → FREE."""
+        entry = self._ensure_measurement_displays().get(measurement_id)
         if entry is None:
             return None
         cycle = (
@@ -363,6 +350,24 @@ class OccViewerMeasurementDisplayMixin(
         if entry is None:
             return None
         return entry.p1, entry.p2
+
+    def measurement_distance_extreme(
+        self, measurement_id: UUID,
+    ) -> MeasurementMethod | None:
+        """Return the persisted MIN / MAX extent for *measurement_id*, or ``None``."""
+        entry = self._ensure_measurement_displays().get(measurement_id)
+        return entry.distance_extreme if entry is not None else None
+
+    def set_measurement_distance_extreme(
+        self, measurement_id: UUID, extreme: MeasurementMethod,
+    ) -> None:
+        """Persist MIN / MAX on the display entry (anchors / label drive rebuild)."""
+        if extreme not in (MeasurementMethod.MIN, MeasurementMethod.MAX):
+            return
+        entry = self._ensure_measurement_displays().get(measurement_id)
+        if entry is None:
+            return
+        entry.distance_extreme = extreme
 
     # ------------------------------------------------------------------
     # Render helpers (shared between the linear + radial / angle rebuilds)

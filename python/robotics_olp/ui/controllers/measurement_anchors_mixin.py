@@ -1,26 +1,9 @@
-"""Anchor resolution + edge nearest-point + projection formatting.
-
-Owns:
-
-* Resolving a :class:`PickResult` into a world-space anchor point
-  (:meth:`_pick_anchor_world`), including the POI / face-centroid
-  factories.
-* Edge nearest-point bridges to the domain service —
-  :meth:`_nearest_point_on_edge_pick`, the axial variant, plus the
-  ping-pong driver :meth:`_anchors_for_method` used by both the
-  initial commit and later projection changes.
-* Distance formatting, projection-aware labels, and the
-  ``cycle_measurement_projection`` helper that keeps the 3D dim and
-  the side panel agreed on which axis they're showing.
-
-Paired with :class:`MeasurementHoverMixin` (what the user is hovering)
-and :class:`MeasurementCommitMixin` (what happens when the second
-click commits the dim).
-"""
+"""Anchor resolution + edge nearest/farthest + projection formatting."""
 
 from __future__ import annotations
 
 import logging
+from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -29,6 +12,12 @@ from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.assembly import ComponentInstance
 from robotics_olp.domain.model.measurement import MeasurementMethod
 from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.ui.controllers.measurement_edge_polish import (
+    is_occ_freeform,
+    polish_pair_on_topo,
+    polish_point_on_topo,
+    polish_point_on_topo_by_axis,
+)
 from robotics_olp.ui.controllers.measurement_geometry import transform_point
 
 log = logging.getLogger(__name__)
@@ -120,12 +109,7 @@ class MeasurementAnchorsMixin:
     # ------------------------------------------------------------------
 
     def _viewer_picked_world_point(self, px: int, py: int) -> Point3 | None:
-        """World-space ray hit at screen ``(px, py)``, or ``None``.
-
-        Thin wrapper around ``self._viewer.picked_world_point(px, py)``
-        that never raises; callers use the result as an optional
-        anchor hint for non-POI face clicks.
-        """
+        """World-space ray hit at ``(px, py)``; never raises."""
         getter = getattr(self._viewer, "picked_world_point", None)
         if getter is None:
             return None
@@ -137,13 +121,7 @@ class MeasurementAnchorsMixin:
     def _face_ray_hit_world(
         self, pick: PickResult, px: int, py: int,
     ) -> Point3 | None:
-        """Exact 3D click on a FACE pick via ray / face-geometry intersection.
-
-        Delegates to the viewer's ``face_pick_world_hit`` (backed by
-        ``IntCurvesFace_Intersector``), which handles *any* surface type
-        — planar, cylindrical, spherical, conical, swept, BSpline — and
-        is fully independent of the OCC selector / AIS state.
-        """
+        """Exact 3D click on a FACE pick via ``face_pick_world_hit``."""
         if pick.mode != PickMode.FACE or pick.face_index is None:
             return None
         hit_fn = getattr(self._viewer, "face_pick_world_hit", None)
@@ -179,15 +157,7 @@ class MeasurementAnchorsMixin:
     # ------------------------------------------------------------------
 
     def _edge_seed_world_point(self, edge_pick: PickResult) -> Point3 | None:
-        """World-space "representative point" for an edge pick.
-
-        Used to seed the edge↔edge nearest-point-pair iteration in
-        :meth:`_anchors_for_method`. Prefers the BRep edge's
-        ``mid_point`` (populated for every edge the kernel tessellates);
-        falls back to the midpoint of the polyline endpoints if
-        ``mid_point`` is missing, and returns ``None`` if neither is
-        available.
-        """
+        """Mid-point seed for the edge↔edge ping-pong; ``None`` if unresolvable."""
         if edge_pick.mode != PickMode.EDGE or edge_pick.edge_index is None:
             return None
         inst = self._find_instance(edge_pick.instance_id)
@@ -218,13 +188,7 @@ class MeasurementAnchorsMixin:
     def _resolve_edge_for_pick(
         self, edge_pick: PickResult,
     ) -> tuple[object, np.ndarray] | None:
-        """Resolve ``(brep_edge, world_matrix)`` for an edge pick, or ``None``.
-
-        Shared plumbing for :meth:`_nearest_point_on_edge_pick` and
-        :meth:`_nearest_point_on_edge_pick_by_axis` — both need the same
-        instance / BRep / world-matrix resolution; keeping it in one
-        place means the two nearest-point flavours can't drift apart.
-        """
+        """Resolve ``(brep_edge, world_matrix)`` for an edge pick, or ``None``."""
         if edge_pick.mode != PickMode.EDGE or edge_pick.edge_index is None:
             return None
         inst = self._find_instance(edge_pick.instance_id)
@@ -242,36 +206,25 @@ class MeasurementAnchorsMixin:
     def _nearest_point_on_edge_pick(
         self, edge_pick: PickResult, target_world: Point3,
     ) -> Point3 | None:
-        """World point on the edge of *edge_pick* closest to *target_world*.
-
-        Wraps the domain helper so callers don't need to care about
-        resolving the instance, grabbing the BRep edge, or applying the
-        world matrix. Returns ``None`` for picks that aren't edges or
-        for edges whose polyline is empty.
-        """
+        """World point on *edge_pick* closest to *target_world* (3D)."""
         resolved = self._resolve_edge_for_pick(edge_pick)
         if resolved is None:
             return None
         edge, mat = resolved
-        # Local import so the domain service stays an optional dependency
-        # of the UI layer (and so the import cost only applies when an
-        # edge is actually being measured).
         from robotics_olp.domain.services.edge_measurement import (
             nearest_point_on_edge,
         )
+        polished = polish_point_on_topo(
+            self._viewer, edge_pick, edge, mat, target_world, "MIN",
+        )
+        if polished is not None:
+            return polished
         return nearest_point_on_edge(edge, target_world, mat)
 
     def _nearest_point_on_edge_pick_by_axis(
         self, edge_pick: PickResult, target_world: Point3, axis: int,
     ) -> Point3 | None:
-        """World point on *edge_pick* minimising ``|p[axis] - target[axis]|``.
-
-        Projection-aware counterpart of :meth:`_nearest_point_on_edge_pick`
-        used by :meth:`_anchors_for_method` when the user switches a
-        measurement to ``PROJECTED_X/Y/Z``. The anchor slides to the
-        point on the edge whose axial coordinate matches the other
-        feature's as closely as possible (ties broken by 3D proximity).
-        """
+        """World point on *edge_pick* minimising ``|p[axis] - target[axis]|``."""
         resolved = self._resolve_edge_for_pick(edge_pick)
         if resolved is None:
             return None
@@ -279,28 +232,120 @@ class MeasurementAnchorsMixin:
         from robotics_olp.domain.services.edge_measurement import (
             nearest_point_on_edge_by_axis,
         )
+        polished = polish_point_on_topo_by_axis(
+            self._viewer, edge_pick, edge, mat, target_world, axis, "MIN",
+        )
+        if polished is not None:
+            return polished
         return nearest_point_on_edge_by_axis(edge, target_world, axis, mat)
+
+    def _farthest_point_on_edge_pick(
+        self, edge_pick: PickResult, target_world: Point3,
+    ) -> Point3 | None:
+        """World point on *edge_pick* farthest from *target_world* (3D)."""
+        resolved = self._resolve_edge_for_pick(edge_pick)
+        if resolved is None:
+            return None
+        edge, mat = resolved
+        from robotics_olp.domain.services.edge_measurement import (
+            farthest_point_on_edge,
+        )
+        polished = polish_point_on_topo(
+            self._viewer, edge_pick, edge, mat, target_world, "MAX",
+        )
+        if polished is not None:
+            return polished
+        return farthest_point_on_edge(edge, target_world, mat)
+
+    def _farthest_point_on_edge_pick_by_axis(
+        self, edge_pick: PickResult, target_world: Point3, axis: int,
+    ) -> Point3 | None:
+        """World point on *edge_pick* maximising ``|p[axis] - target[axis]|``."""
+        resolved = self._resolve_edge_for_pick(edge_pick)
+        if resolved is None:
+            return None
+        edge, mat = resolved
+        from robotics_olp.domain.services.edge_measurement import (
+            farthest_point_on_edge_by_axis,
+        )
+        polished = polish_point_on_topo_by_axis(
+            self._viewer, edge_pick, edge, mat, target_world, axis, "MAX",
+        )
+        if polished is not None:
+            return polished
+        return farthest_point_on_edge_by_axis(edge, target_world, axis, mat)
+
+    def _farthest_pair_on_edge_picks(
+        self,
+        edge_pick1: PickResult,
+        edge_pick2: PickResult,
+        axis: int | None,
+    ) -> tuple[Point3, Point3] | None:
+        """Farthest pair between two edge picks; OCC-polished on freeform."""
+        r1 = self._resolve_edge_for_pick(edge_pick1)
+        r2 = self._resolve_edge_for_pick(edge_pick2)
+        if r1 is None or r2 is None:
+            return None
+        e1, m1 = r1
+        e2, m2 = r2
+        if axis is not None:
+            return self._axial_pair_extreme_anchors(edge_pick1, edge_pick2, axis)
+        from robotics_olp.domain.services.edge_measurement import (
+            farthest_pair_on_edges,
+        )
+        seed = farthest_pair_on_edges(e1, e2, m1, m2)
+        if seed is None:
+            return None
+        if is_occ_freeform(e1) or is_occ_freeform(e2):
+            polished = polish_pair_on_topo(
+                self._viewer, edge_pick1, edge_pick2, m1, m2, seed, "MAX",
+            )
+            if polished is not None:
+                return polished
+        return seed
+
+    # Four-extreme diagonal: axial MAX pair always sits at one edge's
+    # signed axial max + the other's axial min. We pull each signed
+    # extreme by reusing the single-edge axial farthest helper with a
+    # huge ``±`` axial target (analytic circles + OCC-polished freeform
+    # reduce to the right answer under that cross-target), then pick
+    # the diagonal with the bigger axial span. Dodges the local-max
+    # trap a ping-pong can hit when the two sweeps overlap.
+    def _axial_pair_extreme_anchors(
+        self, ep1: PickResult, ep2: PickResult, axis: int,
+    ) -> tuple[Point3, Point3] | None:
+        big = 1e9
+        t_lo_l: list[float] = [0.0, 0.0, 0.0]
+        t_hi_l: list[float] = [0.0, 0.0, 0.0]
+        t_lo_l[axis] = -big
+        t_hi_l[axis] = big
+        t_lo: Point3 = (t_lo_l[0], t_lo_l[1], t_lo_l[2])
+        t_hi: Point3 = (t_hi_l[0], t_hi_l[1], t_hi_l[2])
+        far = self._farthest_point_on_edge_pick_by_axis
+        a_hi = far(ep1, t_lo, axis)
+        a_lo = far(ep1, t_hi, axis)
+        b_hi = far(ep2, t_lo, axis)
+        b_lo = far(ep2, t_hi, axis)
+        if a_hi is None or a_lo is None or b_hi is None or b_lo is None:
+            return None
+        d1 = abs(a_hi[axis] - b_lo[axis])
+        d2 = abs(b_hi[axis] - a_lo[axis])
+        return (a_hi, b_lo) if d1 >= d2 else (a_lo, b_hi)
 
     def _anchors_for_method(
         self,
         ref1: PickResult,
         ref2: PickResult,
         method: MeasurementMethod,
+        extreme: MeasurementMethod = MeasurementMethod.MIN,
     ) -> tuple[Point3, Point3] | None:
-        """World anchors ``(p1, p2)`` for *ref1* / *ref2* under *method*.
+        """World anchors ``(p1, p2)`` for *ref1* / *ref2* under *method* + *extreme*.
 
-        * ``FREE`` — fixed-point picks keep their anchor; edge picks
-          project onto the nearest 3D point on the curve; edge↔edge
-          picks ping-pong toward the closest-pair.
-        * ``PROJECTED_X/Y/Z`` — for edge picks, slides the anchor along
-          the edge to minimise the axial distance (the user-visible
-          projected distance). Edge↔edge does the same ping-pong, but
-          each pass uses :meth:`_nearest_point_on_edge_pick_by_axis`
-          instead of the 3D nearest-point so the pair converges to the
-          axial minimum.
-
-        Returns ``None`` when an anchor can't be resolved (missing
-        instance, empty polyline, etc.).
+        *method* selects the projection axis (``FREE`` / ``PROJECTED_X/Y/Z``);
+        *extreme* selects whether edge-involving picks resolve to the
+        closest-pair (``MIN``, default) or the farthest-pair (``MAX``).
+        ``MAX`` only changes behaviour when at least one pick is an
+        edge — for vertex↔vertex the MIN and MAX answers are identical.
         """
         inst1 = self._find_instance(ref1.instance_id)
         inst2 = self._find_instance(ref2.instance_id)
@@ -311,8 +356,13 @@ class MeasurementAnchorsMixin:
         is_edge1 = ref1.mode == PickMode.EDGE and w1_fixed is None
         is_edge2 = ref2.mode == PickMode.EDGE and w2_fixed is None
         axis = self._PROJECTED_AXIS.get(method)
+        want_max = extreme == MeasurementMethod.MAX
 
-        def _nearest(pick: PickResult, target: Point3) -> Point3 | None:
+        def _slide(pick: PickResult, target: Point3) -> Point3 | None:
+            if want_max:
+                if axis is None:
+                    return self._farthest_point_on_edge_pick(pick, target)
+                return self._farthest_point_on_edge_pick_by_axis(pick, target, axis)
             if axis is None:
                 return self._nearest_point_on_edge_pick(pick, target)
             return self._nearest_point_on_edge_pick_by_axis(pick, target, axis)
@@ -325,7 +375,7 @@ class MeasurementAnchorsMixin:
         if is_edge1 and not is_edge2:
             if w2_fixed is None:
                 return None
-            w1 = _nearest(ref1, w2_fixed)
+            w1 = _slide(ref1, w2_fixed)
             if w1 is None:
                 return None
             return (w1, w2_fixed)
@@ -333,27 +383,32 @@ class MeasurementAnchorsMixin:
         if is_edge2 and not is_edge1:
             if w1_fixed is None:
                 return None
-            w2 = _nearest(ref2, w1_fixed)
+            w2 = _slide(ref2, w1_fixed)
             if w2 is None:
                 return None
             return (w1_fixed, w2)
 
-        # Both picks are edges — ping-pong nearest-point until the
-        # anchor pair stops moving.
+        # Both picks are edges.
+        if want_max:
+            # Farthest pair: polyline brute-force seed + analytic
+            # refinement for circular edges (see domain helper).
+            return self._farthest_pair_on_edge_picks(ref1, ref2, axis)
+
+        # MIN: ping-pong nearest-point until the pair stops moving.
         seed1 = self._edge_seed_world_point(ref1)
         seed2 = self._edge_seed_world_point(ref2)
         if seed1 is None or seed2 is None:
             return None
         w1_iter: Point3 | None = seed1
-        w2_iter: Point3 | None = _nearest(ref2, seed1)
+        w2_iter: Point3 | None = _slide(ref2, seed1)
         if w2_iter is None:
             return (seed1, seed2)
         tol_sq = 1e-10
         for _ in range(12):
-            w1_next = _nearest(ref1, w2_iter)
+            w1_next = _slide(ref1, w2_iter)
             if w1_next is None:
                 break
-            w2_next = _nearest(ref2, w1_next)
+            w2_next = _slide(ref2, w1_next)
             if w2_next is None:
                 w1_iter = w1_next
                 break
@@ -378,13 +433,7 @@ class MeasurementAnchorsMixin:
     # ------------------------------------------------------------------
 
     def _format_distance_mm(self, value_mm: float) -> str:
-        """Human-readable distance label (mm).
-
-        Uses the user's panel precision when the panel mixin is active
-        (so the 3D label always matches the side-panel readout). Falls
-        back to the adaptive 2-4 decimal format when the panel isn't in
-        play.
-        """
+        """Distance label in mm — panel precision when set, adaptive fallback."""
         decimals = getattr(self, "_measurement_panel_precision", None)
         if decimals is not None:
             d = max(0, min(8, int(decimals)))
@@ -399,12 +448,7 @@ class MeasurementAnchorsMixin:
     def _format_measurement_label(
         self, value_mm: float, method: MeasurementMethod,
     ) -> str:
-        """Format the on-screen dim label, prefixing the projection axis.
-
-        * FREE → ``"81.146 mm"`` (no prefix — the 3D direct distance).
-        * PROJECTED_X/Y/Z → ``"X: 81.146 mm"`` etc., so the user can
-          tell at a glance which axis the collapsed value belongs to.
-        """
+        """On-screen dim label; prefixes ``X: / Y: / Z:`` for projected modes."""
         base = self._format_distance_mm(value_mm)
         axis_label = self._PROJECTED_AXIS_LABEL.get(method)
         if axis_label is None:
@@ -426,13 +470,7 @@ class MeasurementAnchorsMixin:
         return abs(float(p2[axis]) - float(p1[axis]))
 
     def _cycle_measurement_projection(self, measurement_id: UUID) -> None:
-        """Advance *measurement_id*'s projection FREE → X → Y → Z → FREE.
-
-        Viewer owns the cycle order + display rebuild; controller is
-        responsible for recomputing the projected distance and
-        formatting the new label so the text stays consistent with
-        :meth:`_format_distance_mm`.
-        """
+        """Advance *measurement_id*'s projection FREE → X → Y → Z → FREE."""
         viewer = self._viewer
         next_method = getattr(viewer, "cycle_measurement_projection", lambda _id: None)(
             measurement_id,

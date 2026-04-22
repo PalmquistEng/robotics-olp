@@ -99,6 +99,11 @@ class _DimensionDisplay:
     # 3-point angle marker: draw full support legs from each outer
     # vertex to the apex, rather than stopping at the arc endpoint.
     angle_is_three_point: bool = False
+    # Distance-only MIN / MAX extent selector. Affects which pair of
+    # anchors the controller passes into ``set_measurement_projection``;
+    # from the viewer's perspective we just persist the choice so the
+    # panel can read it back on the next state rebuild.
+    distance_extreme: MeasurementMethod = MeasurementMethod.MIN
 
     def effective_endpoints(self) -> tuple[Point3, Point3]:
         """Return the two world points the dim line / arrows render between."""

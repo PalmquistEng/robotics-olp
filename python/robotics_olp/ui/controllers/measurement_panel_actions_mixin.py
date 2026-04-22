@@ -40,6 +40,7 @@ class MeasurementPanelActionsMixin:
         panel.pin_requested.connect(self._on_measurement_panel_pin)
         panel.precision_changed.connect(self._on_measurement_panel_precision_changed)
         panel.method_changed.connect(self._on_measurement_panel_method_changed)
+        panel.extreme_changed.connect(self._on_measurement_panel_extreme_changed)
 
     def _set_measurement_panel_mode(self, active: bool) -> None:
         """Swap the left-bottom panel and refresh.
@@ -183,6 +184,35 @@ class MeasurementPanelActionsMixin:
         self._apply_measurement_method(mid, method)
         self._update_measurement_panel()
 
+    def _on_measurement_panel_extreme_changed(self, extreme: object) -> None:
+        """Apply a MIN / MAX extent chosen via the extreme radios.
+
+        Re-runs the anchor resolver with the new extreme (keeping the
+        current projection method), then pushes the new anchors +
+        label to the viewer.
+        """
+        if extreme not in (MeasurementMethod.MIN, MeasurementMethod.MAX):
+            return
+        self._ensure_measurement_panel_state()
+        mid = self._active_measurement_id
+        if mid is None:
+            return
+        # Read current projection so the method stays sticky; only the
+        # extreme dimension changes.
+        viewer = self._viewer
+        method_fn = getattr(viewer, "measurement_method", None)
+        method = method_fn(mid) if method_fn else None
+        if method is None:
+            method = MeasurementMethod.FREE
+        set_extreme = getattr(viewer, "set_measurement_distance_extreme", None)
+        if set_extreme is not None:
+            try:
+                set_extreme(mid, extreme)
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug("set_measurement_distance_extreme failed", exc_info=True)
+        self._apply_measurement_method(mid, method)
+        self._update_measurement_panel()
+
     # ------------------------------------------------------------------
     # Measurement application helpers
     # ------------------------------------------------------------------
@@ -251,6 +281,12 @@ class MeasurementPanelActionsMixin:
                     log.debug("edge-dim label refresh failed", exc_info=True)
             return
 
+        # Resolve current extreme so the recompute respects MIN / MAX.
+        extreme_fn = getattr(viewer, "measurement_distance_extreme", None)
+        extreme = extreme_fn(measurement_id) if extreme_fn else None
+        if extreme not in (MeasurementMethod.MIN, MeasurementMethod.MAX):
+            extreme = MeasurementMethod.MIN
+
         recompute = getattr(self, "_anchors_for_method", None)
         anchors: tuple[Point3, Point3] | None = None
         if (
@@ -260,7 +296,9 @@ class MeasurementPanelActionsMixin:
             and recompute is not None
         ):
             try:
-                anchors = recompute(measurement.ref1, measurement.ref2, method)
+                anchors = recompute(
+                    measurement.ref1, measurement.ref2, method, extreme,
+                )
             except (AttributeError, TypeError, RuntimeError):
                 log.debug("anchor recompute failed", exc_info=True)
                 anchors = None
@@ -274,7 +312,7 @@ class MeasurementPanelActionsMixin:
 
         p1, p2 = anchors
         dist = self._projected_distance_mm(p1, p2, method)
-        label = self._format_measurement_panel_label(dist, method)
+        label = self._format_measurement_panel_label(dist, method, extreme)
         set_proj = getattr(viewer, "set_measurement_projection", None)
         if set_proj is not None:
             set_proj(measurement_id, method, label, anchors)
@@ -331,9 +369,18 @@ class MeasurementPanelActionsMixin:
         self._apply_measurement_method(mid, method)
 
     def _format_measurement_panel_label(
-        self, value_mm: float, method: MeasurementMethod,
+        self,
+        value_mm: float,
+        method: MeasurementMethod,
+        extreme: MeasurementMethod = MeasurementMethod.MIN,  # noqa: ARG002
     ) -> str:
-        """Panel-driven formatter: uses current precision + axis prefix on projections."""
+        """Panel-driven formatter: axis prefix on projections, no extent tag.
+
+        The MIN / MAX distinction is communicated by the side-panel
+        radios — keeping it out of the 3D label reduces visual noise
+        on screen. *extreme* is retained in the signature so existing
+        callers don't have to change.
+        """
         self._ensure_measurement_panel_state()
         formatted = MeasurementPanel.format_distance(
             value_mm, self._measurement_panel_precision,

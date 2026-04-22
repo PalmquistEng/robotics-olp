@@ -263,8 +263,15 @@ class OccViewerMeasurementAngleMixin:
             -sin_te * u[1] + cos_te * v[1],
             -sin_te * u[2] + cos_te * v[2],
         )
-        tail_start = gp_Vec(-tangent_start[0], -tangent_start[1], -tangent_start[2])
-        tail_end = gp_Vec(tangent_end[0], tangent_end[1], tangent_end[2])
+        # Conventional drawing style: arrow tips sit on the arc endpoints
+        # and *point outward* along the arc tangent (away from the arc
+        # interior), with the bodies extending *into* the arc. The arrow
+        # builder lays its body from ``tip`` along ``+tail_dir``, so we
+        # hand it the into-arc tangent at each endpoint — +tangent at
+        # theta_start (CCW points into the sweep) and -tangent at
+        # theta_end (CCW points past the sweep, so we negate).
+        tail_start = gp_Vec(tangent_start[0], tangent_start[1], tangent_start[2])
+        tail_end = gp_Vec(-tangent_end[0], -tangent_end[1], -tangent_end[2])
 
         half_theta = 0.5 * (theta_start + theta_end)
         cos_h = math.cos(half_theta)
@@ -419,7 +426,12 @@ class OccViewerMeasurementAngleMixin:
             if along_len > gap_mm:
                 start_a = back(hint_f, gap_mm)
                 if jog_len < 1e-9:
-                    end_a = back(line_pt, -overshoot_mm)
+                    # Coplanar: the extension travels toward apex along
+                    # ``-d`` and reaches ``arc_pt = line_pt``. To land
+                    # *past* the arrow tip (drawing convention) we
+                    # continue in the same direction — i.e. ``arc_pt``
+                    # nudged further toward apex by ``overshoot_mm``.
+                    end_a = back(line_pt, overshoot_mm)
                 else:
                     end_a = line_pt
                 emit(start_a, end_a)

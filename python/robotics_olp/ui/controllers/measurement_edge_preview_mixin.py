@@ -202,16 +202,16 @@ class MeasurementEdgePreviewMixin:
     def _format_edge_preview_label(
         kind: MeasurementType, value_mm: float, decimals: int,
     ) -> str:
-        """3D-viewer label prefix + number. Matches the panel's headline string.
+        """3D-viewer label prefix + number.
 
-        ``LENGTH`` → ``"Length 12.34 mm"``; ``RADIUS`` →
-        ``"R 12.34 mm"``; ``DIAMETER`` → ``"Ø 24.68 mm"``. The body
-        uses :meth:`MeasurementPanel.format_distance` so precision
-        stays in sync with the side panel.
+        ``LENGTH`` → ``"12.34 mm"`` (no prefix — the panel's Selection
+        block already tells the user it's an edge length, so repeating
+        it in 3D is noise).
+        ``RADIUS`` → ``"R 12.34 mm"``; ``DIAMETER`` → ``"Ø 24.68 mm"``
+        (kept — ``R`` vs ``Ø`` is the sole visual cue for arc vs
+        closed circle at a glance).
         """
         formatted = MeasurementPanel.format_distance(value_mm, decimals)
-        if kind == MeasurementType.LENGTH:
-            return f"Length {formatted}"
         if kind == MeasurementType.RADIUS:
             return f"R {formatted}"
         if kind == MeasurementType.DIAMETER:

@@ -42,6 +42,8 @@ from PySide6.QtWidgets import (
 from robotics_olp.domain.model.measurement import MeasurementMethod, MeasurementType
 from robotics_olp.ui.widgets.measurement_panel_state import (
     ANGLE_METHOD_ORDER,
+    DISTANCE_EXTREME_LABELS,
+    DISTANCE_EXTREME_ORDER,
     METHOD_LABELS,
     METHOD_ORDER,
     PRECISION_OPTIONS,
@@ -68,7 +70,8 @@ class MeasurementPanel(QWidget):
 
     clear_requested = Signal()
     pin_requested = Signal()
-    method_changed = Signal(object)          # MeasurementMethod
+    method_changed = Signal(object)          # MeasurementMethod (projection or angle min/max)
+    extreme_changed = Signal(object)         # MeasurementMethod (MIN / MAX) for distance
     precision_changed = Signal(int)          # decimals (0-8)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -232,8 +235,34 @@ class MeasurementPanel(QWidget):
         mode_row_layout.addStretch(1)
         self._mode_widget = mode_row
 
+        # Extreme row (Minimum / Maximum) — only shown for edge-
+        # involving distance dims. Uses its own QButtonGroup + signal
+        # so it doesn't fight the projection (X/Y/Z/3D) or angle
+        # (Min/Max) radios that live in ``_mode_group``.
+        self._extreme_group = QButtonGroup(self)
+        self._extreme_group.setExclusive(True)
+        self._extreme_buttons: dict[MeasurementMethod, QRadioButton] = {}
+        extreme_row = QWidget()
+        extreme_row_layout = QHBoxLayout(extreme_row)
+        extreme_row_layout.setContentsMargins(0, 0, 0, 0)
+        extreme_row_layout.setSpacing(6)
+        extreme_label = QLabel("Extent:")
+        extreme_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+        extreme_row_layout.addWidget(extreme_label)
+        for extreme in DISTANCE_EXTREME_ORDER:
+            rb = QRadioButton(DISTANCE_EXTREME_LABELS[extreme])
+            rb.toggled.connect(self._make_extreme_handler(extreme))
+            self._extreme_group.addButton(rb)
+            self._extreme_buttons[extreme] = rb
+            extreme_row_layout.addWidget(rb)
+        extreme_row_layout.addStretch(1)
+        self._extreme_widget = extreme_row
+
         self._dimension_section.add_spanning_widget(self._dimension_distance)
         self._dimension_section.add_spanning_widget(self._mode_widget)
+        self._dimension_section.add_spanning_widget(self._extreme_widget)
         root.addWidget(self._dimension_section)
 
     def _build_selection_blocks(self, root: QVBoxLayout) -> None:
@@ -323,6 +352,18 @@ class MeasurementPanel(QWidget):
                 rb.setVisible(is_relevant)
                 rb.setEnabled(is_relevant and method in allowed)
                 rb.setChecked(method == state.active_method)
+
+        # Extent row (Minimum / Maximum). Only visible for edge-
+        # involving two-anchor DISTANCE dims; hidden for LENGTH /
+        # RADIUS / DIAMETER / ANGLE and for vertex-only distances.
+        show_extreme = (
+            state.dim_kind == MeasurementType.DISTANCE
+            and state.extreme_available
+        )
+        self._extreme_widget.setVisible(show_extreme)
+        if show_extreme:
+            for extreme, rb in self._extreme_buttons.items():
+                rb.setChecked(extreme == state.active_extreme)
 
     def _apply_selections(self, state: MeasurementPanelState) -> None:
         self._selection1_block.set_info(state.selection1, state.precision_decimals)
@@ -423,6 +464,15 @@ class MeasurementPanel(QWidget):
             if method == self._state.active_method:
                 return
             self.method_changed.emit(method)
+        return handler
+
+    def _make_extreme_handler(self, extreme: MeasurementMethod):
+        def handler(checked: bool) -> None:
+            if self._updating or not checked:
+                return
+            if extreme == self._state.active_extreme:
+                return
+            self.extreme_changed.emit(extreme)
         return handler
 
     def _on_precision_changed(self, index: int) -> None:

@@ -74,6 +74,12 @@ class MeasurementPanelState:
     # previews (Mode row hidden, label prefix changes — "Length …",
     # "R …", "Ø …"). ANGLE is min/max selector.
     dim_kind: MeasurementType = MeasurementType.DISTANCE
+    # Distance extreme selector: MIN (default — closest-pair) or MAX
+    # (farthest-pair). Only meaningful for edge-involving distance
+    # dims; for vertex-to-vertex the two answers are identical and the
+    # panel hides the radios via ``extreme_available`` below.
+    active_extreme: MeasurementMethod = MeasurementMethod.MIN
+    extreme_available: bool = False
 
 
 # Radio button order matches the user's UX spec: X, Y, Z, 3D for
@@ -91,6 +97,20 @@ ANGLE_METHOD_ORDER: tuple[MeasurementMethod, ...] = (
     MeasurementMethod.MIN,
     MeasurementMethod.MAX,
 )
+
+# Extreme selector row for edge-involving distance dims. Reuses the
+# MIN / MAX enum values but spells them out in full so the distance
+# row reads as "Minimum / Maximum" rather than the shorter "Min / Max"
+# of the angle row (different row, different visual weight).
+DISTANCE_EXTREME_ORDER: tuple[MeasurementMethod, ...] = (
+    MeasurementMethod.MIN,
+    MeasurementMethod.MAX,
+)
+
+DISTANCE_EXTREME_LABELS: dict[MeasurementMethod, str] = {
+    MeasurementMethod.MIN: "Minimum",
+    MeasurementMethod.MAX: "Maximum",
+}
 
 METHOD_LABELS: dict[MeasurementMethod, str] = {
     MeasurementMethod.PROJECTED_X: "X",
