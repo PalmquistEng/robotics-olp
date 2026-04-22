@@ -73,13 +73,7 @@ class MeasurementCommitMixin:
                 remove(mid)
 
     def _clear_three_point_angle_candidate(self) -> None:
-        """Drop the "promote to 3-point angle" window, if any.
-
-        Called whenever the user takes an action that's incompatible
-        with upgrading the most recent vertex–vertex distance into an
-        angle (Clear / Pin, mode deactivate, committing a different
-        dim, etc.).
-        """
+        """Drop the "promote to 3-point angle" window, if any."""
         if getattr(self, "_three_point_angle_candidate", None) is not None:
             self._three_point_angle_candidate = None
 
@@ -91,14 +85,11 @@ class MeasurementCommitMixin:
         world2: Point3,
         measurement_id: UUID,
     ) -> None:
-        """Record that the just-committed distance is eligible for 3-point upgrade.
+        """Mark the just-committed distance as eligible for 3-point upgrade.
 
-        The candidate is consumed on the next user pick: a point-pick
-        (vertex / POI / face-hit) on a fresh location promotes the
-        distance into a 3-point angle with *ref2*'s world point as the
-        apex; any other pick (or empty click, or panel action) simply
-        clears the window and leaves the distance as a normal
-        committed dim.
+        Consumed on the next point pick (vertex / POI / face-hit): a
+        fresh anchor promotes the distance into a 3-point angle with
+        *ref2* as apex. Any other action clears the window.
         """
         if self._is_point_pick(ref1) and self._is_point_pick(ref2):
             self._three_point_angle_candidate = (
@@ -435,12 +426,19 @@ class MeasurementCommitMixin:
         """Commit a distance dim (drops unpinned predecessors).
 
         Two straight non-parallel line edges and two planar non-parallel
-        faces are routed to the angle path instead — the angle is the
-        more informative readout and the visual differs from a linear
-        dim. Anchor resolution is centralised in
-        :meth:`_anchors_for_method` so commit and later projection
-        switches stay consistent.
+        faces are routed to the angle path instead. Unsupported pairs
+        (point ↔ cylinder, edge ↔ planar face, …) are rejected up-front
+        via :meth:`_classify_measurement_pair` with a status-bar toast.
         """
+        decision = self._classify_measurement_pair(ref1, ref2)
+        if not decision.supported:
+            log.info(
+                "commit rejected: %s (kind1=%s, kind2=%s)",
+                decision.reason,
+                decision.pick_kind1.value, decision.pick_kind2.value,
+            )
+            self._show_measurement_status_toast(decision.reason)
+            return None
         angle_measurement = self._try_commit_angle_measurement(ref1, ref2)
         if angle_measurement is not None:
             return angle_measurement

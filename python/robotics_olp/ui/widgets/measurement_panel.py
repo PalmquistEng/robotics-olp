@@ -70,6 +70,7 @@ class MeasurementPanel(QWidget):
 
     clear_requested = Signal()
     pin_requested = Signal()
+    undo_requested = Signal()
     method_changed = Signal(object)          # MeasurementMethod (projection or angle min/max)
     extreme_changed = Signal(object)         # MeasurementMethod (MIN / MAX) for distance
     precision_changed = Signal(int)          # decimals (0-8)
@@ -131,9 +132,17 @@ class MeasurementPanel(QWidget):
     # ------------------------------------------------------------------
 
     def _build_toolbar(self, root: QVBoxLayout) -> None:
-        """Clear / Pin buttons — symmetrical width based on widest label."""
+        """Undo / Clear / Pin buttons — symmetrical width based on widest label."""
         row = QHBoxLayout()
         row.setSpacing(6)
+
+        self._btn_undo = QPushButton("Undo")
+        self._btn_undo.setToolTip(
+            "Step back one pick — cancel the last selection, re-open the "
+            "previous measurement, or demote a 3-point angle to its 2-point "
+            "distance",
+        )
+        self._btn_undo.clicked.connect(self.undo_requested.emit)
 
         self._btn_clear = QPushButton("Clear")
         self._btn_clear.setToolTip(
@@ -148,19 +157,15 @@ class MeasurementPanel(QWidget):
         )
         self._btn_pin.clicked.connect(self._on_pin_clicked)
 
+        # "Pinned" is the widest label these buttons show; pad for
+        # native chrome so the label isn't tight against the border.
         btn_fm = self._btn_clear.fontMetrics()
-        # "Pinned" is the widest label these two buttons show; pad for
-        # native button chrome so the label is never tight against the
-        # border.
         btn_min_w = max(
-            btn_fm.horizontalAdvance("Clear"),
-            btn_fm.horizontalAdvance("Pinned"),
+            btn_fm.horizontalAdvance(s) for s in ("Undo", "Clear", "Pinned")
         ) + 28
-        self._btn_clear.setMinimumWidth(btn_min_w)
-        self._btn_pin.setMinimumWidth(btn_min_w)
-
-        row.addWidget(self._btn_clear)
-        row.addWidget(self._btn_pin)
+        for btn in (self._btn_undo, self._btn_clear, self._btn_pin):
+            btn.setMinimumWidth(btn_min_w)
+            row.addWidget(btn)
         row.addStretch(1)
         root.addLayout(row)
 
@@ -310,13 +315,16 @@ class MeasurementPanel(QWidget):
         self._btn_pin.setText("Pinned" if state.pinned else "Pin")
 
     def _apply_clear(self, state: MeasurementPanelState) -> None:
-        # Clear button — always clickable when there's *something* to
-        # clear (picks or committed dim); disabled otherwise.
-        clear_enabled = (
+        # Clear + Undo — both are enabled whenever there's something
+        # the user could step back from: picks in flight or a committed
+        # active dim. Clear wipes the active dim; Undo walks back one
+        # step (see ``_on_measurement_panel_undo``).
+        toolbar_enabled = (
             state.has_active_measurement
             or state.selection1 is not None
         )
-        self._btn_clear.setEnabled(clear_enabled)
+        self._btn_clear.setEnabled(toolbar_enabled)
+        self._btn_undo.setEnabled(toolbar_enabled)
 
     def _apply_dimension(self, state: MeasurementPanelState) -> None:
         """Dimension section visibility + headline label + Mode radios."""

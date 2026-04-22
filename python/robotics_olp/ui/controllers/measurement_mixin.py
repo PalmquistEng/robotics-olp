@@ -45,6 +45,9 @@ from robotics_olp.ui.controllers.measurement_anchors_mixin import (
 from robotics_olp.ui.controllers.measurement_commit_mixin import (
     MeasurementCommitMixin,
 )
+from robotics_olp.ui.controllers.measurement_compat_mixin import (
+    MeasurementCompatMixin,
+)
 from robotics_olp.ui.controllers.measurement_hover_mixin import (
     MeasurementHoverMixin,
     _HoverYellowKind,
@@ -57,6 +60,7 @@ log = logging.getLogger(__name__)
 class MeasurementMixin(
     MeasurementHoverMixin,
     MeasurementAnchorsMixin,
+    MeasurementCompatMixin,
     MeasurementCommitMixin,
 ):
     """Measure toolbar: global topology picks, IDLE → FIRST_SELECTED → commit."""

@@ -43,11 +43,15 @@ from robotics_olp.ui.controllers.measurement_panel_actions_mixin import (
 from robotics_olp.ui.controllers.measurement_panel_state_mixin import (
     MeasurementPanelStateMixin,
 )
+from robotics_olp.ui.controllers.measurement_panel_undo_mixin import (
+    MeasurementPanelUndoMixin,
+)
 
 
 class MeasurementPanelMixin(
     MeasurementPanelStateMixin,
     MeasurementPanelActionsMixin,
+    MeasurementPanelUndoMixin,
     MeasurementEdgePreviewMixin,
 ):
     """Drives the side-panel view for measurement mode. See module docstring."""

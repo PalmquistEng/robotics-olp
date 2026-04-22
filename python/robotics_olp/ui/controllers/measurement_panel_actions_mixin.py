@@ -41,6 +41,11 @@ class MeasurementPanelActionsMixin:
         panel.precision_changed.connect(self._on_measurement_panel_precision_changed)
         panel.method_changed.connect(self._on_measurement_panel_method_changed)
         panel.extreme_changed.connect(self._on_measurement_panel_extreme_changed)
+        # Undo is wired separately by :class:`MeasurementPanelUndoMixin`
+        # so the step-back logic lives in its own module.
+        connect_undo = getattr(self, "_connect_measurement_panel_undo", None)
+        if connect_undo is not None:
+            connect_undo(panel)
 
     def _set_measurement_panel_mode(self, active: bool) -> None:
         """Swap the left-bottom panel and refresh.
