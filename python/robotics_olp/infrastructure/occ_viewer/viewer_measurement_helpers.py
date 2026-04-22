@@ -22,7 +22,7 @@ from typing import Any
 
 from OCC.Core.Addons import Font_FontAspect_Bold
 from OCC.Core.AIS import AIS_Shaded, AIS_Shape, AIS_WireFrame
-from OCC.Core.Aspect import Aspect_TOL_SOLID
+from OCC.Core.Aspect import Aspect_TOL_DOTDASH, Aspect_TOL_SOLID
 from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepBuilderAPI import (
     BRepBuilderAPI_MakeEdge,
@@ -208,18 +208,6 @@ def _dim_endpoints(
     return e1, e2  # type: ignore[return-value]
 
 
-def _projected_distance_mm(
-    p1: Point3, p2: Point3, method: MeasurementMethod,
-) -> float:
-    axis = _AXIS_BY_METHOD.get(method)
-    if axis is None:
-        dx = float(p2[0]) - float(p1[0])
-        dy = float(p2[1]) - float(p1[1])
-        dz = float(p2[2]) - float(p1[2])
-        return (dx * dx + dy * dy + dz * dz) ** 0.5
-    return abs(float(p2[axis]) - float(p1[axis]))
-
-
 def _axis_direction(method: MeasurementMethod) -> gp_Vec | None:
     """Unit world-space direction for the projection axis (``None`` for FREE).
 
@@ -333,9 +321,13 @@ def _build_single_arrow_compound(
     return comp
 
 
-def _make_wire_ais(
-    shape: TopoDS_Compound, color: Quantity_Color, width_px: float,
+def _styled_wire_ais(
+    shape: TopoDS_Compound,
+    color: Quantity_Color,
+    width_px: float,
+    line_type: int,
 ) -> AIS_Shape:
+    """Wire-mode AIS with a specific ``Aspect_TOL_*`` line pattern."""
     ais = AIS_Shape(shape)
     try:
         ais.SetDisplayMode(AIS_WireFrame)
@@ -346,7 +338,7 @@ def _make_wire_ais(
     except (TypeError, RuntimeError):
         pass
     drawer = ais.Attributes()
-    la = Prs3d_LineAspect(color, Aspect_TOL_SOLID, float(width_px))
+    la = Prs3d_LineAspect(color, line_type, float(width_px))
     drawer.SetWireAspect(la)
     drawer.SetLineAspect(la)
     try:
@@ -359,6 +351,19 @@ def _make_wire_ais(
         pass
     ais.SetColor(color)
     return ais
+
+
+def _make_wire_ais(
+    shape: TopoDS_Compound, color: Quantity_Color, width_px: float,
+) -> AIS_Shape:
+    return _styled_wire_ais(shape, color, width_px, Aspect_TOL_SOLID)
+
+
+def _make_dotdash_wire_ais(
+    shape: TopoDS_Compound, color: Quantity_Color, width_px: float,
+) -> AIS_Shape:
+    """Dot-dash wire AIS (drafting-style center lines for axis-to-axis dims)."""
+    return _styled_wire_ais(shape, color, width_px, Aspect_TOL_DOTDASH)
 
 
 def _make_shaded_ais(shape: TopoDS_Compound, color: Quantity_Color) -> AIS_Shape:

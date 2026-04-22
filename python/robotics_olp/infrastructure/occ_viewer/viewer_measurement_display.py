@@ -317,25 +317,6 @@ class OccViewerMeasurementDisplayMixin(
         except (TypeError, RuntimeError):
             pass
 
-    def cycle_measurement_projection(
-        self, measurement_id: UUID,
-    ) -> MeasurementMethod | None:
-        """Advance *measurement_id* through FREE → X → Y → Z → FREE."""
-        entry = self._ensure_measurement_displays().get(measurement_id)
-        if entry is None:
-            return None
-        cycle = (
-            MeasurementMethod.FREE,
-            MeasurementMethod.PROJECTED_X,
-            MeasurementMethod.PROJECTED_Y,
-            MeasurementMethod.PROJECTED_Z,
-        )
-        try:
-            idx = cycle.index(entry.method)
-        except ValueError:
-            idx = -1
-        return cycle[(idx + 1) % len(cycle)]
-
     def measurement_method(
         self, measurement_id: UUID,
     ) -> MeasurementMethod | None:

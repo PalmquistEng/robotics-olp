@@ -94,49 +94,67 @@ def line_angle_info(
         return None
     p1_on, d1 = data1
     p2_on, d2 = data2
+    return line_angle_info_from_rays(
+        (float(p1_on[0]), float(p1_on[1]), float(p1_on[2])),
+        (float(d1[0]), float(d1[1]), float(d1[2])),
+        pick1_hint_world,
+        (float(p2_on[0]), float(p2_on[1]), float(p2_on[2])),
+        (float(d2[0]), float(d2[1]), float(d2[2])),
+        pick2_hint_world,
+    )
 
-    dot = float(np.dot(d1, d2))
-    abs_dot = min(1.0, abs(dot))
-    angle = float(np.arccos(abs_dot))  # [0, π/2]
-    if angle < _PARALLEL_TOL_RAD:
+
+def line_angle_info_from_rays(
+    p1_on: Point3,
+    dir1: Point3,
+    pick1_hint_world: Point3,
+    p2_on: Point3,
+    dir2: Point3,
+    pick2_hint_world: Point3,
+    parallel_tol_rad: float = _PARALLEL_TOL_RAD,
+) -> LineAngleInfo | None:
+    """Angle + arc geometry for two world-space rays (``p_on`` + ``dir``).
+
+    Used directly for plane-to-plane angles (where the "ray" is a plane's
+    pick point + outward normal) and, via :func:`line_angle_info`, for
+    line-edge vs line-edge angles. Inputs need not be unit vectors; they
+    are renormalised here.
+    """
+    d1 = np.asarray(dir1, dtype=np.float64)
+    d2 = np.asarray(dir2, dtype=np.float64)
+    d1_len = float(np.linalg.norm(d1))
+    d2_len = float(np.linalg.norm(d2))
+    if d1_len < 1e-12 or d2_len < 1e-12:
+        return None
+    d1 /= d1_len
+    d2 /= d2_len
+    abs_dot = min(1.0, abs(float(np.dot(d1, d2))))
+    if float(np.arccos(abs_dot)) < parallel_tol_rad:
         return None
 
-    apex_info = _lines_apex(p1_on, d1, p2_on, d2)
+    p1_np = np.asarray(p1_on, dtype=np.float64)
+    p2_np = np.asarray(p2_on, dtype=np.float64)
+    apex_info = _lines_apex(p1_np, d1, p2_np, d2)
     if apex_info is None:
         return None
     foot1_np, foot2_np, apex_np = apex_info
 
-    # Orient dir1 / dir2 toward their respective picks so the arc sweeps
-    # "into" the picked geometry (not away from it).
     hint1 = np.asarray(pick1_hint_world, dtype=np.float64)
     hint2 = np.asarray(pick2_hint_world, dtype=np.float64)
-    dir1 = d1 if float(np.dot(hint1 - apex_np, d1)) >= 0.0 else -d1
-    dir2 = d2 if float(np.dot(hint2 - apex_np, d2)) >= 0.0 else -d2
+    d1o = d1 if float(np.dot(hint1 - apex_np, d1)) >= 0.0 else -d1
+    d2o = d2 if float(np.dot(hint2 - apex_np, d2)) >= 0.0 else -d2
 
-    # Plane normal from the oriented directions. If the orientation flipped
-    # one vector we want the normal that matches the rendered arc's
-    # left-handed / right-handed convention; for rendering we only need a
-    # consistent unit vector perpendicular to both.
-    normal_raw = np.cross(dir1, dir2)
+    normal_raw = np.cross(d1o, d2o)
     n_len = float(np.linalg.norm(normal_raw))
     if n_len < 1e-12:
-        # Oriented vectors ended up anti-parallel (edge case of the
-        # orientation flip). Use the original cross — guaranteed non-zero
-        # because we already filtered out parallel lines.
         normal_raw = np.cross(d1, d2)
         n_len = float(np.linalg.norm(normal_raw))
         if n_len < 1e-12:
             return None
     normal = normal_raw / n_len
 
-    # Ray-to-ray angle in the plane, using the pick-oriented directions.
-    # This is the "short way" sector between dir1 and dir2 (∈ (0, π) for
-    # non-parallel lines), which is what the user reads as MIN. MAX is the
-    # complementary reflex sector going the long way round the apex, so the
-    # two always sum to a full turn.
-    oriented_dot = float(np.dot(dir1, dir2))
-    oriented_dot = max(-1.0, min(1.0, oriented_dot))
-    oriented_angle = float(np.arccos(oriented_dot))  # [0, π]
+    oriented_dot = max(-1.0, min(1.0, float(np.dot(d1o, d2o))))
+    oriented_angle = float(np.arccos(oriented_dot))
     angle_min = oriented_angle
     angle_max = 2.0 * np.pi - oriented_angle
 
@@ -144,8 +162,8 @@ def line_angle_info(
         apex=(float(apex_np[0]), float(apex_np[1]), float(apex_np[2])),
         foot1=(float(foot1_np[0]), float(foot1_np[1]), float(foot1_np[2])),
         foot2=(float(foot2_np[0]), float(foot2_np[1]), float(foot2_np[2])),
-        dir1=(float(dir1[0]), float(dir1[1]), float(dir1[2])),
-        dir2=(float(dir2[0]), float(dir2[1]), float(dir2[2])),
+        dir1=(float(d1o[0]), float(d1o[1]), float(d1o[2])),
+        dir2=(float(d2o[0]), float(d2o[1]), float(d2o[2])),
         normal=(float(normal[0]), float(normal[1]), float(normal[2])),
         angle_min_rad=angle_min,
         angle_max_rad=angle_max,

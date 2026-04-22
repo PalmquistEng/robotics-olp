@@ -17,8 +17,12 @@ A third entry point, :func:`nearest_point_on_edge_by_axis`, powers the
 projection-aware anchor slide used when the user switches the measurement
 mode from 3D to X / Y / Z.
 
-The heavy-lift algorithms live in :mod:`edge_nearest_point`; this module is
-the public domain API.
+:func:`farthest_point_on_edge` / :func:`farthest_point_on_edge_by_axis` /
+:func:`farthest_pair_on_edges` are the MAX counterparts used by the
+"Minimum / Maximum" distance selector on edge-involving dims.
+
+The heavy-lift algorithms live in :mod:`edge_nearest_point` and
+:mod:`edge_farthest_point`; this module is the public domain API.
 """
 
 from __future__ import annotations
@@ -32,7 +36,6 @@ from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.brep_model import CurveType, Edge
 from robotics_olp.domain.services.edge_farthest_point import (
     farthest_pair_on_polylines,
-    farthest_pair_on_polylines_by_axis,
     farthest_point_on_circular_edge,
     farthest_point_on_circular_edge_by_axis,
     farthest_point_on_polyline,
@@ -274,6 +277,23 @@ def _is_analytic_circle(edge: Edge) -> bool:
     )
 
 
+def _farthest_on_edge_helper(
+    edge: Edge, target: Point3, mat: np.ndarray,
+) -> Point3 | None:
+    """Dispatch to analytic (circles) or polyline (lines / freeform).
+
+    Caller is responsible for the polyline-length guard and matrix
+    resolution; this helper assumes *mat* is a real 4×4 and *edge*
+    has a non-degenerate polyline so the brute-force fallback always
+    has something to sweep.
+    """
+    if _is_analytic_circle(edge):
+        analytic = farthest_point_on_circular_edge(edge, target, mat)
+        if analytic is not None:
+            return analytic
+    return farthest_point_on_polyline(edge.polyline, target, mat)
+
+
 def farthest_point_on_edge(
     edge: Edge,
     target_world: Point3,
@@ -289,13 +309,9 @@ def farthest_point_on_edge(
     """
     if edge.polyline is None or len(edge.polyline) < 2:
         return None
-    mat = ensure_matrix(instance_world_matrix)
-    if _is_analytic_circle(edge):
-        analytic = farthest_point_on_circular_edge(edge, target_world, mat)
-        if analytic is not None:
-            return analytic
-        # Degenerate (target on axis) → fall through to polyline.
-    return farthest_point_on_polyline(edge.polyline, target_world, mat)
+    return _farthest_on_edge_helper(
+        edge, target_world, ensure_matrix(instance_world_matrix),
+    )
 
 
 def farthest_point_on_edge_by_axis(
@@ -319,29 +335,6 @@ def farthest_point_on_edge_by_axis(
     return farthest_point_on_polyline_by_axis(
         edge.polyline, target_world, axis, mat,
     )
-
-
-def _farthest_on_edge_helper(
-    edge: Edge, target: Point3, mat: np.ndarray,
-) -> Point3 | None:
-    """Dispatch to analytic (circles) or polyline (lines / freeform)."""
-    if _is_analytic_circle(edge):
-        analytic = farthest_point_on_circular_edge(edge, target, mat)
-        if analytic is not None:
-            return analytic
-    return farthest_point_on_polyline(edge.polyline, target, mat)
-
-
-def _farthest_on_edge_by_axis_helper(
-    edge: Edge, target: Point3, axis: int, mat: np.ndarray,
-) -> Point3 | None:
-    if _is_analytic_circle(edge):
-        analytic = farthest_point_on_circular_edge_by_axis(
-            edge, target, axis, mat,
-        )
-        if analytic is not None:
-            return analytic
-    return farthest_point_on_polyline_by_axis(edge.polyline, target, axis, mat)
 
 
 def farthest_pair_on_edges(
@@ -389,50 +382,6 @@ def farthest_pair_on_edges(
         if moved < 1e-12:
             break
     return (pa, pb)
-
-
-def farthest_pair_on_edges_by_axis(
-    edge_a: Edge,
-    edge_b: Edge,
-    axis: int,
-    mat_a: np.ndarray | None,
-    mat_b: np.ndarray | None,
-) -> tuple[Point3, Point3] | None:
-    """Farthest pair between two edges maximising ``|a[axis] - b[axis]|``.
-
-    The optimum pair always sits at the *signed* axial extremes of the
-    two edges — one at its axial min, the other at its axial max. We
-    extract each signed extreme by reusing the single-edge axial-
-    farthest helper with large ``±`` axial targets (analytic for
-    circles, polyline sweep otherwise), then return whichever diagonal
-    has the bigger axial span. Replaces an older ping-pong refinement
-    that could settle on a local max when the two axial sweeps overlap.
-    """
-    if axis not in (0, 1, 2):
-        return None
-    if (
-        edge_a.polyline is None or len(edge_a.polyline) < 2
-        or edge_b.polyline is None or len(edge_b.polyline) < 2
-    ):
-        return None
-    m_a = ensure_matrix(mat_a)
-    m_b = ensure_matrix(mat_b)
-    big = 1e9
-    t_lo_l = [0.0, 0.0, 0.0]
-    t_hi_l = [0.0, 0.0, 0.0]
-    t_lo_l[axis] = -big
-    t_hi_l[axis] = big
-    t_lo: Point3 = (t_lo_l[0], t_lo_l[1], t_lo_l[2])
-    t_hi: Point3 = (t_hi_l[0], t_hi_l[1], t_hi_l[2])
-    a_hi = _farthest_on_edge_by_axis_helper(edge_a, t_lo, axis, m_a)
-    a_lo = _farthest_on_edge_by_axis_helper(edge_a, t_hi, axis, m_a)
-    b_hi = _farthest_on_edge_by_axis_helper(edge_b, t_lo, axis, m_b)
-    b_lo = _farthest_on_edge_by_axis_helper(edge_b, t_hi, axis, m_b)
-    if a_hi is None or a_lo is None or b_hi is None or b_lo is None:
-        return None
-    d1 = abs(a_hi[axis] - b_lo[axis])
-    d2 = abs(b_hi[axis] - a_lo[axis])
-    return (a_hi, b_lo) if d1 >= d2 else (a_lo, b_hi)
 
 
 def _dist(a: Point3, b: Point3) -> float:

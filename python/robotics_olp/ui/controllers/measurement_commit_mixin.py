@@ -21,7 +21,8 @@ from robotics_olp.domain.model.measurement import (
     MeasurementUnit,
     MeasurementValue,
 )
-from robotics_olp.domain.model.selection import PickResult
+from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.ui.controllers.measurement_face_anchors import is_planar_face
 
 log = logging.getLogger(__name__)
 
@@ -123,15 +124,22 @@ class MeasurementCommitMixin:
     def _try_commit_angle_measurement(
         self, ref1: PickResult, ref2: PickResult,
     ) -> Measurement | None:
-        """If *ref1* and *ref2* are both straight non-parallel line edges,
-        commit an angle.
+        """Commit an ANGLE dim when the pair qualifies.
 
-        Returns the new :class:`Measurement` on success or ``None`` if
-        the pair doesn't qualify (caller falls back to the distance
-        pipeline). The non-parallel check lives in the domain helper —
-        it returns ``None`` for both "not two straight lines" and
-        "parallel within tolerance", which is exactly what we want.
+        Tried in order: two straight non-parallel line edges (arc between
+        the lines); two planar FACE picks with non-parallel normals
+        (dihedral-style angle between the faces). Returns ``None`` for
+        any other pair so the caller falls back to the distance pipeline.
         """
+        line_angle = self._try_commit_line_line_angle(ref1, ref2)
+        if line_angle is not None:
+            return line_angle
+        return self._try_commit_face_face_angle(ref1, ref2)
+
+    def _try_commit_line_line_angle(
+        self, ref1: PickResult, ref2: PickResult,
+    ) -> Measurement | None:
+        """Angle path for two straight-line edge picks."""
         resolved1 = self._resolve_edge_for_pick(ref1)
         resolved2 = self._resolve_edge_for_pick(ref2)
         if resolved1 is None or resolved2 is None:
@@ -147,30 +155,60 @@ class MeasurementCommitMixin:
         hint2 = self._edge_seed_world_point(ref2)
         if hint1 is None or hint2 is None:
             return None
-
         from robotics_olp.domain.services.line_angle import line_angle_info
         info = line_angle_info(edge1, mat1, hint1, edge2, mat2, hint2)
         if info is None:
             return None
+        return self._commit_angle_measurement(ref1, ref2, info, hint1, hint2)
 
+    def _try_commit_face_face_angle(
+        self, ref1: PickResult, ref2: PickResult,
+    ) -> Measurement | None:
+        """Angle path for two planar FACE picks with non-parallel normals.
+
+        The arc visual reuses :meth:`_commit_angle_measurement`: each
+        plane contributes a pick-point + outward-normal ray,
+        :func:`plane_angle_info` resolves the apex, and the user's
+        clicks double as extension-line anchors.
+        """
+        if ref1.mode != PickMode.FACE or ref2.mode != PickMode.FACE:
+            return None
+        face1 = self._face_surface_world(ref1)
+        face2 = self._face_surface_world(ref2)
+        if not (is_planar_face(face1) and is_planar_face(face2)):
+            return None
+        inst1 = self._find_instance(ref1.instance_id)
+        inst2 = self._find_instance(ref2.instance_id)
+        if inst1 is None or inst2 is None:
+            return None
+        hint1 = self._pick_anchor_world(inst1, ref1)
+        hint2 = self._pick_anchor_world(inst2, ref2)
+        if (
+            hint1 is None or hint2 is None
+            or face1 is None or face2 is None
+            or face1.plane_normal is None or face2.plane_normal is None
+        ):
+            return None
+        from robotics_olp.domain.services.face_measurement import plane_angle_info
+        info = plane_angle_info(
+            hint1, face1.plane_normal, hint2, face2.plane_normal,
+        )
+        if info is None:
+            return None
         return self._commit_angle_measurement(ref1, ref2, info, hint1, hint2)
 
     def _commit_angle_measurement(
         self,
         ref1: PickResult,
         ref2: PickResult,
-        info: "LineAngleInfo",  # noqa: F821 — string-annotated to avoid top-level cycle
+        info: "LineAngleInfo",  # noqa: F821 — string annotation avoids top-level cycle
         hint1_world: Point3,
         hint2_world: Point3,
     ) -> Measurement | None:
-        """Create the ANGLE :class:`Measurement` and hand the visual to the viewer.
+        """Commit an ANGLE dim and hand the visual to the viewer.
 
-        Mirrors the distance commit path's teardown / pin-clear
-        semantics so angle and distance dims interoperate cleanly
-        (e.g. a live edge preview is torn down, a previous unpinned
-        dim is replaced). Stores both the MIN and MAX values on the
-        Measurement so the panel can switch between them without
-        re-computing the geometry.
+        Mirrors the distance commit path's teardown / pin-clear. Stores
+        MIN + MAX so the panel radios don't re-run the geometry.
         """
         tear_preview = getattr(self, "_tear_down_edge_preview", None)
         if tear_preview is not None:
@@ -242,14 +280,10 @@ class MeasurementCommitMixin:
         """Upgrade the most-recent vertex–vertex distance into a 3-point angle.
 
         Consumes ``_three_point_angle_candidate`` (cleared either way):
-
-        * **Upgrade succeeds** — the stored distance is removed and a
-          fresh 3-point angle dim is committed with the stored picks
-          as the outer legs and the second stored pick as the apex.
-          Returns ``True`` so the pick handler skips the normal
-          first-pick flow.
-        * **Upgrade rejected** — candidate is cleared and the caller
-          falls through to standard single-pick handling.
+        on success the stored distance is removed and a fresh 3-point
+        angle dim is committed (outer legs = stored picks, apex = 2nd
+        stored pick). On failure the caller falls through to the normal
+        single-pick flow.
         """
         candidate = getattr(self, "_three_point_angle_candidate", None)
         # Always consume the window: a non-upgrading pick still means
@@ -320,16 +354,12 @@ class MeasurementCommitMixin:
         world3: Point3,
         info: "LineAngleInfo",  # noqa: F821
     ) -> Measurement | None:
-        """Commit a 3-anchor angle dim with *ref_apex* as the vertex of the angle.
+        """Commit a 3-anchor angle dim with *ref_apex* as the vertex.
 
         Mirrors :meth:`_commit_angle_measurement` but stores all three
-        anchors (``ref1`` / ``ref_apex`` / ``ref3`` → model ``ref1`` /
-        ``ref2`` / ``ref3``) and uses the vertex world points
-        themselves as the viewer's "hints". Because ``info.foot1 ==
-        info.foot2 == apex`` for the coplanar-three-point case, the
-        viewer's existing angle-extension pass will draw a support
-        line from each outer vertex toward the arc endpoint — no new
-        visual code needed.
+        anchors; the vertex world points double as the viewer's hints,
+        and ``info.foot1 == info.foot2 == apex`` drives the existing
+        along-leg support-line pass.
         """
         tear_preview = getattr(self, "_tear_down_edge_preview", None)
         if tear_preview is not None:
@@ -402,28 +432,18 @@ class MeasurementCommitMixin:
     def _commit_distance_measurement(
         self, ref1: PickResult, ref2: PickResult,
     ) -> Measurement | None:
-        """Resolve world anchors, compute distance, store
-        :class:`Measurement`, draw dimension.
+        """Commit a distance dim (drops unpinned predecessors).
 
-        Enforces the "one measurement on screen at a time" policy:
-        before committing the new dimension we drop **all** previously
-        committed measurements that aren't pinned (domain dict + viewer
-        displays).
-
-        Two straight non-parallel line edges are routed to the angle
-        path instead — for that case the angle is a more informative
-        readout than the 3D closest-pair distance, and the visual
-        (arc-with-arrows) differs from a linear dimension.
+        Two straight non-parallel line edges and two planar non-parallel
+        faces are routed to the angle path instead — the angle is the
+        more informative readout and the visual differs from a linear
+        dim. Anchor resolution is centralised in
+        :meth:`_anchors_for_method` so commit and later projection
+        switches stay consistent.
         """
         angle_measurement = self._try_commit_angle_measurement(ref1, ref2)
         if angle_measurement is not None:
             return angle_measurement
-        # All anchor resolution (fixed picks + edge-nearest-point +
-        # edge↔edge ping-pong) is delegated to :meth:`_anchors_for_method`
-        # so the commit path and the later projection-change path
-        # produce identical anchors for the same method. Commit always
-        # starts in FREE mode; projection is changed afterwards via the
-        # panel radios.
         anchors = self._anchors_for_method(ref1, ref2, MeasurementMethod.FREE)
         if anchors is None:
             log.info(
@@ -467,11 +487,11 @@ class MeasurementCommitMixin:
         label = self._format_distance_mm(dist_mm)
         anchors_list: list[tuple[PickResult, Point3]] = [(ref1, w1), (ref2, w2)]
         self._viewer.add_distance_measurement(m.id, w1, w2, label, anchors_list)
+        self._maybe_add_axis_center_lines(m.id, ref1, ref2)
         log.info("Measurement committed: %s = %s", m.id, label)
-        # Open the "promote to 3-point angle" window when both picks
-        # are point-anchors (vertex / POI / face-hit). A follow-up
-        # point-pick elsewhere will replace this distance with an
-        # angle dim instead of starting a brand-new measurement.
+        # Open the 3-point-angle upgrade window when both picks are
+        # point-anchors (vertex / POI / face-hit). A follow-up point
+        # pick elsewhere then replaces this distance with the angle.
         self._set_three_point_angle_candidate_if_applicable(ref1, w1, ref2, w2, m.id)
         on_committed = getattr(self, "_on_measurement_committed", None)
         if on_committed is not None:

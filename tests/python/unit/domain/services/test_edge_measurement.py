@@ -253,7 +253,11 @@ class TestEdgePreviewInfoRejections:
                     curve_type=CurveType.LINE)
         assert edge_preview_info(edge, None) is None
 
-    def test_circle_without_radius_returns_none(self):
+    def test_circle_without_radius_falls_back_to_length_preview(self):
+        # A CIRCLE classification without a usable radius shouldn't
+        # disable the preview entirely — we can still report the
+        # polyline length, so the user at least sees *something* in
+        # the panel instead of a silent no-op selection.
         edge = Edge(
             occ_index=0,
             polyline=_tessellate_circle_xy((0.0, 0.0, 0.0), 1.0),
@@ -263,7 +267,11 @@ class TestEdgePreviewInfoRejections:
             circle_center=(0.0, 0.0, 0.0),
             circle_normal=(0.0, 0.0, 1.0),
         )
-        assert edge_preview_info(edge, None) is None
+        info = edge_preview_info(edge, None)
+        assert info is not None
+        assert info.kind == EdgePreviewKind.FREEFORM
+        assert math.isclose(info.length_mm, 2.0 * math.pi, abs_tol=1e-9)
+        assert info.radius_mm is None
 
 
 class TestEdgePreviewInfoFreeform:

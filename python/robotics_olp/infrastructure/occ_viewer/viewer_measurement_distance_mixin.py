@@ -27,6 +27,7 @@ from robotics_olp.infrastructure.occ_viewer.viewer_measurement_helpers import (
     _DimensionDisplay,
     _axis_direction,
     _build_line_compound,
+    _make_dotdash_wire_ais,
     _make_shaded_ais,
     _make_wire_ais,
     _push_to_topmost,
@@ -126,6 +127,56 @@ class OccViewerMeasurementDistanceMixin:
         # so the momentary black flash is invisible in practice.
         if entry.anchors:
             self._rebuild_anchor_overlays_for(entry, active=False)
+        try:
+            ctx.UpdateCurrentViewer()
+        except (TypeError, RuntimeError):
+            pass
+
+    def add_measurement_center_lines(
+        self,
+        measurement_id: UUID,
+        segments: list[tuple[Point3, Point3]],
+    ) -> None:
+        """Attach dot-dash center lines to *measurement_id* (e.g. axis-to-axis).
+
+        Each segment is a pair of world points; they render as thin
+        dot-dash wires in the extension-line color and are torn down
+        with the rest of the dim on ``remove_measurement`` /
+        ``clear_measurements`` via ``entry.extra_ais``. No-op when the
+        measurement id is unknown or *segments* is empty.
+        """
+        if not segments:
+            return
+        displays = self._ensure_measurement_displays()
+        entry = displays.get(measurement_id)
+        if entry is None:
+            return
+        ctx = self._viewport.context
+        h: ViewerHighlightConfig = self._highlight
+        color_q = rgba_to_quantity_color(h.measurement_dim_extension_line_color)
+        width = float(h.measurement_dim_extension_line_px)
+        for a, b in segments:
+            dx = float(b[0]) - float(a[0])
+            dy = float(b[1]) - float(a[1])
+            dz = float(b[2]) - float(a[2])
+            if (dx * dx + dy * dy + dz * dz) < 1e-12:
+                continue
+            shape = _build_line_compound(
+                gp_Pnt(float(a[0]), float(a[1]), float(a[2])),
+                gp_Pnt(float(b[0]), float(b[1]), float(b[2])),
+            )
+            ais = _make_dotdash_wire_ais(shape, color_q, width)
+            try:
+                ctx.Display(ais, False)
+            except (TypeError, RuntimeError, AttributeError):
+                log.debug("center line Display failed", exc_info=True)
+                continue
+            try:
+                ctx.Deactivate(ais)
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+            _push_to_topmost(ctx, ais)
+            entry.extra_ais.append(ais)
         try:
             ctx.UpdateCurrentViewer()
         except (TypeError, RuntimeError):

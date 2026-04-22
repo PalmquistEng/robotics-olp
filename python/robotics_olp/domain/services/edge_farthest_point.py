@@ -101,36 +101,6 @@ def farthest_pair_on_polylines(
     )
 
 
-def farthest_pair_on_polylines_by_axis(
-    polyline_a: list[Point3], polyline_b: list[Point3], axis: int,
-    mat_a: np.ndarray, mat_b: np.ndarray,
-) -> tuple[Point3, Point3] | None:
-    """Vertex pair maximising ``|a[axis] - b[axis]|`` (ties → min 3D)."""
-    if not polyline_a or not polyline_b:
-        return None
-    aw = [np.asarray(transform(p, mat_a), dtype=np.float64) for p in polyline_a]
-    bw = [np.asarray(transform(p, mat_b), dtype=np.float64) for p in polyline_b]
-    best: tuple[np.ndarray, np.ndarray] | None = None
-    best_axial = -1.0
-    best_3d = float("inf")
-    for a in aw:
-        for b in bw:
-            axial = abs(float(a[axis]) - float(b[axis]))
-            dv = a - b
-            d3 = float(np.dot(dv, dv))
-            if axial > best_axial + 1e-12 or (
-                abs(axial - best_axial) <= 1e-12 and d3 < best_3d
-            ):
-                best_axial, best_3d, best = axial, d3, (a, b)
-    if best is None:
-        return None
-    a, b = best
-    return (
-        (float(a[0]), float(a[1]), float(a[2])),
-        (float(b[0]), float(b[1]), float(b[2])),
-    )
-
-
 # ---------------------------------------------------------------------------
 # Circular-edge analytic farthest-point
 #
