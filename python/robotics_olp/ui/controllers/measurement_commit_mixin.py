@@ -87,9 +87,11 @@ class MeasurementCommitMixin:
     ) -> None:
         """Mark the just-committed distance as eligible for 3-point upgrade.
 
-        Consumed on the next point pick (vertex / POI / face-hit): a
-        fresh anchor promotes the distance into a 3-point angle with
-        *ref2* as apex. Any other action clears the window.
+        Only vertex-or-POI pairs qualify (see :meth:`_is_point_pick`):
+        if either anchor involves an edge or a face, the candidate
+        window is closed and the next click starts a fresh measurement.
+        On an eligible pair, the next vertex / POI pick promotes the
+        distance into a 3-point angle with *ref2* as apex.
         """
         if self._is_point_pick(ref1) and self._is_point_pick(ref2):
             self._three_point_angle_candidate = (

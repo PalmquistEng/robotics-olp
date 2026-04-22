@@ -202,18 +202,61 @@ def test_plane_angle_info_non_unit_normals_renormalised() -> None:
 
 
 def test_plane_angle_info_apex_on_intersection_line() -> None:
-    # Two planes whose normals define an XY common-perpendicular geometry;
-    # the arc apex resolves on their common perpendicular (= intersection
-    # line direction, since the rays both pass through the origin).
+    # Plane 1: x = 1 (normal +X, point (1,0,0)).
+    # Plane 2: y = 1 (normal +Y, point (0,1,0)).
+    # Intersection line: {(1, 1, t)} — direction +Z.
+    # The new in-plane-ray semantics put the arc apex ON this intersection
+    # line (at the specific point both perpendicular rays meet), not at
+    # the origin where the normal-rays used to meet.
     info = plane_angle_info(
-        (1.0, 0.0, 0.0), (1.0, 0.0, 0.0),   # YZ-plane-ish ray through (1,0,0)
-        (0.0, 1.0, 0.0), (0.0, 1.0, 0.0),   # XZ-plane-ish ray through (0,1,0)
+        (1.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0), (0.0, 1.0, 0.0),
     )
     assert info is not None
-    # The two pick points + normals form perpendicular rays whose common
-    # perpendicular midpoint is the origin.
-    assert _vec_approx(info.apex, (0.0, 0.0, 0.0), tol=1e-6)
-    # Angle between the two normals is 90°.
+    assert _vec_approx(info.apex, (1.0, 1.0, 0.0), tol=1e-6)
+    # Perpendicular planes → 90°, regardless of which in-plane ray
+    # orientation wins (MIN is still the short sector between the
+    # oriented rays, which are each perpendicular to the dihedral
+    # edge and in their respective faces).
     assert _approx(math.degrees(info.angle_min_rad), 90.0, tol=1e-6)
-    # Plane normal of the arc (cross of oriented dirs) is ±Z.
+    # The arc plane is perpendicular to the dihedral edge (= ±Z).
     assert abs(info.normal[2]) > 1.0 - _EPS
+
+
+def test_plane_angle_info_extension_dirs_lie_in_each_face() -> None:
+    # Angle between face 1 (x=1, normal +X) and face 2 (y=1, normal +Y).
+    # The LineAngleInfo dirs drive the extension-line rendering — each
+    # must lie *in* its face's plane (dot with that face's normal ≈ 0)
+    # so the drawn extensions run along the surface rather than standing
+    # off it along the normal.
+    info = plane_angle_info(
+        (1.0, 2.0, 0.0), (1.0, 0.0, 0.0),   # pick1 on face 1
+        (3.0, 1.0, 0.0), (0.0, 1.0, 0.0),   # pick2 on face 2
+    )
+    assert info is not None
+    # dir1 ⟂ n1 (lies in face 1 which has normal +X).
+    dot1 = info.dir1[0] * 1.0 + info.dir1[1] * 0.0 + info.dir1[2] * 0.0
+    assert abs(dot1) < 1e-9
+    # dir2 ⟂ n2 (lies in face 2 which has normal +Y).
+    dot2 = info.dir2[0] * 0.0 + info.dir2[1] * 1.0 + info.dir2[2] * 0.0
+    assert abs(dot2) < 1e-9
+
+
+def test_plane_angle_info_apex_sits_on_dihedral_edge_when_picks_offset() -> None:
+    # Picks offset along the dihedral edge (+Z) — with the old normal-ray
+    # semantics the apex would have drifted along the normals and landed
+    # anywhere; with in-plane rays the apex must still sit on the
+    # x=1, y=1 intersection line (foot1 and foot2 both on it, apex at
+    # their midpoint).
+    info = plane_angle_info(
+        (1.0, 0.0, 5.0), (1.0, 0.0, 0.0),
+        (0.0, 1.0, -3.0), (0.0, 1.0, 0.0),
+    )
+    assert info is not None
+    assert _approx(info.apex[0], 1.0, tol=1e-6)
+    assert _approx(info.apex[1], 1.0, tol=1e-6)
+    # Apex Z = midpoint of the two pick Z coords (both foots slid along
+    # the dihedral edge from their respective picks).
+    assert _approx(info.apex[2], 1.0, tol=1e-6)
+    assert _vec_approx(info.foot1, (1.0, 1.0, 5.0), tol=1e-6)
+    assert _vec_approx(info.foot2, (1.0, 1.0, -3.0), tol=1e-6)

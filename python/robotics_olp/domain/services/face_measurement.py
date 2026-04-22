@@ -109,20 +109,59 @@ def plane_angle_info(
     normal2: Point3,
     parallel_tol_rad: float = _PARALLEL_TOL_RAD,
 ) -> LineAngleInfo | None:
-    """Dihedral-style angle between two planes.
+    """Dihedral angle between two planes, with rays lying *in* each face.
 
-    The two planes are modelled as rays: each ray starts at the user's
-    click point on the face and goes along the face's outward normal.
-    :func:`line_angle_info_from_rays` then resolves the apex (common
-    perpendicular midpoint), orients the normals toward the respective
-    picks, and fills in the arc-rendering geometry.
+    The arc rays used for the annotation visual are chosen so each one
+    lies in its face's plane and points perpendicular to the dihedral
+    edge (the line of intersection of the two planes). This mirrors
+    drafting convention: extension lines from each pick run *along*
+    the face surfaces toward the fold rather than standing off them
+    along the normal, and the MIN readout is the interior dihedral
+    (supplement of the angle between the outward normals).
+
+    Concretely, for unit normals ``n1`` / ``n2``:
+
+    * ``edge_dir = n1 × n2`` — direction of the dihedral line (zero
+      for parallel planes, which we reject).
+    * ``t_i = n_i × edge_dir`` — in-plane direction in face ``i``
+      perpendicular to the dihedral edge (sign resolved downstream by
+      :func:`line_angle_info_from_rays` via the pick hint).
+
+    Rays ``(pick_i, t_i)`` meet on the dihedral line (or their feet
+    lie on it when the picks are at different offsets along the
+    edge), so the computed apex / feet are positioned naturally at
+    the fold — where an angle dim belongs.
 
     Returns ``None`` when the two normals are parallel within
     *parallel_tol_rad* — the caller should fall back to a plane-to-plane
     perpendicular distance reading instead.
     """
+    n1 = np.asarray(normal1, dtype=np.float64)
+    n2 = np.asarray(normal2, dtype=np.float64)
+    n1_len = float(np.linalg.norm(n1))
+    n2_len = float(np.linalg.norm(n2))
+    if n1_len < 1e-12 or n2_len < 1e-12:
+        return None
+    n1u = n1 / n1_len
+    n2u = n2 / n2_len
+    edge = np.cross(n1u, n2u)
+    edge_len = float(np.linalg.norm(edge))
+    # |n1 × n2| = sin(angle_between_normals); treat planes closer than
+    # parallel_tol_rad as parallel (matches the existing tolerance used
+    # by line_angle_info_from_rays).
+    if edge_len < float(np.sin(parallel_tol_rad)):
+        return None
+    edge_unit = edge / edge_len
+    t1 = np.cross(n1u, edge_unit)
+    t2 = np.cross(n2u, edge_unit)
+    t1_len = float(np.linalg.norm(t1))
+    t2_len = float(np.linalg.norm(t2))
+    if t1_len < 1e-12 or t2_len < 1e-12:
+        return None
+    t1 /= t1_len
+    t2 /= t2_len
     return line_angle_info_from_rays(
-        pick1_world, normal1, pick1_world,
-        pick2_world, normal2, pick2_world,
+        pick1_world, (float(t1[0]), float(t1[1]), float(t1[2])), pick1_world,
+        pick2_world, (float(t2[0]), float(t2[1]), float(t2[2])), pick2_world,
         parallel_tol_rad=parallel_tol_rad,
     )

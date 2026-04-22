@@ -73,24 +73,27 @@ class MeasurementMixin(
 
     @staticmethod
     def _is_point_pick(pick: PickResult | None) -> bool:
-        """True when *pick* resolves to a single world point.
+        """True when *pick* qualifies as a 3-point-angle anchor.
 
-        Qualifies for 3-point angles:
+        Restricted to :attr:`PickMode.VERTEX` (analytic vertex
+        position) and :attr:`PickMode.POI` (edge midpoint / circle
+        centre / face surface-centre). Arbitrary face-surface clicks
+        and edge picks are intentionally excluded: a 3-point angle
+        only makes sense when all three anchors are semantically
+        *named* points on the model. An arbitrary click on a face is
+        visually indistinguishable from a dense grid of alternatives,
+        so promoting a pair that includes one into a 3-point angle
+        would be ambiguous from the user's viewpoint.
 
-        * ``VERTEX`` — analytic vertex position.
-        * ``POI`` — edge midpoint / circle centre / face surface-centre.
-        * ``FACE`` with ``pick_world_point`` — arbitrary surface point
-          captured at click time (any face type).
+        Consequences (both 2-pick eligibility and 3-pick upgrade):
 
-        Edge picks and plain face picks (no captured hit) don't qualify
-        because their anchors are nearest-point computations that
-        depend on the *other* pick, not on their own geometry.
+        * Two VERTEX / POI picks followed by a VERTEX / POI click
+          → the distance is replaced by a 3-point angle.
+        * Any other pair (edge / face involvement) → the 3-point
+          candidate window never opens; a third click starts a fresh
+          measurement.
         """
-        if pick is None:
-            return False
-        if pick.mode in (PickMode.VERTEX, PickMode.POI):
-            return True
-        return pick.mode == PickMode.FACE and pick.pick_world_point is not None
+        return pick is not None and pick.mode in (PickMode.VERTEX, PickMode.POI)
 
     @staticmethod
     def _measurement_picks_same_anchor(a: PickResult, b: PickResult) -> bool:

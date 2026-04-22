@@ -154,6 +154,38 @@ def _rejection_reason(k1: PickKind, k2: PickKind) -> str:
     return f"Measurement between {pair_desc} is not supported."
 
 
+def _pick_face_index(pick: PickResult) -> int | None:
+    """Face index owning the pick, or ``None`` if the pick is not face-bound.
+
+    Covers both arbitrary surface clicks (``FACE`` with ``face_index``)
+    and face surface-centre POIs (``POI`` with ``source_face_index``).
+    Edge / vertex picks are never considered face-bound here even if
+    they happen to lie on a face's boundary — their owning topology is
+    the edge / vertex, not the face.
+    """
+    if pick.mode == PickMode.FACE:
+        return pick.face_index
+    if pick.mode == PickMode.POI and pick.source_face_index is not None:
+        return pick.source_face_index
+    return None
+
+
+def _same_face_pair(ref1: PickResult, ref2: PickResult) -> bool:
+    """True when both picks resolve to a location on the *same* face.
+
+    Two arbitrary clicks on one surface (or POI surface-centre + an
+    arbitrary click on the same face) have no well-defined inter-pick
+    dimension — point-to-plane collapses to zero, axis-axis collapses
+    to the same axis. Calling those out explicitly avoids a silent
+    "commit does nothing" path.
+    """
+    f1 = _pick_face_index(ref1)
+    f2 = _pick_face_index(ref2)
+    if f1 is None or f2 is None:
+        return False
+    return ref1.instance_id == ref2.instance_id and f1 == f2
+
+
 def classify_pair(
     ref1: PickResult,
     ref2: PickResult,
@@ -170,6 +202,14 @@ def classify_pair(
     """
     k1 = classify_pick(ref1, face_surface_type1)
     k2 = classify_pick(ref2, face_surface_type2)
+    if _same_face_pair(ref1, ref2):
+        return ComboDecision(
+            combo=MeasurementCombo.UNSUPPORTED,
+            pick_kind1=k1,
+            pick_kind2=k2,
+            supported=False,
+            reason="Measurement between two points on the same face is not supported.",
+        )
     combo = _SUPPORTED_COMBOS.get(frozenset({k1, k2}))
     if combo is not None:
         return ComboDecision(

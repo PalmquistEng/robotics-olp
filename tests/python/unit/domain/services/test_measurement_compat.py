@@ -33,14 +33,17 @@ def _pick(
     face_index: int | None = None,
     edge_index: int | None = None,
     vertex_index: int | None = None,
+    source_face_index: int | None = None,
+    instance_id: object | None = None,
 ) -> PickResult:
     """Minimal :class:`PickResult` for classifier tests."""
     return PickResult(
         mode=mode,
-        instance_id=uuid4(),
+        instance_id=instance_id if instance_id is not None else uuid4(),
         face_index=face_index,
         edge_index=edge_index,
         vertex_index=vertex_index,
+        source_face_index=source_face_index,
     )
 
 
@@ -280,3 +283,101 @@ class TestClassifyPairOrdering:
         assert d_swapped.pick_kind2 == PickKind.POINT
         # Both map to the same combo regardless of order.
         assert d.combo == d_swapped.combo == MeasurementCombo.POINT_EDGE
+
+
+# ---------------------------------------------------------------------------
+# classify_pair — same-face rejection
+# ---------------------------------------------------------------------------
+
+
+class TestClassifyPairSameFaceRejected:
+    """Two picks resolving to the *same* face have no meaningful dim."""
+
+    def test_two_arbitrary_points_on_same_planar_face(self) -> None:
+        # Two surface-clicks on the same planar face → reject (would
+        # otherwise collapse to POINT_PLANAR_FACE with distance 0).
+        instance = uuid4()
+        f1 = _pick(
+            PickMode.FACE, face_index=7, instance_id=instance,
+        )
+        f2 = _pick(
+            PickMode.FACE, face_index=7, instance_id=instance,
+        )
+        d = classify_pair(f1, f2, SurfaceType.PLANE, SurfaceType.PLANE)
+        assert not d.supported
+        assert d.combo == MeasurementCombo.UNSUPPORTED
+        assert "same face" in d.reason.lower()
+
+    def test_two_arbitrary_points_on_same_cylinder(self) -> None:
+        # Same face AXIS_AXIS would otherwise collapse to the same axis.
+        instance = uuid4()
+        f1 = _pick(
+            PickMode.FACE, face_index=3, instance_id=instance,
+        )
+        f2 = _pick(
+            PickMode.FACE, face_index=3, instance_id=instance,
+        )
+        d = classify_pair(f1, f2, SurfaceType.CYLINDER, SurfaceType.CYLINDER)
+        assert not d.supported
+        assert "same face" in d.reason.lower()
+
+    def test_face_center_poi_plus_face_click_same_face(self) -> None:
+        # POI surface-centre + arbitrary click on the *same* face →
+        # reject (same-face path supersedes POINT_PLANAR_FACE).
+        instance = uuid4()
+        poi = _pick(
+            PickMode.POI, source_face_index=2, instance_id=instance,
+        )
+        f = _pick(
+            PickMode.FACE, face_index=2, instance_id=instance,
+        )
+        d = classify_pair(poi, f, None, SurfaceType.PLANE)
+        assert not d.supported
+        assert "same face" in d.reason.lower()
+
+    def test_different_faces_same_instance_still_supported(self) -> None:
+        # Control: different face indexes on the same instance are
+        # supported (standard planar-planar angle / parallel dist).
+        instance = uuid4()
+        f1 = _pick(
+            PickMode.FACE, face_index=1, instance_id=instance,
+        )
+        f2 = _pick(
+            PickMode.FACE, face_index=2, instance_id=instance,
+        )
+        d = classify_pair(f1, f2, SurfaceType.PLANE, SurfaceType.PLANE)
+        assert d.supported
+        assert d.combo == MeasurementCombo.PLANAR_PLANAR
+
+    def test_same_face_index_different_instances_still_supported(
+        self,
+    ) -> None:
+        # Control: same face index on two different instances (e.g.
+        # the same STEP imported twice) must NOT be treated as the
+        # same face — they're distinct faces in world space.
+        f1 = _pick(
+            PickMode.FACE, face_index=5, instance_id=uuid4(),
+        )
+        f2 = _pick(
+            PickMode.FACE, face_index=5, instance_id=uuid4(),
+        )
+        d = classify_pair(f1, f2, SurfaceType.PLANE, SurfaceType.PLANE)
+        assert d.supported
+        assert d.combo == MeasurementCombo.PLANAR_PLANAR
+
+    def test_edge_on_face_not_considered_same_face(self) -> None:
+        # Edges (even face-boundary edges) are classified by their
+        # edge_index; same-face rule should only fire for FACE / POI
+        # face-centre picks.
+        instance = uuid4()
+        e = _pick(
+            PickMode.EDGE, edge_index=0, instance_id=instance,
+        )
+        f = _pick(
+            PickMode.FACE, face_index=0, instance_id=instance,
+        )
+        d = classify_pair(e, f, None, SurfaceType.CYLINDER)
+        # Still rejected, but for the edge-vs-cylinder reason — NOT
+        # the same-face reason — so the toast stays accurate.
+        assert not d.supported
+        assert "same face" not in d.reason.lower()

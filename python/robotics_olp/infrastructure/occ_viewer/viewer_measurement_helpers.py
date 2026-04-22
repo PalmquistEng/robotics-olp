@@ -439,30 +439,28 @@ def _make_text_structure(
         return None, None
 
 
-def _ais_set_shape_and_redisplay(
-    ctx: Any,
-    ais: AIS_Shape,
-    shape: TopoDS_Compound,
-    color: Quantity_Color,
-    *,
-    log_tag: str,
-) -> None:
-    """Compact ``SetShape + SetColor + Display + Redisplay + Topmost`` pass.
+def _replace_ais_passive(ctx: Any, old_ais: Any | None, new_ais: Any) -> Any:
+    """Remove *old_ais* and display *new_ais* as a passive topmost object.
 
-    Extracted so the three rebuild paths (distance / radial / angle)
-    don't each repeat the same 10-line try-ladder.
+    Angle rebuilds use this over ``SetShape + Redisplay`` so the
+    presentation always recomputes from the fresh geometry — SetShape
+    alone can leave a stale render when the world size changes on zoom.
     """
-    try:
-        ais.SetShape(shape)
-        ais.SetColor(color)
+    if old_ais is not None:
         try:
-            ctx.Display(ais, False)
+            ctx.Remove(old_ais, False)
         except (TypeError, RuntimeError, AttributeError):
             pass
-        ctx.Redisplay(ais, False)
-        _push_to_topmost(ctx, ais)
+    try:
+        ctx.Display(new_ais, False)
     except (TypeError, RuntimeError, AttributeError):
-        log.debug("%s rebuild failed", log_tag, exc_info=True)
+        log.debug("passive AIS Display failed", exc_info=True)
+    try:
+        ctx.Deactivate(new_ais)
+    except (TypeError, RuntimeError, AttributeError):
+        pass
+    _push_to_topmost(ctx, new_ais)
+    return new_ais
 
 
 def _erase_text_structure(struct: Graphic3d_Structure | None) -> None:
