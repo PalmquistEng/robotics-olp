@@ -27,8 +27,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QIcon, QStandardItem
+from PySide6.QtWidgets import QMenu, QMessageBox
 
 from robotics_olp.domain.model.measurement import (
     Measurement,
@@ -408,3 +409,56 @@ class MeasurementTreeMixin:
             return set(fn())
         except (TypeError, RuntimeError, AttributeError):
             return set()
+
+    # ------------------------------------------------------------------
+    # Right-click context menu
+    # ------------------------------------------------------------------
+    def _measurement_tree_context_menu(
+        self, viewport_pos: QPoint, item: QStandardItem,
+    ) -> bool:
+        """Show the right-click menu for a measurement row.
+
+        Called from :meth:`MaterialMixin._on_tree_context_menu` when the
+        clicked row carries a :class:`MeasurementTreeRef` payload. Offers
+        a single "Delete" action that asks for confirmation and then
+        delegates to :meth:`_remove_committed_measurement` so the panel
+        and viewer stay in sync with the tree.
+
+        Returns ``True`` when the click was handled here (so the caller
+        can short-circuit its default geometry-row menu).
+        """
+        ref = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(ref, MeasurementTreeRef):
+            return False
+        committed: dict[UUID, Measurement] = (
+            getattr(self, "_committed_measurements", None) or {}
+        )
+        if ref.measurement_id not in committed:
+            return False
+
+        tree = self._window.assembly_tree
+        menu = QMenu(self._window.widget)
+        delete_action = menu.addAction("Delete")
+        chosen = menu.exec(tree.viewport().mapToGlobal(viewport_pos))
+        if chosen is not delete_action:
+            return True
+
+        measurement = committed[ref.measurement_id]
+        label = self._measurement_tree_label(measurement) or "this measurement"
+        prompt = f"Delete measurement?\n\n{label}"
+        reply = QMessageBox.question(
+            self._window.widget,
+            "Delete measurement",
+            prompt,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return True
+
+        remover = getattr(self, "_remove_committed_measurement", None)
+        if remover is None:
+            log.warning("delete skipped: _remove_committed_measurement missing")
+            return True
+        remover(ref.measurement_id)
+        return True

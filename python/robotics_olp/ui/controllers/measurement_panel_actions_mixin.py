@@ -122,27 +122,58 @@ class MeasurementPanelActionsMixin:
 
         # Case 3: remove just the active measurement.
         mid = self._active_measurement_id
-        committed: dict[UUID, Measurement] | None = getattr(
-            self, "_committed_measurements", None,
-        )
-        if mid is not None and committed is not None and mid in committed:
-            committed.pop(mid, None)
-            self._pinned_measurement_ids.discard(mid)
-            self._measurement_precisions.pop(mid, None)
-            self._discard_coord_system(mid)
-            remove = getattr(self._viewer, "remove_measurement", None)
-            if remove is not None:
-                remove(mid)
-            # Reselect: most recently added remaining dim, else None.
-            self._active_measurement_id = (
-                next(reversed(committed)) if committed else None
-            )
-            self._refresh_anchors_if_possible()
-            self._update_measurement_panel()
+        if self._remove_committed_measurement(mid):
             return
 
         # Case 4: nothing to clear — still refresh so the UI matches state.
         self._update_measurement_panel()
+
+    def _remove_committed_measurement(self, measurement_id: UUID | None) -> bool:
+        """Delete one committed measurement + its panel-side bookkeeping.
+
+        Shared by the panel's Clear button (when it lands on a committed
+        dim) and the assembly-tree "Delete" context-menu action. Returns
+        ``True`` when a measurement was removed, ``False`` otherwise —
+        callers that wrap this (e.g. Clear) can fall through to their
+        own idle-path refresh on ``False``.
+
+        Cleans up:
+
+        * ``_committed_measurements`` — the authoritative dict
+        * ``_pinned_measurement_ids`` — drop the pin if any
+        * ``_measurement_precisions`` — drop the per-dim precision override
+        * coord-system stamp (via :meth:`_discard_coord_system`)
+        * viewer AIS objects (via ``remove_measurement``)
+
+        Active-id reselection: the most-recently-added remaining dim,
+        or ``None`` when the dict is empty. The panel refresh also
+        resyncs the tree (see :meth:`_update_measurement_panel`).
+        """
+        if measurement_id is None:
+            return False
+        committed: dict[UUID, Measurement] | None = getattr(
+            self, "_committed_measurements", None,
+        )
+        if committed is None or measurement_id not in committed:
+            return False
+        committed.pop(measurement_id, None)
+        self._pinned_measurement_ids.discard(measurement_id)
+        self._measurement_precisions.pop(measurement_id, None)
+        self._discard_coord_system(measurement_id)
+        remove = getattr(self._viewer, "remove_measurement", None)
+        if remove is not None:
+            remove(measurement_id)
+        # Reselect if we just removed the active dim; otherwise leave
+        # the panel's active id alone so deleting an off-screen row
+        # from the tree doesn't yank the user out of their current
+        # context.
+        if self._active_measurement_id == measurement_id:
+            self._active_measurement_id = (
+                next(reversed(committed)) if committed else None
+            )
+        self._refresh_anchors_if_possible()
+        self._update_measurement_panel()
+        return True
 
     def _on_measurement_panel_pin(self) -> None:
         """Promote an edge preview, or toggle pin on the active committed dim.

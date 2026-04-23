@@ -9,6 +9,7 @@ from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.material import Material
 from robotics_olp.domain.model.selection import VisibilityMode
 from robotics_olp.domain.services.material_library import MaterialLibrary
+from robotics_olp.ui.controllers.measurement_tree_mixin import MeasurementTreeRef
 from robotics_olp.ui.material_dialog import MaterialDialog
 from robotics_olp.domain.selection.state_machine import EventType, SelectionEvent
 
@@ -22,6 +23,14 @@ class MaterialMixin:
         if item is None:
             return
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
+        # Measurement rows have their own menu (Delete) — dispatch to the
+        # measurement-tree mixin and return so we don't also render the
+        # geometry context menu below.
+        if isinstance(domain_obj, MeasurementTreeRef):
+            handler = getattr(self, "_measurement_tree_context_menu", None)
+            if handler is not None:
+                handler(pos, item)
+            return
         if not isinstance(domain_obj, (ComponentInstance, Assembly)):
             return
 
