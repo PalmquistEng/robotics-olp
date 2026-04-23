@@ -40,21 +40,17 @@ class MeasurementCommitMixin:
     def _clear_committed_measurements(self) -> None:
         """Drop all committed measurements (dict + viewer). Called on model load."""
         self._committed_measurements = {}
+        precisions = getattr(self, "_measurement_precisions", None)
+        if precisions is not None:
+            precisions.clear()
         if hasattr(self._viewer, "clear_measurements"):
             self._viewer.clear_measurements()
 
     def _clear_unpinned_committed_measurements(self) -> None:
-        """Remove committed measurements that aren't in ``_pinned_measurement_ids``.
-
-        The panel mixin owns the pin set; if it isn't mixed in we fall
-        back to the full clear so existing "one-at-a-time" behaviour is
-        preserved.
-        """
+        """Remove committed dims not in ``_pinned_measurement_ids``."""
         pinned: set[UUID] | None = getattr(self, "_pinned_measurement_ids", None)
         committed = self._ensure_committed_measurements()
-        # If the 3-point promote window points at a measurement that's
-        # about to be wiped, close the window — otherwise the next
-        # point pick would try to replace a non-existent distance.
+        # Close 3-point-angle promote window if its target is about to go.
         candidate = getattr(self, "_three_point_angle_candidate", None)
         if candidate is not None:
             stored_id = candidate[0]
@@ -64,10 +60,13 @@ class MeasurementCommitMixin:
             self._clear_committed_measurements()
             return
         viewer = self._viewer
+        precisions = getattr(self, "_measurement_precisions", None)
         for mid in list(committed.keys()):
             if mid in pinned:
                 continue
             committed.pop(mid, None)
+            if precisions is not None:
+                precisions.pop(mid, None)
             remove = getattr(viewer, "remove_measurement", None)
             if remove is not None:
                 remove(mid)
@@ -101,14 +100,13 @@ class MeasurementCommitMixin:
             self._clear_three_point_angle_candidate()
 
     def _format_angle_label(
-        self, value_deg: float, method: MeasurementMethod,
+        self, value_deg: float, method: MeasurementMethod,  # noqa: ARG002
     ) -> str:
-        """Format an angle label for the 3D scene and the side panel.
+        """Format an angle label at commit time using the panel default.
 
-        Uses the panel-selected precision when available so the degree
-        readout matches the distance readout's decimal count. No "MIN:"
-        / "MAX:" prefix — the distinguishing information is already
-        visible via the arc geometry (MIN → acute arc, MAX → obtuse).
+        No "MIN:" / "MAX:" prefix — the arc geometry already encodes it.
+        Per-measurement precision overrides are applied later via
+        :meth:`MeasurementPanelActionsMixin._apply_measurement_method`.
         """
         decimals = getattr(self, "_measurement_panel_precision", None)
         d = max(0, min(8, int(decimals))) if decimals is not None else 2
@@ -328,6 +326,9 @@ class MeasurementCommitMixin:
         pinned: set[UUID] | None = getattr(self, "_pinned_measurement_ids", None)
         if pinned is not None:
             pinned.discard(stored_id)
+        precisions = getattr(self, "_measurement_precisions", None)
+        if precisions is not None:
+            precisions.pop(stored_id, None)
         remove = getattr(self._viewer, "remove_measurement", None)
         if remove is not None:
             remove(stored_id)

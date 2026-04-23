@@ -146,6 +146,9 @@ class MeasurementPanelUndoMixin:
         """
         committed.pop(mid, None)
         self._pinned_measurement_ids.discard(mid)
+        precisions = getattr(self, "_measurement_precisions", None)
+        if precisions is not None:
+            precisions.pop(mid, None)
         remove = getattr(self._viewer, "remove_measurement", None)
         if remove is not None:
             remove(mid)

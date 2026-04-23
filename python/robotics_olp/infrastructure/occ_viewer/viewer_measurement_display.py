@@ -47,6 +47,9 @@ from robotics_olp.infrastructure.occ_viewer.viewer_measurement_hittest_mixin imp
 from robotics_olp.infrastructure.occ_viewer.viewer_measurement_radial_mixin import (
     OccViewerMeasurementRadialMixin,
 )
+from robotics_olp.infrastructure.occ_viewer.viewer_measurement_visibility_mixin import (
+    OccViewerMeasurementVisibilityMixin,
+)
 
 if TYPE_CHECKING:
     from robotics_olp.config.models import ViewerHighlightConfig
@@ -59,6 +62,7 @@ class OccViewerMeasurementDisplayMixin(
     OccViewerMeasurementRadialMixin,
     OccViewerMeasurementAngleMixin,
     OccViewerMeasurementHitTestMixin,
+    OccViewerMeasurementVisibilityMixin,
 ):
     """Committed dimensions — the public facade.
 
@@ -117,6 +121,7 @@ class OccViewerMeasurementDisplayMixin(
         for entry in list(self._ensure_measurement_displays().values()):
             self._tear_down_entry(entry)
         self._measurement_displays = {}
+        self._ensure_hidden_measurement_ids().clear()
         try:
             ctx.UpdateCurrentViewer()
         except (TypeError, RuntimeError):
@@ -126,6 +131,7 @@ class OccViewerMeasurementDisplayMixin(
         """Remove the dim for *measurement_id* if present."""
         displays = self._ensure_measurement_displays()
         entry = displays.pop(measurement_id, None)
+        self._ensure_hidden_measurement_ids().discard(measurement_id)
         if entry is None:
             return
         self._tear_down_entry(entry)
@@ -206,11 +212,14 @@ class OccViewerMeasurementDisplayMixin(
         displays = self._ensure_measurement_displays()
         if not displays:
             return
+        hidden = self._ensure_hidden_measurement_ids()
         ctx = self._viewport.context
         h: ViewerHighlightConfig = self._highlight
         line_q = rgba_to_quantity_color(h.measurement_dim_line_color)
         text_q = rgba_to_quantity_color(h.measurement_dim_text_color)
-        for entry in displays.values():
+        for mid, entry in displays.items():
+            if mid in hidden:
+                continue
             if entry.kind in (MeasurementType.RADIUS, MeasurementType.DIAMETER):
                 self._rebuild_radial_dimension_geometry(entry)
                 continue

@@ -159,6 +159,13 @@ class MeasurementEdgePreviewMixin:
         self._edge_preview_info = None
         if mid is None:
             return
+        # Drop any per-preview precision override — if the preview
+        # is being promoted instead of torn down, the caller takes
+        # the ``_promote_edge_preview_to_committed`` path which does
+        # not reach this method.
+        precisions = getattr(self, "_measurement_precisions", None)
+        if precisions is not None:
+            precisions.pop(mid, None)
         viewer = getattr(self, "_viewer", None)
         remove = getattr(viewer, "remove_measurement", None) if viewer else None
         if remove is not None:

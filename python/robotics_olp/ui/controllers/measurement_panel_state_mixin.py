@@ -76,12 +76,28 @@ class MeasurementPanelStateMixin:
             self._pinned_measurement_ids = set()
         if not hasattr(self, "_measurement_panel_precision"):
             self._measurement_panel_precision = 3
+        # Per-measurement overrides; missing entries fall back to the
+        # panel default so precision edits only touch the active dim.
+        if not hasattr(self, "_measurement_precisions"):
+            self._measurement_precisions = {}
         if not hasattr(self, "_edge_preview_id"):
             self._edge_preview_id = None
         if not hasattr(self, "_edge_preview_measurement"):
             self._edge_preview_measurement = None
         if not hasattr(self, "_edge_preview_info"):
             self._edge_preview_info = None
+
+    def _precision_for(self, measurement_id: UUID | None) -> int:
+        """Per-measurement precision, falling back to the panel default."""
+        self._ensure_measurement_panel_state()
+        d = (
+            self._measurement_precisions.get(measurement_id)
+            if measurement_id is not None
+            else None
+        )
+        if d is None:
+            d = self._measurement_panel_precision
+        return max(0, min(8, int(d)))
 
     def _measurement_panel(self) -> MeasurementPanel | None:
         return getattr(self._window, "measurement_panel", None)
@@ -101,9 +117,7 @@ class MeasurementPanelStateMixin:
             self, "_committed_measurements", None,
         )
 
-        # Resolve the "active" measurement. If the stored id is stale
-        # (e.g. cleared by the user), fall back to the most recent
-        # committed id so the panel still reflects reality.
+        # Stale active id → fall back to the most recent committed.
         active_id = self._active_measurement_id
         if committed and (active_id is None or active_id not in committed):
             active_id = next(reversed(committed)) if committed else None
@@ -113,13 +127,7 @@ class MeasurementPanelStateMixin:
             committed.get(active_id) if (committed and active_id) else None
         )
 
-        # In-flight picks take priority over a committed measurement:
-        # once the user has started a new pick sequence the panel should
-        # show progress ("Selection 1 …") rather than the older
-        # dimension, since the next second click will commit and
-        # replace it. An *edge preview* (special kind of in-flight pick)
-        # has its own rendering path so we can show the kind-specific
-        # readout (length / radius / diameter) with no Mode row.
+        # Precedence: edge preview → in-flight first pick → committed.
         first_pick: PickResult | None = getattr(self, "_measurement_first_pick", None)
         if (
             self._edge_preview_measurement is not None
@@ -137,6 +145,12 @@ class MeasurementPanelStateMixin:
 
         panel.set_state(state)
         self._sync_viewer_active_measurement()
+        # Keep the assembly-tree "Measurements" branch in sync with the
+        # committed dict on every panel refresh (safe pre-model-load —
+        # the mixin bails when ``_tree_model`` is ``None``).
+        sync_tree = getattr(self, "_sync_measurement_tree", None)
+        if sync_tree is not None:
+            sync_tree()
 
     def _sync_viewer_active_measurement(self) -> None:
         """Push the panel's notion of "active" to the viewer so overlay colours follow."""
@@ -181,17 +195,14 @@ class MeasurementPanelStateMixin:
             info = self._edge_info_for_pick(m.ref1)
             if info is not None:
                 state = self._panel_state_from_edge_preview(m, info)
-                # ``_panel_state_from_edge_preview`` reports ``pinned``
-                # via the panel's pinned-set membership; here the
-                # measurement is also in the committed dict so the Pin
-                # button should reflect its actual pinned-toggle state.
+                # Override ``pinned`` to the committed toggle state.
                 return MeasurementPanelState(
                     selection1=state.selection1,
                     selection2=state.selection2,
                     distance_mm=state.distance_mm,
                     active_method=state.active_method,
                     pinned=m.id in self._pinned_measurement_ids,
-                    precision_decimals=state.precision_decimals,
+                    precision_decimals=self._precision_for(m.id),
                     has_active_measurement=True,
                     available_methods=(),
                     dim_kind=state.dim_kind,
@@ -200,10 +211,8 @@ class MeasurementPanelStateMixin:
         sel1 = self._selection_info_from_pick(m.ref1)
         sel2 = self._selection_info_from_pick(m.ref2) if m.ref2 is not None else None
 
-        # Ask the viewer for the currently rendered method + endpoints
-        # so panel and 3D scene always agree (the viewer is the source
-        # of truth for "displayed method" — what
-        # ``set_measurement_projection`` drives).
+        # Viewer is the source of truth for the currently displayed
+        # method + endpoints (kept in sync via ``set_measurement_projection``).
         viewer = self._viewer
         method: MeasurementMethod | None = None
         distance_mm: float | None = None
@@ -220,10 +229,7 @@ class MeasurementPanelStateMixin:
             p1, p2 = endpoints
             distance_mm = self._projected_distance_mm(p1, p2, method)
 
-        # Extreme (Min/Max) only applies when at least one of the two
-        # picks is an edge — vertex↔vertex has no distinction. Read
-        # the currently displayed extreme from the viewer so the panel
-        # stays in sync after toggling.
+        # MIN / MAX radios only matter if at least one anchor is an edge.
         extreme_available = self._distance_dim_supports_extreme(m)
         extreme = MeasurementMethod.MIN
         extreme_fn = getattr(viewer, "measurement_distance_extreme", None)
@@ -238,7 +244,7 @@ class MeasurementPanelStateMixin:
             distance_mm=distance_mm,
             active_method=method,
             pinned=m.id in self._pinned_measurement_ids,
-            precision_decimals=self._measurement_panel_precision,
+            precision_decimals=self._precision_for(m.id),
             has_active_measurement=True,
             available_methods=ALL_DISTANCE_METHODS,
             active_extreme=extreme,
@@ -295,7 +301,7 @@ class MeasurementPanelStateMixin:
             distance_mm=chosen_deg,  # reused as the generic headline value
             active_method=method,
             pinned=m.id in self._pinned_measurement_ids,
-            precision_decimals=self._measurement_panel_precision,
+            precision_decimals=self._precision_for(m.id),
             has_active_measurement=True,
             available_methods=(MeasurementMethod.MIN, MeasurementMethod.MAX),
             dim_kind=MeasurementType.ANGLE,
@@ -351,7 +357,7 @@ class MeasurementPanelStateMixin:
             distance_mm=value_mm,
             active_method=None,
             pinned=pinned,
-            precision_decimals=self._measurement_panel_precision,
+            precision_decimals=self._precision_for(preview.id),
             has_active_measurement=True,
             available_methods=(),
             dim_kind=kind,

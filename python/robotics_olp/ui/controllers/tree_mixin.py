@@ -11,6 +11,10 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.domain.model.brep_model import BodyTopology
 from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.ui.controllers.measurement_tree_mixin import (
+    MeasurementsRootMarker,
+    MeasurementTreeRef,
+)
 
 _ICONS_DIR = Path(__file__).resolve().parent.parent / "icons"
 
@@ -48,6 +52,7 @@ class TreeMixin:
         self._tree_hover_item = None
         self._window.assembly_tree.setProperty("hoverInstanceId", None)
         self._window.assembly_tree.setProperty("hoverAssemblyId", None)
+        self._window.assembly_tree.setProperty("hoverMeasurementId", None)
         self._window.assembly_tree.viewport().update()
 
     def _set_selected_tree_item(self, item: QStandardItem | None) -> None:
@@ -78,7 +83,7 @@ class TreeMixin:
             self._clear_tree_hover()
             return
         domain_obj = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(domain_obj, (ComponentInstance, Assembly)):
+        if not isinstance(domain_obj, (ComponentInstance, Assembly, MeasurementTreeRef)):
             self._clear_tree_hover()
             return
         is_selected = (
@@ -94,15 +99,28 @@ class TreeMixin:
         if isinstance(domain_obj, Assembly):
             tree.setProperty("hoverInstanceId", None)
             tree.setProperty("hoverAssemblyId", domain_obj.id)
+            tree.setProperty("hoverMeasurementId", None)
             tree.viewport().update()
             is_root = self._assembly is not None and domain_obj.id == self._assembly.id
             if not is_root:
                 instance_ids = self._instances_in_subtree(domain_obj.id)
                 self._viewer.set_assembly_hover_instances(instance_ids)
             self._last_hover_key = ("assembly", domain_obj.id)
+        elif isinstance(domain_obj, MeasurementTreeRef):
+            # Visual-only hover for measurement rows — no viewport
+            # highlight counterpart (the measurement itself lives in
+            # the viewer already).
+            tree.setProperty("hoverInstanceId", None)
+            tree.setProperty("hoverAssemblyId", None)
+            tree.setProperty("hoverMeasurementId", domain_obj.measurement_id)
+            tree.viewport().update()
+            self._viewer.set_assembly_hover_instances(None)
+            self._viewer.set_hover_highlight(None)
+            self._last_hover_key = ("measurement", domain_obj.measurement_id)
         else:
             tree.setProperty("hoverInstanceId", domain_obj.id)
             tree.setProperty("hoverAssemblyId", None)
+            tree.setProperty("hoverMeasurementId", None)
             tree.viewport().update()
             result = PickResult(mode=PickMode.INSTANCE, instance_id=domain_obj.id)
             self._viewer.set_hover_highlight(result)
@@ -203,6 +221,13 @@ class TreeMixin:
 
         self._instance_items.clear()
         self._assembly_items.clear()
+        # The previous tree model is about to be dropped — the old
+        # "Measurements" branch items go with it, so clear the cached
+        # references here rather than leaving dangling QStandardItems.
+        if hasattr(self, "_measurement_tree_items"):
+            self._measurement_tree_items.clear()
+        if hasattr(self, "_measurement_tree_root"):
+            self._measurement_tree_root = None
         self._build_instance_caches()
         model = QStandardItemModel()
         model.setHorizontalHeaderLabels(["Assembly"])
@@ -224,6 +249,14 @@ class TreeMixin:
             self._on_tree_selection_changed,
         )
         self._show_file_metadata(self._assembly)
+        # Re-attach the "Measurements" branch — a model reload builds a
+        # fresh ``QStandardItemModel`` so previous root / child items
+        # are orphaned; the sync will recreate them from the committed
+        # dict (empty after :meth:`_on_model_loaded`, so the branch is
+        # simply absent on a fresh load).
+        sync_measurements = getattr(self, "_sync_measurement_tree", None)
+        if sync_measurements is not None:
+            sync_measurements()
 
     def _populate_node(
         self,
@@ -280,6 +313,19 @@ class TreeMixin:
             self._viewer.update_visibility(domain_obj.id, visible)
         elif isinstance(domain_obj, Assembly):
             self._set_assembly_visible(item, domain_obj, visible)
+        elif isinstance(domain_obj, MeasurementTreeRef):
+            # Eye-icon toggle on a measurement row: delegate to
+            # :class:`MeasurementTreeMixin` so the viewer hides / shows
+            # the dim without removing it from the committed dict.
+            handler = getattr(self, "_on_measurement_tree_item_changed", None)
+            if handler is not None:
+                handler(domain_obj.measurement_id, visible)
+        elif isinstance(domain_obj, MeasurementsRootMarker):
+            # Group-level eye toggle: fan the state out to every child
+            # measurement row.
+            handler = getattr(self, "_on_measurement_tree_root_toggled", None)
+            if handler is not None:
+                handler(visible)
 
     def _set_assembly_visible(
         self,

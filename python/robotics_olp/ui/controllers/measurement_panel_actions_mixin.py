@@ -124,6 +124,7 @@ class MeasurementPanelActionsMixin:
         if mid is not None and committed is not None and mid in committed:
             committed.pop(mid, None)
             self._pinned_measurement_ids.discard(mid)
+            self._measurement_precisions.pop(mid, None)
             remove = getattr(self._viewer, "remove_measurement", None)
             if remove is not None:
                 remove(mid)
@@ -171,10 +172,34 @@ class MeasurementPanelActionsMixin:
         self._update_measurement_panel()
 
     def _on_measurement_panel_precision_changed(self, decimals: int) -> None:
+        """Apply a precision change only to the dim the panel is showing.
+
+        The dropdown is *per-measurement*: the target is the currently
+        active committed dim or the live edge preview. When neither
+        exists we update the panel default so the next measurement
+        inherits the user's choice. Other measurements keep whatever
+        precision they were stamped with — the tree rows and their 3D
+        labels are not touched.
+        """
         self._ensure_measurement_panel_state()
-        self._measurement_panel_precision = max(0, min(8, int(decimals)))
-        # Reformat the active dim's on-screen label so the 3D text
-        # tracks the panel.
+        d = max(0, min(8, int(decimals)))
+        preview = self._edge_preview_measurement
+        committed = getattr(self, "_committed_measurements", None) or {}
+        active_id = self._active_measurement_id
+        target_id: UUID | None = None
+        if preview is not None:
+            target_id = preview.id
+        elif active_id is not None and active_id in committed:
+            target_id = active_id
+        if target_id is not None:
+            self._measurement_precisions[target_id] = d
+        else:
+            # No specific dim: the dropdown represents the panel default
+            # (used for the next committed measurement and as fallback
+            # for any dim without its own override).
+            self._measurement_panel_precision = d
+        # Re-push only the active dim's 3D label — every other dim
+        # stays at whatever precision it was committed with.
         self._reapply_active_measurement_label()
         self._update_measurement_panel()
 
@@ -240,6 +265,7 @@ class MeasurementPanelActionsMixin:
         viewer = self._viewer
         committed = getattr(self, "_committed_measurements", None)
         measurement = committed.get(measurement_id) if committed else None
+        decimals = self._precision_for(measurement_id)
 
         value_type = (
             measurement.values[0].type
@@ -254,7 +280,7 @@ class MeasurementPanelActionsMixin:
                 if mv.method == method:
                     chosen_deg = float(mv.value)
                     break
-            label = self._format_angle_panel_label(chosen_deg)
+            label = self._format_angle_panel_label(chosen_deg, decimals)
             set_proj = getattr(viewer, "set_measurement_projection", None)
             if set_proj is not None:
                 set_proj(measurement_id, method, label)
@@ -276,7 +302,7 @@ class MeasurementPanelActionsMixin:
             assert measurement is not None  # value_type came from measurement.values
             value_mm = float(measurement.values[0].value)
             label = self._format_edge_preview_label(
-                value_type, value_mm, self._measurement_panel_precision,
+                value_type, value_mm, decimals,
             )
             set_label = getattr(viewer, "set_measurement_label", None)
             if set_label is not None:
@@ -317,7 +343,9 @@ class MeasurementPanelActionsMixin:
 
         p1, p2 = anchors
         dist = self._projected_distance_mm(p1, p2, method)
-        label = self._format_measurement_panel_label(dist, method, extreme)
+        label = self._format_measurement_panel_label(
+            dist, method, extreme, decimals,
+        )
         set_proj = getattr(viewer, "set_measurement_projection", None)
         if set_proj is not None:
             set_proj(measurement_id, method, label, anchors)
@@ -354,7 +382,7 @@ class MeasurementPanelActionsMixin:
                 dim_kind = MeasurementType.LENGTH
                 value_mm = float(info.length_mm)
             label = self._format_edge_preview_label(
-                dim_kind, value_mm, self._measurement_panel_precision,
+                dim_kind, value_mm, self._precision_for(preview.id),
             )
             set_label = getattr(viewer, "set_measurement_label", None)
             if set_label is not None:
@@ -378,18 +406,20 @@ class MeasurementPanelActionsMixin:
         value_mm: float,
         method: MeasurementMethod,
         extreme: MeasurementMethod = MeasurementMethod.MIN,  # noqa: ARG002
+        decimals: int | None = None,
     ) -> str:
         """Panel-driven formatter: axis prefix on projections, no extent tag.
 
         The MIN / MAX distinction is communicated by the side-panel
         radios — keeping it out of the 3D label reduces visual noise
         on screen. *extreme* is retained in the signature so existing
-        callers don't have to change.
+        callers don't have to change. *decimals* is supplied by the
+        caller (via :meth:`_precision_for`) when formatting a specific
+        measurement's label; callers that omit it get the panel default.
         """
         self._ensure_measurement_panel_state()
-        formatted = MeasurementPanel.format_distance(
-            value_mm, self._measurement_panel_precision,
-        )
+        d = self._measurement_panel_precision if decimals is None else decimals
+        formatted = MeasurementPanel.format_distance(value_mm, d)
         if method == MeasurementMethod.FREE:
             return formatted
         axis = {
@@ -399,12 +429,18 @@ class MeasurementPanelActionsMixin:
         }.get(method, "")
         return f"{axis}: {formatted}" if axis else formatted
 
-    def _format_angle_panel_label(self, value_deg: float) -> str:
-        """Panel-driven angle formatter — degrees with the current precision."""
+    def _format_angle_panel_label(
+        self, value_deg: float, decimals: int | None = None,
+    ) -> str:
+        """Panel-driven angle formatter — degrees at the given precision.
+
+        *decimals* is per-measurement (resolved via :meth:`_precision_for`)
+        when the caller has a target dim; callers without one get the
+        panel default.
+        """
         self._ensure_measurement_panel_state()
-        return MeasurementPanel.format_angle_deg(
-            value_deg, self._measurement_panel_precision,
-        )
+        d = self._measurement_panel_precision if decimals is None else decimals
+        return MeasurementPanel.format_angle_deg(value_deg, d)
 
     def _refresh_anchors_if_possible(self) -> None:
         """Re-run the hover / anchor overlay refresh if the controller supports it."""

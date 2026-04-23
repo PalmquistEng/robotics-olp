@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+     fill="none"
+     stroke="currentColor"
+     stroke-width="1.8"
+     stroke-linecap="butt"
+     stroke-linejoin="miter"
+     stroke-miterlimit="4">
+
+  <!-- Circle (arc target) -->
+  <circle cx="12" cy="12" r="8"/>
+
+  <!-- Radius dimension line -->
+  <line x1="12" y1="12" x2="18" y2="8"/>
+
+  <!-- Arrowhead at circle -->
+  <polygon points="18,8 15.8,8.6 17.4,10.2" fill="currentColor" stroke="none"/>
+
+  <!-- Center point -->
+  <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>
+
+</svg>

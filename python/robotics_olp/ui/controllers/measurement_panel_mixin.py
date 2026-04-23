@@ -19,8 +19,12 @@ The mixin tracks a small amount of extra state not owned by
   reflected in the panel. Set on commit and by click-to-activate.
 * ``_pinned_measurement_ids`` — ids that survive the "one-at-a-time"
   pre-commit clear. Toggled from the Pin button.
-* ``_measurement_panel_precision`` — decimals used when formatting the
-  dim label.
+* ``_measurement_panel_precision`` — default decimals used when
+  formatting new dim labels and the panel dropdown when no
+  measurement is active.
+* ``_measurement_precisions`` — per-measurement precision overrides
+  keyed by id; precision edits only touch the currently active
+  measurement / live preview.
 * ``_edge_preview_*`` — the ephemeral single-edge preview slot.
 
 The implementation is split across three sibling mixins — state
@@ -61,6 +65,7 @@ class MeasurementPanelMixin(
     _active_measurement_id: UUID | None
     _pinned_measurement_ids: set[UUID]
     _measurement_panel_precision: int
+    _measurement_precisions: dict[UUID, int]
     # Edge-preview slot — at most one live at a time. A preview is a
     # *displayed* dimension that hasn't been committed yet: tied to a
     # single EDGE first-pick, torn down on [Clear] / second-click /

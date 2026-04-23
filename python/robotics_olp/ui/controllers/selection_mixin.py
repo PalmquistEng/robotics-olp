@@ -462,4 +462,16 @@ class SelectionMixin:
                 ),
             )
         else:
+            # Measurement rows carry a ``MeasurementTreeRef`` marker —
+            # activate the underlying measurement instead of clearing
+            # the viewport selection, and leave any other unknown
+            # marker alone to avoid stomping selection state.
+            from robotics_olp.ui.controllers.measurement_tree_mixin import (
+                MeasurementTreeRef,
+            )
+            if isinstance(domain_obj, MeasurementTreeRef):
+                activate = getattr(self, "_activate_measurement", None)
+                if activate is not None:
+                    activate(domain_obj.measurement_id)
+                return
             self._dispatch_selection_event(SelectionEvent(type=EventType.CLICK_EMPTY))

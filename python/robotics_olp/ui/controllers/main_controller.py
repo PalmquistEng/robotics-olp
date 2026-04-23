@@ -34,6 +34,7 @@ from robotics_olp.domain.services.snap_resolver import SnapResolver
 from robotics_olp.ui.controllers.material_mixin import MaterialMixin
 from robotics_olp.ui.controllers.measurement_mixin import MeasurementMixin
 from robotics_olp.ui.controllers.measurement_panel_mixin import MeasurementPanelMixin
+from robotics_olp.ui.controllers.measurement_tree_mixin import MeasurementTreeMixin
 from robotics_olp.ui.controllers.properties_mixin import PropertiesMixin
 from robotics_olp.ui.controllers.selection_mixin import SelectionMixin
 from robotics_olp.ui.controllers.tree_delegate import TreeDelegate
@@ -50,6 +51,7 @@ log = logging.getLogger(__name__)
 class MainController(
     QObject,
     TreeMixin,
+    MeasurementTreeMixin,
     MeasurementPanelMixin,
     MeasurementMixin,
     SelectionMixin,
@@ -74,6 +76,8 @@ class MainController(
         self._tree_model: QStandardItemModel | None = None
         self._instance_items: dict[object, QStandardItem] = {}
         self._assembly_items: dict[object, QStandardItem] = {}
+        self._measurement_tree_root: QStandardItem | None = None
+        self._measurement_tree_items: dict = {}
         self._instance_lookup: dict[object, ComponentInstance] = {}
         self._parent_chain_cache: dict[object, list[Assembly]] = {}
         self._assembly_parent_chain_cache: dict[object, list[Assembly]] = {}
