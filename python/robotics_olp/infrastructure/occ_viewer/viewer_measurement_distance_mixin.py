@@ -73,12 +73,12 @@ class OccViewerMeasurementDistanceMixin:
         ctx = self._viewport.context
         line_q = rgba_to_quantity_color(h.measurement_dim_line_color)
 
-        dx = float(p2_world[0]) - float(p1_world[0])
-        dy = float(p2_world[1]) - float(p1_world[1])
-        dz = float(p2_world[2]) - float(p1_world[2])
-        if (dx * dx + dy * dy + dz * dz) < 1e-12:
-            log.info("skip dimension: coincident anchors (d≈0)")
-            return
+        # Coincident anchors (d≈0) used to bail out here, but the
+        # commit path now allows 0 mm dims (e.g. two coaxial bores) so
+        # they appear in the measurement tree. _rebuild_dimension_geometry
+        # handles the degenerate branch — line is erased, arrows are
+        # suppressed for FREE method, and only the label + anchor
+        # crosses remain on screen.
 
         line_ais = _make_wire_ais(
             _build_line_compound(gp_Pnt(0, 0, 0), gp_Pnt(1, 0, 0)),

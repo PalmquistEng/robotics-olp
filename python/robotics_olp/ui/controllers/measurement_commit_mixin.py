@@ -452,17 +452,14 @@ class MeasurementCommitMixin:
             )
             self._show_measurement_status_toast(decision.reason)
             return None
-        # Geometric guard on top of the type-based classifier: two
-        # coaxial cylinders pass the AXIS_AXIS type check but have no
-        # meaningful axis-to-axis distance to annotate. Intersecting
-        # non-parallel axes (shortest distance also zero) stay
-        # committable — see ``_axis_axis_coaxial_rejection_reason``.
-        if decision.combo == MeasurementCombo.AXIS_AXIS:
-            coaxial_reason = self._axis_axis_coaxial_rejection_reason(ref1, ref2)
-            if coaxial_reason is not None:
-                log.info("commit rejected (coaxial): %s", coaxial_reason)
-                self._show_measurement_status_toast(coaxial_reason)
-                return None
+        # Coaxial cylinders used to be rejected here ("measurement
+        # would be zero") but users expect the 0 mm dim to still
+        # commit — it's a legitimate "these two bores share an axis"
+        # annotation worth saving to the measurement tree. The
+        # centerline overlay from :meth:`_maybe_add_axis_center_lines`
+        # still shows the shared axis visually; anchor crosses
+        # overlap because both closest-points collapse onto the same
+        # axis line, which is the geometrically honest answer.
         angle_measurement = self._try_commit_angle_measurement(ref1, ref2)
         if angle_measurement is not None:
             return angle_measurement

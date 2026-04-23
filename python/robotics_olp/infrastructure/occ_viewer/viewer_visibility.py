@@ -61,10 +61,31 @@ class OccViewerVisibilityMixin:
         ctx.UpdateCurrentViewer()
 
     def set_isolated_instances(self, visible_ids: set[UUID] | None) -> None:
-        self._isolation_visible_ids = set(visible_ids) if visible_ids is not None else None
+        """Isolate display to *visible_ids*; ``None`` means no isolation.
+
+        Honours ``_manual_hidden_instance_ids`` so a "show all" pass
+        (``None``) does not resurrect components the user hid via the
+        assembly-tree eye. Previously, every empty-space click routed
+        ``APPLY_ISOLATE`` with payload ``None`` through here and
+        redisplayed every AIS unconditionally — which clobbered the
+        per-instance ``Erase`` applied by :meth:`update_visibility`.
+
+        Also fast-paths equal isolation sets: repeated background clicks
+        in global scope resolve to ``None == None`` and return without
+        touching OCC. On large assemblies that avoids N ``Display`` calls
+        + wireframe/axis resyncs per idle click.
+        """
+        new_iso = set(visible_ids) if visible_ids is not None else None
+        if new_iso == self._isolation_visible_ids:
+            return
+        self._isolation_visible_ids = new_iso
         ctx = self._viewport.context
+        hidden = self._manual_hidden_instance_ids
         for uid, ais in self._uuid_to_ais.items():
-            if visible_ids is None or uid in visible_ids:
+            should_show = (
+                new_iso is None or uid in new_iso
+            ) and uid not in hidden
+            if should_show:
                 ctx.Display(ais, False)
             else:
                 ctx.Erase(ais, False)
