@@ -30,6 +30,11 @@ def launch(config: AppConfig) -> None:
     """Create the Qt app, AIS viewer, wire controllers, and run."""
     _setup_gl_format()
     app = QApplication.instance() or QApplication(sys.argv)
+    # Set an org + app identifier so the no-arg ``QSettings()`` in
+    # controllers (e.g. "remember last-opened directory") resolves to
+    # a stable per-user config file instead of Qt's fallback "unknown".
+    app.setOrganizationName("RoboticsOLP")
+    app.setApplicationName("RoboticsOLP")
 
     window = MainWindow()
     window.show()

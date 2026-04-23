@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 E = TypeVar("E", bound=Enum)
 
-from PySide6.QtCore import QEvent, QObject, QThread, Qt
+from PySide6.QtCore import QEvent, QObject, QSettings, QThread, Qt
 from PySide6.QtGui import QAction, QMouseEvent, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QStyleFactory
 
@@ -247,14 +247,24 @@ class MainController(
         from robotics_olp.ui.widgets.progress_dialog import LoadingProgressDialog
         from robotics_olp.ui.workers.model_loader_worker import LoadModelWorker
 
+        # Open the dialog in the directory of the last file the user
+        # loaded, so repeat-opens land in the same folder. Invalid /
+        # missing entries fall back to Qt's default (user's home).
+        settings = QSettings()
+        last_dir = settings.value("io/last_open_dir", "", type=str)
+        start_dir = last_dir if last_dir and Path(last_dir).is_dir() else ""
+
         path, _ = QFileDialog.getOpenFileName(
             self._window.widget,
             "Open CAD File",
-            "",
+            start_dir,
             "CAD Files (*.step *.stp *.iges *.igs);;STEP Files (*.step *.stp);;IGES Files (*.iges *.igs);;All Files (*)",
         )
         if not path:
             return
+
+        # Remember the directory of the just-chosen file for next time.
+        settings.setValue("io/last_open_dir", str(Path(path).parent))
 
         self._load_path = path
         self._progress_dialog = LoadingProgressDialog(self._window.widget)
