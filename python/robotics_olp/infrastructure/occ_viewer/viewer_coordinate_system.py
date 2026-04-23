@@ -21,22 +21,10 @@ _DEFAULT_DATUM_CONE_RADIUS_PCT = 0.04
 # Tip length / axis = this × ``arrow_tip_length_scale`` (matches earlier custom-cone visual; OCCT ``ShadingConeLengthPercent``).
 _TIP_LENGTH_FRAC_PER_UNIT_SCALE = 0.085
 
-# Final axis length *= this (style knob after geometry-based sizing).
-_SCENE_CSYS_LENGTH_SCALE = 0.15
-# Axis length ≈ this fraction of the largest world AABB side over visible bodies.
-_SCENE_CSYS_EXTENT_FRACTION = 1.0
-# Mild camera factor on top of geometry scale (see ``_scene_csys_arrow_length_mm``).
-_SCENE_CSYS_CAM_SCALE_MIN = 0.78
-_SCENE_CSYS_CAM_SCALE_MAX = 1.28
-# Label height grows sublinearly with axis length ``tri.Size()`` (large axes from
-# high ``_SCENE_CSYS_EXTENT_FRACTION`` must not blow up X/Y/Z text).
-_SCENE_CSYS_LABEL_HEIGHT_FACTOR = 2.0
-_SCENE_CSYS_LABEL_BASE = 10.0
-_SCENE_CSYS_LABEL_SQRT_COEFF = 1.65
-_SCENE_CSYS_LABEL_HEIGHT_MIN = 12.0
-_SCENE_CSYS_LABEL_HEIGHT_MAX = 44.0
-# Extra scale on computed label height (user-tunable readability).
-_SCENE_CSYS_LABEL_HEIGHT_SCALE = 0.7
+# Constant-screen-size axis length (pixels). ``tri.Size()`` is set to
+# this many pixels' worth of world-mm at the trihedron origin each
+# refresh, so the triad renders at a stable on-screen size at any zoom.
+_SCENE_CSYS_PIXEL_LENGTH = 90.0
 
 
 def _tri_datum_set_shading_cone_pct(tri: Any, length_pct: float, radius_pct: float) -> None:
@@ -140,71 +128,27 @@ class OccViewerCoordinateSystemMixin:
         except (ImportError, TypeError, RuntimeError, AttributeError):
             return sh
 
-    def _scene_csys_world_extent_mm(self) -> float | None:
-        """Largest world AABB edge length (mm) over AIS bodies: full assembly or isolated set."""
-        try:
-            from OCC.Core.Bnd import Bnd_Box
-            from OCC.Core.BRepBndLib import brepbndlib
-        except ImportError:
-            return None
-        visible = self._isolation_visible_ids
-        ctx = self._viewport.context
-        box = Bnd_Box()
-        box.SetGap(0.0)
-        n = 0
-        for _uid, ais in self._uuid_to_ais.items():
-            if visible is not None and _uid not in visible:
-                continue
-            loc = ctx.Location(ais)
-            shw = self._scene_csys_shape_in_world(ais, loc)
-            if shw is None:
-                continue
-            try:
-                brepbndlib.Add(shw, box, False)
-            except (TypeError, RuntimeError):
-                continue
-            n += 1
-        if n == 0 or box.IsVoid():
-            return None
-        try:
-            x_min, y_min, z_min, x_max, y_max, z_max = box.Get()
-        except (TypeError, RuntimeError, ValueError):
-            return None
-        dx = float(x_max - x_min)
-        dy = float(y_max - y_min)
-        dz = float(z_max - z_min)
-        m = max(dx, dy, dz)
-        return m if m > 1e-9 else None
-
     def _scene_csys_arrow_length_mm(self, loc: TopLoc_Location) -> float:
-        """Axis length from visible geometry extent, with a mild camera distance tweak."""
+        """Axis length in world-mm sized to a fixed on-screen pixel length.
+
+        Converts the target screen length into mm at the trihedron's
+        origin using :meth:`_world_mm_per_pixel_at`, which accounts
+        for the camera's current zoom (via ``cam.ViewDimensions``).
+        Refreshed on every camera change through
+        :meth:`_scene_csys_refresh_scale`, so the triad keeps its
+        pixel size whether the user zooms in or out.
+        """
         cfg = self._scene_axes_config
         fallback = max(1.0, float(cfg.length))
-        extent = self._scene_csys_world_extent_mm()
-        if extent is None:
-            extent = fallback
-        geom = extent * float(_SCENE_CSYS_EXTENT_FRACTION)
-        geom = max(4.0, min(4000.0, geom))
         try:
             world = gp_Pnt(0.0, 0.0, 0.0).Transformed(loc.Transformation())
-            view = self._viewport.view
-            cam = view.Camera()
-            eye = cam.Eye()
-            d = cam.Direction()
-            vx = float(world.X() - eye.X())
-            vy = float(world.Y() - eye.Y())
-            vz = float(world.Z() - eye.Z())
-            dist = abs(vx * float(d.X()) + vy * float(d.Y()) + vz * float(d.Z()))
-            if dist < 1e-9:
-                dist = float(cam.Distance())
-            t = min(1.0, max(0.0, dist / 6000.0))
-            cam_scale = _SCENE_CSYS_CAM_SCALE_MIN + (
-                (_SCENE_CSYS_CAM_SCALE_MAX - _SCENE_CSYS_CAM_SCALE_MIN) * t
-            )
+            mm_per_px = float(self._world_mm_per_pixel_at(world))
         except Exception:
-            log.debug("scene csys camera scale failed", exc_info=True)
-            cam_scale = 1.0
-        return float(geom * cam_scale * _SCENE_CSYS_LENGTH_SCALE)
+            log.debug("scene csys pixel-size mapping failed", exc_info=True)
+            return fallback
+        if not math.isfinite(mm_per_px) or mm_per_px <= 0.0:
+            return fallback
+        return float(_SCENE_CSYS_PIXEL_LENGTH) * mm_per_px
 
     def _scene_csys_apply_axis_colors(self, tri: Any) -> None:
         """RGB X/Y/Z from ``ViewerOriginAxesConfig`` (datum wire mode)."""
@@ -303,55 +247,49 @@ class OccViewerCoordinateSystemMixin:
             log.debug("scene csys line width not supported in this OCC build", exc_info=True)
 
     def _scene_csys_apply_label_style(self, tri: Any) -> None:
-        """X/Y/Z axis labels: black; text height tracks axis length but stays bounded."""
+        """Disable X/Y/Z axis labels on the trihedron.
+
+        Tries ``Prs3d_DatumAspect.SetDrawLabels(False)`` first (covers
+        both OCCT label + value text); falls back to blanking each
+        axis label via ``AIS_Trihedron.SetLabel(part, "")`` on OCC
+        builds where the aspect toggle is unavailable.
+        """
+        da = None
         try:
-            sz = float(tri.Size())
-        except (TypeError, AttributeError, RuntimeError):
-            sz = 80.0
-        sz = max(1.0, sz)
-        # sqrt: readable growth for small/medium parts without huge glyphs on large axes.
-        raw = (float(_SCENE_CSYS_LABEL_BASE) + math.sqrt(sz) * float(_SCENE_CSYS_LABEL_SQRT_COEFF)) * float(
-            _SCENE_CSYS_LABEL_HEIGHT_FACTOR
-        )
-        h = min(float(_SCENE_CSYS_LABEL_HEIGHT_MAX), max(float(_SCENE_CSYS_LABEL_HEIGHT_MIN), raw))
-        h *= float(_SCENE_CSYS_LABEL_HEIGHT_SCALE)
+            da = tri.Attributes().DatumAspect()
+        except (TypeError, RuntimeError, AttributeError):
+            log.debug("scene csys datum aspect unavailable", exc_info=True)
+        if da is not None:
+            try:
+                da.SetDrawLabels(False)
+                return
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug("scene csys SetDrawLabels unsupported", exc_info=True)
         try:
             from OCC.Core.Prs3d import Prs3d_DP_XAxis, Prs3d_DP_YAxis, Prs3d_DP_ZAxis
-            from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
 
-            black = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
-            da = tri.Attributes().DatumAspect()
             for part in (Prs3d_DP_XAxis, Prs3d_DP_YAxis, Prs3d_DP_ZAxis):
-                ta = da.TextAspect(part)
-                ta.SetHeight(h)
-                ta.SetColor(black)
+                try:
+                    tri.SetLabel(part, "")
+                except (AttributeError, TypeError, RuntimeError):
+                    log.debug("scene csys SetLabel failed", exc_info=True)
             return
         except (ImportError, AttributeError, TypeError, RuntimeError):
             pass
         try:
             from OCC.Core.Prs3d import Prs3d_DatumParts
-            from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
 
-            black = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
-            da = tri.Attributes().DatumAspect()
             for part in (
                 Prs3d_DatumParts.Prs3d_DP_XAxis,
                 Prs3d_DatumParts.Prs3d_DP_YAxis,
                 Prs3d_DatumParts.Prs3d_DP_ZAxis,
             ):
-                ta = da.TextAspect(part)
-                ta.SetHeight(h)
-                ta.SetColor(black)
+                try:
+                    tri.SetLabel(part, "")
+                except (AttributeError, TypeError, RuntimeError):
+                    log.debug("scene csys SetLabel (enum) failed", exc_info=True)
         except (ImportError, AttributeError, TypeError, RuntimeError):
-            try:
-                from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_sRGB
-
-                black = Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_sRGB)
-                ta = tri.Attributes().DatumAspect().TextAspect()
-                ta.SetHeight(h)
-                ta.SetColor(black)
-            except (ImportError, AttributeError, TypeError, RuntimeError):
-                log.debug("scene csys label style not supported in this OCC build", exc_info=True)
+            log.debug("scene csys label hide not supported in this OCC build", exc_info=True)
 
     def _scene_csys_ensure(self) -> None:
         if getattr(self, "_scene_csys_trihedron", None) is not None:
