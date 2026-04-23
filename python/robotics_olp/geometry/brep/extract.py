@@ -256,6 +256,11 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
     ``FaceExtractResult.centroid`` is the UV-midpoint surface-centre
     POI (in part-local space), or ``None`` for full-revolution
     analytic faces — see :func:`_surface_center_uv_midpoint`.
+
+    Mesh-only faces (e.g. from STL loading) have no underlying
+    ``Geom_Surface``; :class:`BRepAdaptor_Surface` segfaults on such
+    faces rather than raising, so we short-circuit with an all-``None``
+    result when ``BRep_Tool.Surface(face)`` reports no surface.
     """
     surface_type = SurfaceType.OTHER
     area: float | None = None
@@ -266,6 +271,18 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
     centerline: tuple[Point3, Point3] | None = None
     cone_half_angle_rad: float | None = None
     minor_radius: float | None = None
+    if BRep_Tool.Surface(occ_face) is None:
+        return FaceExtractResult(
+            surface_type=surface_type,
+            area=area,
+            radius=radius,
+            centroid=centroid,
+            plane_normal=plane_normal,
+            axis=axis,
+            centerline=centerline,
+            cone_half_angle_rad=cone_half_angle_rad,
+            minor_radius=minor_radius,
+        )
     try:
         trsf = occ_face.Location().Transformation()
         adaptor = BRepAdaptor_Surface(occ_face)

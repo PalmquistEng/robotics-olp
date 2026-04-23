@@ -5,6 +5,11 @@ Supported formats:
   - STEP (.step, .stp) — assembly-aware XCAF loading with per-face colors
   - IGES (.iges, .igs) — healed bodies with colors; 1 body → single Part,
     multiple bodies → artificial Assembly
+  - STL (.stl) — mesh-only (single Part, no B-rep topology, no colors)
+  - glTF (.gltf, .glb) — mesh-only assembly with hierarchy + PBR colors
+  - VRML (.wrl, .vrml) — mesh-only assembly with hierarchy + diffuse colors
+  - OBJ (.obj) — mesh-only assembly with per-group instances + Kd colors
+  - BREP (.brep, .brp) — OCC native B-rep, single-part Assembly
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from typing import Callable
 
 from robotics_olp.domain.model.brep_model import BodyTopology, WatertightStatus
 from robotics_olp.geometry.build_part import build_part_from_shape
+from robotics_olp.geometry.gltf import load_gltf_as_assembly
 from robotics_olp.geometry.iges import (
     IGESTopologyStats,
     analyze_iges_topology,
@@ -28,13 +34,22 @@ from robotics_olp.geometry.iges import (
     load_iges_raw_bodies,
     load_iges_xcaf,
 )
+from robotics_olp.geometry.native_brep import load_brep_as_assembly
+from robotics_olp.geometry.obj import load_obj_as_assembly
 from robotics_olp.geometry.step import load_step_as_assembly
 from robotics_olp.geometry.step_header import parse_step_header
+from robotics_olp.geometry.stl import load_stl_as_assembly
+from robotics_olp.geometry.vrml import load_vrml_as_assembly
 
 _log = logging.getLogger(__name__)
 
 _STEP_EXTENSIONS = {".step", ".stp"}
 _IGES_EXTENSIONS = {".iges", ".igs"}
+_STL_EXTENSIONS = {".stl"}
+_GLTF_EXTENSIONS = {".gltf", ".glb"}
+_VRML_EXTENSIONS = {".wrl", ".vrml"}
+_OBJ_EXTENSIONS = {".obj"}
+_BREP_EXTENSIONS = {".brep", ".brp"}
 
 
 def load_model(
@@ -73,9 +88,92 @@ def load_model(
             file_path, cfg, heal_prompt=heal_prompt, progress=progress,
         )
 
+    if ext in _STL_EXTENSIONS:
+        t0 = time.perf_counter()
+        assembly = load_stl_as_assembly(file_path, progress=progress)
+        t1 = time.perf_counter()
+        if progress is not None:
+            progress("Finalizing import\u2026")
+        _attach_mesh_metadata(assembly, path, schema="STL")
+        t2 = time.perf_counter()
+        _log.info(
+            "Import timing (STL): stl_read=%.3fs finalize_metadata=%.3fs",
+            t1 - t0,
+            t2 - t1,
+        )
+        return assembly
+
+    if ext in _GLTF_EXTENSIONS:
+        t0 = time.perf_counter()
+        assembly = load_gltf_as_assembly(file_path, progress=progress)
+        t1 = time.perf_counter()
+        if progress is not None:
+            progress("Finalizing import\u2026")
+        _attach_mesh_metadata(assembly, path, schema="glTF")
+        t2 = time.perf_counter()
+        _log.info(
+            "Import timing (glTF): gltf_read=%.3fs finalize_metadata=%.3fs",
+            t1 - t0,
+            t2 - t1,
+        )
+        return assembly
+
+    if ext in _VRML_EXTENSIONS:
+        t0 = time.perf_counter()
+        assembly = load_vrml_as_assembly(file_path, progress=progress)
+        t1 = time.perf_counter()
+        if progress is not None:
+            progress("Finalizing import\u2026")
+        _attach_mesh_metadata(assembly, path, schema="VRML")
+        t2 = time.perf_counter()
+        _log.info(
+            "Import timing (VRML): vrml_read=%.3fs finalize_metadata=%.3fs",
+            t1 - t0,
+            t2 - t1,
+        )
+        return assembly
+
+    if ext in _OBJ_EXTENSIONS:
+        t0 = time.perf_counter()
+        assembly = load_obj_as_assembly(file_path, progress=progress)
+        t1 = time.perf_counter()
+        if progress is not None:
+            progress("Finalizing import\u2026")
+        _attach_mesh_metadata(assembly, path, schema="OBJ")
+        t2 = time.perf_counter()
+        _log.info(
+            "Import timing (OBJ): obj_read=%.3fs finalize_metadata=%.3fs",
+            t1 - t0,
+            t2 - t1,
+        )
+        return assembly
+
+    if ext in _BREP_EXTENSIONS:
+        t0 = time.perf_counter()
+        assembly = load_brep_as_assembly(file_path, progress=progress)
+        t1 = time.perf_counter()
+        if progress is not None:
+            progress("Finalizing import\u2026")
+        _attach_mesh_metadata(assembly, path, schema="BREP")
+        t2 = time.perf_counter()
+        _log.info(
+            "Import timing (BREP): brep_read=%.3fs finalize_metadata=%.3fs",
+            t1 - t0,
+            t2 - t1,
+        )
+        return assembly
+
+    supported = sorted(
+        _STEP_EXTENSIONS
+        | _IGES_EXTENSIONS
+        | _STL_EXTENSIONS
+        | _GLTF_EXTENSIONS
+        | _VRML_EXTENSIONS
+        | _OBJ_EXTENSIONS
+        | _BREP_EXTENSIONS
+    )
     raise ValueError(
-        f"Unsupported file format '{ext}'. "
-        f"Supported: {', '.join(sorted(_STEP_EXTENSIONS | _IGES_EXTENSIONS))}"
+        f"Unsupported file format '{ext}'. Supported: {', '.join(supported)}"
     )
 
 
@@ -211,6 +309,27 @@ def _attach_iges_metadata(assembly: Assembly, path: Path) -> None:
         file_path=str(path.resolve()) if path.exists() else None,
         file_size_bytes=file_size,
         step_schema="IGES",
+        units="mm",
+    )
+    assembly.model_summary = compute_model_summary(assembly)
+
+
+def _attach_mesh_metadata(assembly: Assembly, path: Path, schema: str) -> None:
+    """Attach minimal file metadata and model summary for mesh-only formats.
+
+    Mesh formats (STL / glTF / VRML) carry no rich header — no author,
+    no originating system beyond the format name, no explicit units.
+    We still populate ``file_metadata`` with file name / size so the
+    properties panel has something to show, and tag ``step_schema`` with
+    the format label (``"STL"`` / ``"glTF"`` / ``"VRML"``) so downstream
+    code can recognise the mesh-only source.
+    """
+    file_size = path.stat().st_size if path.exists() else None
+    assembly.file_metadata = FileMetadata(
+        file_name=path.name,
+        file_path=str(path.resolve()) if path.exists() else None,
+        file_size_bytes=file_size,
+        step_schema=schema,
         units="mm",
     )
     assembly.model_summary = compute_model_summary(assembly)

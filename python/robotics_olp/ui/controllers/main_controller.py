@@ -262,7 +262,16 @@ class MainController(
             self._window.widget,
             "Open CAD File",
             start_dir,
-            "CAD Files (*.step *.stp *.iges *.igs);;STEP Files (*.step *.stp);;IGES Files (*.iges *.igs);;All Files (*)",
+            "CAD Files (*.step *.stp *.iges *.igs *.stl *.gltf *.glb "
+            "*.wrl *.vrml *.obj *.brep *.brp);;"
+            "STEP Files (*.step *.stp);;"
+            "IGES Files (*.iges *.igs);;"
+            "STL Files (*.stl);;"
+            "glTF Files (*.gltf *.glb);;"
+            "VRML Files (*.wrl *.vrml);;"
+            "OBJ Files (*.obj);;"
+            "BREP Files (*.brep *.brp);;"
+            "All Files (*)",
         )
         if not path:
             return
