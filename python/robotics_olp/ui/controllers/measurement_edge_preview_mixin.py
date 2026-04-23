@@ -166,6 +166,9 @@ class MeasurementEdgePreviewMixin:
         precisions = getattr(self, "_measurement_precisions", None)
         if precisions is not None:
             precisions.pop(mid, None)
+        coord_systems = getattr(self, "_measurement_coord_systems", None)
+        if coord_systems is not None:
+            coord_systems.pop(mid, None)
         viewer = getattr(self, "_viewer", None)
         remove = getattr(viewer, "remove_measurement", None) if viewer else None
         if remove is not None:

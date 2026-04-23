@@ -140,6 +140,56 @@ class PropertySection(QWidget):
         label_widget.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
         self._form.addRow(label_widget, widget)
 
+    def set_content_top_margin(
+        self, px: int, header_vpad_px: int = 4,
+    ) -> None:
+        """Tighten the whole header-button-to-first-row gap.
+
+        The visible vertical gap between the ``▼ Title`` button and the
+        first content row is the sum of three things:
+
+        * the header button's bottom padding (from the shared
+          stylesheet, normally 6 px);
+        * the outer ``sectionLayout`` spacing between the button and the
+          content widget (Qt default, style-dependent);
+        * the content ``QFormLayout``'s ``topMargin`` (10 px from the
+          .ui file).
+
+        Callers specify the desired total via *px* (form top margin,
+        clamped ≥ 0) and *header_vpad_px* (header button top + bottom
+        padding, clamped ≥ 0). Keeping the button's top and bottom
+        padding symmetric ensures the ``▼ Title`` / ``▶ Title`` text is
+        vertically centered inside the bordered section, even when the
+        section is collapsed (no content widget below). The outer
+        layout spacing is zeroed so the gap is fully determined by
+        these two knobs. Used by the Measurement panel for a denser
+        layout; the Properties panel keeps the shared defaults.
+        """
+        target = max(0, int(px))
+        vpad = max(0, int(header_vpad_px))
+
+        # 1) Form's own top margin — the dominant contributor to the
+        #    expanded-state header-to-first-row gap.
+        left, _top, right, bottom = self._form.getContentsMargins()
+        self._form.setContentsMargins(left, target, right, bottom)
+
+        # 2) Outer QVBoxLayout (headerButton -> content) — Qt's default
+        #    style spacing would add ~6 px on top of the margin above.
+        outer = self._root.layout()
+        if outer is not None:
+            outer.setSpacing(0)
+
+        # 3) Header button padding — scoped stylesheet override so only
+        #    this section's button shrinks; the shared class stylesheet
+        #    still governs default instances elsewhere. Keep vertical
+        #    padding symmetric so the text stays centered whether the
+        #    section is expanded or collapsed.
+        self._header_btn.setStyleSheet(
+            f"QPushButton {{ text-align: left;"
+            f" padding: {vpad}px 8px {vpad}px 8px;"
+            f" font-weight: 600; }}",
+        )
+
     def set_expanded(self, expanded: bool) -> None:
         """Programmatically set expanded/collapsed state (matches the arrow toggle)."""
         if expanded == self._expanded:

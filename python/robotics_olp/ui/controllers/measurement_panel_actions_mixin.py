@@ -15,6 +15,7 @@ from uuid import UUID
 from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.measurement import (
     Measurement,
+    MeasurementCoordinateSystem,
     MeasurementMethod,
     MeasurementType,
 )
@@ -39,6 +40,9 @@ class MeasurementPanelActionsMixin:
         panel.clear_requested.connect(self._on_measurement_panel_clear)
         panel.pin_requested.connect(self._on_measurement_panel_pin)
         panel.precision_changed.connect(self._on_measurement_panel_precision_changed)
+        panel.coord_system_changed.connect(
+            self._on_measurement_panel_coord_system_changed,
+        )
         panel.method_changed.connect(self._on_measurement_panel_method_changed)
         panel.extreme_changed.connect(self._on_measurement_panel_extreme_changed)
         # Undo is wired separately by :class:`MeasurementPanelUndoMixin`
@@ -125,6 +129,7 @@ class MeasurementPanelActionsMixin:
             committed.pop(mid, None)
             self._pinned_measurement_ids.discard(mid)
             self._measurement_precisions.pop(mid, None)
+            self._discard_coord_system(mid)
             remove = getattr(self._viewer, "remove_measurement", None)
             if remove is not None:
                 remove(mid)
@@ -201,6 +206,30 @@ class MeasurementPanelActionsMixin:
         # Re-push only the active dim's 3D label — every other dim
         # stays at whatever precision it was committed with.
         self._reapply_active_measurement_label()
+        self._update_measurement_panel()
+
+    def _on_measurement_panel_coord_system_changed(self, cs: object) -> None:
+        """Per-measurement CS dropdown: affects only the active dim / default."""
+        if not isinstance(cs, MeasurementCoordinateSystem):
+            return
+        self._ensure_measurement_panel_state()
+        preview = self._edge_preview_measurement
+        committed = getattr(self, "_committed_measurements", None) or {}
+        active_id = self._active_measurement_id
+        target_id: UUID | None = (
+            preview.id if preview is not None
+            else (active_id if active_id in committed else None)
+        )
+        if target_id is not None:
+            self._stamp_coord_system(target_id, cs)
+            if target_id in committed:
+                method_fn = getattr(self._viewer, "measurement_method", None)
+                method = (
+                    method_fn(target_id) if method_fn else None
+                ) or MeasurementMethod.FREE
+                self._apply_measurement_method(target_id, method)
+        else:
+            self._measurement_coord_system_default = cs
         self._update_measurement_panel()
 
     def _on_measurement_panel_method_changed(self, method: object) -> None:
@@ -342,13 +371,23 @@ class MeasurementPanelActionsMixin:
             anchors = endpoints
 
         p1, p2 = anchors
-        dist = self._projected_distance_mm(p1, p2, method)
+        # CS-aware projection: for LOCAL + projected method, the axis is
+        # the part's local X/Y/Z expressed in world space. ``None`` means
+        # either world CS or FREE (both handled by the world-axis
+        # fallback inside the viewer).
+        axis_world_dir = self._axis_world_dir_for_measurement(
+            measurement, method,
+        )
+        if axis_world_dir is not None:
+            dist = self._projected_distance_along_axis(p1, p2, axis_world_dir)
+        else:
+            dist = self._projected_distance_mm(p1, p2, method)
         label = self._format_measurement_panel_label(
             dist, method, extreme, decimals,
         )
         set_proj = getattr(viewer, "set_measurement_projection", None)
         if set_proj is not None:
-            set_proj(measurement_id, method, label, anchors)
+            set_proj(measurement_id, method, label, anchors, axis_world_dir)
 
     def _reapply_active_measurement_label(self) -> None:
         """Re-push the label for the active measurement after a precision change.
@@ -476,7 +515,26 @@ class MeasurementPanelActionsMixin:
         self._update_measurement_panel()
 
     def _on_measurement_committed(self, measurement_id: UUID) -> None:
-        """Called from :class:`MeasurementMixin` right after a successful commit."""
+        """Called from :class:`MeasurementMixin` right after a successful commit.
+
+        Stamps the current default CS onto the new dim and — when that
+        default is non-world — re-runs the projection path so the 3D
+        dim line aligns with the local axis on the first render.
+        """
         self._ensure_measurement_panel_state()
+        self._ensure_measurement_coord_state()
+        if measurement_id not in self._measurement_coord_systems:
+            self._stamp_coord_system(measurement_id)
         self._active_measurement_id = measurement_id
+        committed = getattr(self, "_committed_measurements", None) or {}
+        if (
+            self._coord_system_for(measurement_id)
+            != MeasurementCoordinateSystem.WORLD
+            and measurement_id in committed
+        ):
+            method_fn = getattr(self._viewer, "measurement_method", None)
+            method = (
+                method_fn(measurement_id) if method_fn else None
+            ) or MeasurementMethod.FREE
+            self._apply_measurement_method(measurement_id, method)
         self._update_measurement_panel()

@@ -24,7 +24,7 @@ _TIP_LENGTH_FRAC_PER_UNIT_SCALE = 0.085
 # Constant-screen-size axis length (pixels). ``tri.Size()`` is set to
 # this many pixels' worth of world-mm at the trihedron origin each
 # refresh, so the triad renders at a stable on-screen size at any zoom.
-_SCENE_CSYS_PIXEL_LENGTH = 90.0
+_SCENE_CSYS_PIXEL_LENGTH = 60.0
 
 
 def _tri_datum_set_shading_cone_pct(tri: Any, length_pct: float, radius_pct: float) -> None:
@@ -247,12 +247,18 @@ class OccViewerCoordinateSystemMixin:
             log.debug("scene csys line width not supported in this OCC build", exc_info=True)
 
     def _scene_csys_apply_label_style(self, tri: Any) -> None:
-        """Disable X/Y/Z axis labels on the trihedron.
+        """Suppress the X / Y / Z axis labels on the trihedron.
 
-        Tries ``Prs3d_DatumAspect.SetDrawLabels(False)`` first (covers
-        both OCCT label + value text); falls back to blanking each
-        axis label via ``AIS_Trihedron.SetLabel(part, "")`` on OCC
-        builds where the aspect toggle is unavailable.
+        Belt-and-suspenders — every OCC build seems to honour a
+        different combination of these, so we call them all:
+
+        * ``Prs3d_DatumAspect.SetDrawLabels(False)`` toggles the
+          dataset-wide label draw flag.
+        * ``AIS_Trihedron.SetLabel(part, "")`` replaces each axis'
+          label string so even if the draw flag is ignored the text
+          renders as empty glyphs.
+        * Text-aspect height set to ``0.0`` collapses any glyph that
+          slips through the first two.
         """
         da = None
         try:
@@ -262,34 +268,36 @@ class OccViewerCoordinateSystemMixin:
         if da is not None:
             try:
                 da.SetDrawLabels(False)
-                return
             except (AttributeError, TypeError, RuntimeError):
                 log.debug("scene csys SetDrawLabels unsupported", exc_info=True)
+        parts: tuple[Any, ...] = ()
         try:
             from OCC.Core.Prs3d import Prs3d_DP_XAxis, Prs3d_DP_YAxis, Prs3d_DP_ZAxis
 
-            for part in (Prs3d_DP_XAxis, Prs3d_DP_YAxis, Prs3d_DP_ZAxis):
-                try:
-                    tri.SetLabel(part, "")
-                except (AttributeError, TypeError, RuntimeError):
-                    log.debug("scene csys SetLabel failed", exc_info=True)
-            return
+            parts = (Prs3d_DP_XAxis, Prs3d_DP_YAxis, Prs3d_DP_ZAxis)
         except (ImportError, AttributeError, TypeError, RuntimeError):
-            pass
-        try:
-            from OCC.Core.Prs3d import Prs3d_DatumParts
+            try:
+                from OCC.Core.Prs3d import Prs3d_DatumParts
 
-            for part in (
-                Prs3d_DatumParts.Prs3d_DP_XAxis,
-                Prs3d_DatumParts.Prs3d_DP_YAxis,
-                Prs3d_DatumParts.Prs3d_DP_ZAxis,
-            ):
+                parts = (
+                    Prs3d_DatumParts.Prs3d_DP_XAxis,
+                    Prs3d_DatumParts.Prs3d_DP_YAxis,
+                    Prs3d_DatumParts.Prs3d_DP_ZAxis,
+                )
+            except (ImportError, AttributeError, TypeError, RuntimeError):
+                log.debug("scene csys datum part enum unavailable", exc_info=True)
+                return
+        for part in parts:
+            try:
+                tri.SetLabel(part, "")
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug("scene csys SetLabel failed", exc_info=True)
+            if da is not None:
                 try:
-                    tri.SetLabel(part, "")
+                    ta = da.TextAspect(part)
+                    ta.SetHeight(0.0)
                 except (AttributeError, TypeError, RuntimeError):
-                    log.debug("scene csys SetLabel (enum) failed", exc_info=True)
-        except (ImportError, AttributeError, TypeError, RuntimeError):
-            log.debug("scene csys label hide not supported in this OCC build", exc_info=True)
+                    log.debug("scene csys TextAspect height clear failed", exc_info=True)
 
     def _scene_csys_ensure(self) -> None:
         if getattr(self, "_scene_csys_trihedron", None) is not None:

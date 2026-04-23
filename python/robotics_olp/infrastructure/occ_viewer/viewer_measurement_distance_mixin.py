@@ -220,7 +220,7 @@ class OccViewerMeasurementDistanceMixin:
                     ctx.Erase(entry.line_ais, False)
                 except (TypeError, RuntimeError, AttributeError):
                     pass
-            axis_dir = _axis_direction(entry.method)
+            axis_dir = _axis_direction(entry.method, entry.axis_world_dir)
             if axis_dir is not None and entry.arrow_ais is not None:
                 arrow_shape, _ = self._build_arrow_compound_for(
                     pe1, pe2, direction_override=axis_dir,

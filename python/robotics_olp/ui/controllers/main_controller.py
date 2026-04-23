@@ -32,6 +32,9 @@ from robotics_olp.domain.services.material_library import MaterialLibrary
 from robotics_olp.domain.services.snap_resolver import SnapResolver
 
 from robotics_olp.ui.controllers.material_mixin import MaterialMixin
+from robotics_olp.ui.controllers.measurement_coord_system_mixin import (
+    MeasurementCoordSystemMixin,
+)
 from robotics_olp.ui.controllers.measurement_mixin import MeasurementMixin
 from robotics_olp.ui.controllers.measurement_panel_mixin import MeasurementPanelMixin
 from robotics_olp.ui.controllers.measurement_tree_mixin import MeasurementTreeMixin
@@ -53,6 +56,7 @@ class MainController(
     TreeMixin,
     MeasurementTreeMixin,
     MeasurementPanelMixin,
+    MeasurementCoordSystemMixin,
     MeasurementMixin,
     SelectionMixin,
     PropertiesMixin,

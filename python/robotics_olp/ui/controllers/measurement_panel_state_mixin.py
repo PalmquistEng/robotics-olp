@@ -9,6 +9,7 @@ from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.assembly import ComponentInstance
 from robotics_olp.domain.model.measurement import (
     Measurement,
+    MeasurementCoordinateSystem,
     MeasurementMethod,
     MeasurementType,
 )
@@ -109,6 +110,7 @@ class MeasurementPanelStateMixin:
     def _update_measurement_panel(self) -> None:
         """Rebuild panel state from current controller state and repaint."""
         self._ensure_measurement_panel_state()
+        self._ensure_measurement_coord_state()
         panel = self._measurement_panel()
         if panel is None:
             return
@@ -206,10 +208,15 @@ class MeasurementPanelStateMixin:
                     has_active_measurement=True,
                     available_methods=(),
                     dim_kind=state.dim_kind,
+                    coord_system=self._coord_system_for(m.id),
                 )
 
-        sel1 = self._selection_info_from_pick(m.ref1)
-        sel2 = self._selection_info_from_pick(m.ref2) if m.ref2 is not None else None
+        cs_frame = self._csys_frame_for_measurement(m)
+        sel1 = self._selection_info_from_pick(m.ref1, cs_frame)
+        sel2 = (
+            self._selection_info_from_pick(m.ref2, cs_frame)
+            if m.ref2 is not None else None
+        )
 
         # Viewer is the source of truth for the currently displayed
         # method + endpoints (kept in sync via ``set_measurement_projection``).
@@ -227,7 +234,13 @@ class MeasurementPanelStateMixin:
         endpoints = endpoints_fn(m.id) if endpoints_fn is not None else None
         if endpoints is not None:
             p1, p2 = endpoints
-            distance_mm = self._projected_distance_mm(p1, p2, method)
+            axis_world_dir = self._axis_world_dir_for_measurement(m, method)
+            if axis_world_dir is not None:
+                distance_mm = self._projected_distance_along_axis(
+                    p1, p2, axis_world_dir,
+                )
+            else:
+                distance_mm = self._projected_distance_mm(p1, p2, method)
 
         # MIN / MAX radios only matter if at least one anchor is an edge.
         extreme_available = self._distance_dim_supports_extreme(m)
@@ -249,6 +262,7 @@ class MeasurementPanelStateMixin:
             available_methods=ALL_DISTANCE_METHODS,
             active_extreme=extreme,
             extreme_available=extreme_available,
+            coord_system=self._coord_system_for(m.id),
         )
 
     @staticmethod
@@ -269,15 +283,18 @@ class MeasurementPanelStateMixin:
         viewer's current method (MIN / MAX) to decide which of the two
         stored values drives the headline label.
         """
-        sel1 = self._selection_info_from_pick(m.ref1)
+        cs_frame = self._csys_frame_for_measurement(m)
+        sel1 = self._selection_info_from_pick(m.ref1, cs_frame)
         sel2 = (
-            self._selection_info_from_pick(m.ref2) if m.ref2 is not None else None
+            self._selection_info_from_pick(m.ref2, cs_frame)
+            if m.ref2 is not None else None
         )
         # 3-point angle: ``ref3`` is the second outer leg (apex sits in
         # ``ref2``). Two-line angles leave ``ref3`` as ``None`` so the
         # third panel block stays hidden.
         sel3 = (
-            self._selection_info_from_pick(m.ref3) if m.ref3 is not None else None
+            self._selection_info_from_pick(m.ref3, cs_frame)
+            if m.ref3 is not None else None
         )
         viewer = self._viewer
         method: MeasurementMethod = MeasurementMethod.MIN
@@ -305,12 +322,24 @@ class MeasurementPanelStateMixin:
             has_active_measurement=True,
             available_methods=(MeasurementMethod.MIN, MeasurementMethod.MAX),
             dim_kind=MeasurementType.ANGLE,
+            coord_system=self._coord_system_for(m.id),
         )
 
     def _panel_state_from_picks(self) -> MeasurementPanelState:
         """Pre-commit case: show Selection 1 if user has made a first pick."""
         first: PickResult | None = getattr(self, "_measurement_first_pick", None)
-        sel1 = self._selection_info_from_pick(first) if first is not None else None
+        # Pre-commit picks inherit the panel's default CS; the stamped
+        # per-measurement CS is only assigned at commit time.
+        cs = self._measurement_coord_system_default
+        cs_frame = (
+            self._csys_frame_for_pick(first)
+            if (first is not None and cs == MeasurementCoordinateSystem.LOCAL)
+            else None
+        )
+        sel1 = (
+            self._selection_info_from_pick(first, cs_frame)
+            if first is not None else None
+        )
         return MeasurementPanelState(
             selection1=sel1,
             selection2=None,
@@ -320,6 +349,7 @@ class MeasurementPanelStateMixin:
             precision_decimals=self._measurement_panel_precision,
             has_active_measurement=False,
             available_methods=(),
+            coord_system=cs,
         )
 
     def _panel_state_from_edge_preview(
@@ -338,7 +368,8 @@ class MeasurementPanelStateMixin:
         panel widget re-prefixes "R" / "Ø" / "Length" based on
         ``dim_kind``).
         """
-        sel1 = self._selection_info_from_pick(preview.ref1)
+        cs_frame = self._csys_frame_for_measurement(preview)
+        sel1 = self._selection_info_from_pick(preview.ref1, cs_frame)
         kind: MeasurementType
         value_mm: float
         if info.kind == EdgePreviewKind.CIRCLE and info.radius_mm is not None:
@@ -361,6 +392,7 @@ class MeasurementPanelStateMixin:
             has_active_measurement=True,
             available_methods=(),
             dim_kind=kind,
+            coord_system=self._coord_system_for(preview.id),
         )
 
     # ------------------------------------------------------------------
@@ -368,12 +400,23 @@ class MeasurementPanelStateMixin:
     # ------------------------------------------------------------------
 
     def _selection_info_from_pick(
-        self, pick: PickResult | None,
+        self,
+        pick: PickResult | None,
+        cs_frame: tuple[Point3, object] | None = None,
     ) -> SelectionInfo | None:
+        """Build a ``SelectionInfo`` for *pick*, transforming coords into *cs_frame*.
+
+        *cs_frame* is ``(origin_world, rotation_3x3)`` — the CS whose
+        basis the displayed coordinates should be expressed in.
+        ``None`` means "world CS" (pass-through). Only the *displayed*
+        coordinates rotate; the underlying ``PickResult`` / world anchors
+        stay untouched.
+        """
         if pick is None:
             return None
         part_name = self._pick_part_name(pick)
-        coord = self._resolve_pick_world(pick)
+        coord_world = self._resolve_pick_world(pick)
+        coord = self._coord_mm_for_display(coord_world, cs_frame)
         # Edge picks get a richer summary when we can classify them as
         # a supported edge preview (line / arc / closed circle /
         # freeform): topology label becomes "Line" / "Arc" / "Circle" /
@@ -388,7 +431,9 @@ class MeasurementPanelStateMixin:
                 coord_mm=coord,
                 edge_length_mm=edge_info.length_mm,
                 edge_radius_mm=edge_info.radius_mm,
-                edge_center_mm=edge_info.center,
+                edge_center_mm=self._coord_mm_for_display(
+                    edge_info.center, cs_frame,
+                ),
             )
         # FACE and face-anchored POI (surface-centre) picks get an
         # analytic surface summary — type, radius / axis / area, etc.

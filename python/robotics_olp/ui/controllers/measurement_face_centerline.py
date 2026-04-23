@@ -120,6 +120,7 @@ def _face_centerline_for_pick(
     world_matrix_for,  # Callable[[ComponentInstance], np.ndarray]
     *,
     must_include_world: Iterable[Point3] = (),
+    overshoot_factor: float = 0.1,
 ) -> tuple[Point3, Point3] | None:
     if (
         pick.mode != PickMode.FACE
@@ -142,8 +143,44 @@ def _face_centerline_for_pick(
     mat = world_matrix_for(inst)
     return face_axis_centerline(
         brep, fi, face_info.axis_point, face_info.axis_dir, mat,
+        overshoot_factor=overshoot_factor,
         must_include_world=must_include_world,
     )
+
+
+def _pad_segment_mm(
+    seg: tuple[Point3, Point3], pad_mm: float,
+) -> tuple[Point3, Point3]:
+    """Extend *seg* by *pad_mm* at **both** ends along its own direction.
+
+    Used to apply the shared axis-to-axis overshoot so two bores of
+    different lengths still overshoot the dim feet by the same amount.
+    Returns *seg* unchanged when *pad_mm* ≤ 0 or the segment is
+    degenerate (zero-length, nothing to pad along).
+    """
+    if pad_mm <= 0.0:
+        return seg
+    a = np.asarray(seg[0], dtype=np.float64)
+    b = np.asarray(seg[1], dtype=np.float64)
+    d = b - a
+    length = float(np.linalg.norm(d))
+    if length < 1e-12:
+        return seg
+    u = d / length
+    a2 = a - pad_mm * u
+    b2 = b + pad_mm * u
+    return (
+        (float(a2[0]), float(a2[1]), float(a2[2])),
+        (float(b2[0]), float(b2[1]), float(b2[2])),
+    )
+
+
+# Overshoot applied past each dim foot when drawing the two axis
+# center lines. Expressed as a fraction of the *longer* of the two raw
+# face-extent spans so both bores overshoot by the same absolute mm —
+# drafting convention, and avoids the "short cylinder has a short
+# overshoot, long cylinder has a long overshoot" asymmetry.
+_AXIS_TO_AXIS_OVERSHOOT_FACTOR = 0.1
 
 
 def centerlines_for_axis_to_axis(
@@ -167,22 +204,43 @@ def centerlines_for_axis_to_axis(
     dim even when the two axes are near-perpendicular and the foot
     lands beyond the face extent.
 
-    Returns an empty list when neither face is axis-bearing; one or
-    two segments otherwise, in ``ref1`` / ``ref2`` order.
+    Both segments are extended past the face extent by the **same**
+    absolute overshoot length (``_AXIS_TO_AXIS_OVERSHOOT_FACTOR`` ×
+    the larger of the two raw spans). This keeps the "past the dim"
+    portion of each center line visually consistent even when the two
+    cylinders have very different bore lengths. Returns an empty list
+    when neither face is axis-bearing; one or two segments otherwise,
+    in ``ref1`` / ``ref2`` order.
     """
-    out: list[tuple[Point3, Point3]] = []
     inc1: tuple[Point3, ...] = () if foot1_world is None else (foot1_world,)
     inc2: tuple[Point3, ...] = () if foot2_world is None else (foot2_world,)
-    seg1 = _face_centerline_for_pick(
+    # Two-pass: first compute each segment *without* any overshoot so
+    # the raw face-extent spans drive a shared pad distance; then
+    # apply that pad symmetrically to both segments.
+    seg1_raw = _face_centerline_for_pick(
         ref1, face1, find_instance, resolve_brep_face_index, world_matrix_for,
-        must_include_world=inc1,
+        must_include_world=inc1, overshoot_factor=0.0,
     )
-    if seg1 is not None:
-        out.append(seg1)
-    seg2 = _face_centerline_for_pick(
+    seg2_raw = _face_centerline_for_pick(
         ref2, face2, find_instance, resolve_brep_face_index, world_matrix_for,
-        must_include_world=inc2,
+        must_include_world=inc2, overshoot_factor=0.0,
     )
-    if seg2 is not None:
-        out.append(seg2)
+
+    def _span_mm(seg: tuple[Point3, Point3] | None) -> float:
+        if seg is None:
+            return 0.0
+        a = np.asarray(seg[0], dtype=np.float64)
+        b = np.asarray(seg[1], dtype=np.float64)
+        return float(np.linalg.norm(b - a))
+
+    shared_pad_mm = (
+        max(_span_mm(seg1_raw), _span_mm(seg2_raw))
+        * _AXIS_TO_AXIS_OVERSHOOT_FACTOR
+    )
+
+    out: list[tuple[Point3, Point3]] = []
+    if seg1_raw is not None:
+        out.append(_pad_segment_mm(seg1_raw, shared_pad_mm))
+    if seg2_raw is not None:
+        out.append(_pad_segment_mm(seg2_raw, shared_pad_mm))
     return out

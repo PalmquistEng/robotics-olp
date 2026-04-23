@@ -32,6 +32,25 @@ class MeasurementMethod(str, Enum):
     ALONG_VECTOR = "along_vector"
 
 
+class MeasurementCoordinateSystem(str, Enum):
+    """Display coordinate system for a measurement's readouts / annotation.
+
+    Measurement geometry is always stored and computed in world
+    coordinates; this enum is a pure *display* choice that determines
+    which frame the panel, tree, and annotation text present:
+
+    * ``WORLD`` (default) — anchor coordinates, projected distances
+      (X/Y/Z) and axis labels are expressed in the assembly/world frame.
+    * ``LOCAL`` — the same values are transformed / projected using the
+      local frame of the first anchor's ``ComponentInstance`` (its
+      world placement). World anchors are never mutated; only the
+      *presented* numbers and the 3D dimension-line direction change.
+    """
+
+    WORLD = "world"
+    LOCAL = "local"
+
+
 class MeasurementUnit(str, Enum):
     """Unit for ``Measurement.value`` (linear or angular, depending on ``type``)."""
 

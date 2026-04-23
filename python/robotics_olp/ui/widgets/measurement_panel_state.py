@@ -22,7 +22,11 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from robotics_olp.core_types import Point3
 from robotics_olp.domain.model.brep_model import SurfaceType
-from robotics_olp.domain.model.measurement import MeasurementMethod, MeasurementType
+from robotics_olp.domain.model.measurement import (
+    MeasurementCoordinateSystem,
+    MeasurementMethod,
+    MeasurementType,
+)
 from robotics_olp.ui.widgets.property_section import PropertySection
 
 
@@ -107,6 +111,12 @@ class MeasurementPanelState:
     # panel hides the radios via ``extreme_available`` below.
     active_extreme: MeasurementMethod = MeasurementMethod.MIN
     extreme_available: bool = False
+    # Display coordinate system for this snapshot. When no measurement
+    # is active this is the *default* (applied to NEW measurements);
+    # once a measurement is selected it's the per-measurement choice
+    # (stamped at commit time, mutable only via the panel while that
+    # dim stays active).
+    coord_system: MeasurementCoordinateSystem = MeasurementCoordinateSystem.WORLD
 
 
 # Radio button order matches the user's UX spec: X, Y, Z, 3D for
@@ -199,6 +209,12 @@ class SelectionBlock(QWidget):
         self._section = PropertySection(title)
         self._section.set_expanded(False)
         layout.addWidget(self._section)
+
+    def set_content_top_margin(
+        self, px: int, header_vpad_px: int = 4,
+    ) -> None:
+        """Forward to the wrapped :class:`PropertySection` for header-gap tuning."""
+        self._section.set_content_top_margin(px, header_vpad_px=header_vpad_px)
 
     def set_info(self, info: SelectionInfo | None, decimals: int) -> None:
         """Render *info*, formatting coords / edge metrics with *decimals* digits.

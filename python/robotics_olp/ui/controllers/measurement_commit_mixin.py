@@ -22,6 +22,7 @@ from robotics_olp.domain.model.measurement import (
     MeasurementValue,
 )
 from robotics_olp.domain.model.selection import PickMode, PickResult
+from robotics_olp.domain.services.measurement_compat import MeasurementCombo
 from robotics_olp.ui.controllers.measurement_face_anchors import is_planar_face
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,9 @@ class MeasurementCommitMixin:
         precisions = getattr(self, "_measurement_precisions", None)
         if precisions is not None:
             precisions.clear()
+        coord_systems = getattr(self, "_measurement_coord_systems", None)
+        if coord_systems is not None:
+            coord_systems.clear()
         if hasattr(self._viewer, "clear_measurements"):
             self._viewer.clear_measurements()
 
@@ -61,12 +65,15 @@ class MeasurementCommitMixin:
             return
         viewer = self._viewer
         precisions = getattr(self, "_measurement_precisions", None)
+        coord_systems = getattr(self, "_measurement_coord_systems", None)
         for mid in list(committed.keys()):
             if mid in pinned:
                 continue
             committed.pop(mid, None)
             if precisions is not None:
                 precisions.pop(mid, None)
+            if coord_systems is not None:
+                coord_systems.pop(mid, None)
             remove = getattr(viewer, "remove_measurement", None)
             if remove is not None:
                 remove(mid)
@@ -329,6 +336,9 @@ class MeasurementCommitMixin:
         precisions = getattr(self, "_measurement_precisions", None)
         if precisions is not None:
             precisions.pop(stored_id, None)
+        coord_systems = getattr(self, "_measurement_coord_systems", None)
+        if coord_systems is not None:
+            coord_systems.pop(stored_id, None)
         remove = getattr(self._viewer, "remove_measurement", None)
         if remove is not None:
             remove(stored_id)
@@ -442,6 +452,17 @@ class MeasurementCommitMixin:
             )
             self._show_measurement_status_toast(decision.reason)
             return None
+        # Geometric guard on top of the type-based classifier: two
+        # coaxial cylinders pass the AXIS_AXIS type check but have no
+        # meaningful axis-to-axis distance to annotate. Intersecting
+        # non-parallel axes (shortest distance also zero) stay
+        # committable — see ``_axis_axis_coaxial_rejection_reason``.
+        if decision.combo == MeasurementCombo.AXIS_AXIS:
+            coaxial_reason = self._axis_axis_coaxial_rejection_reason(ref1, ref2)
+            if coaxial_reason is not None:
+                log.info("commit rejected (coaxial): %s", coaxial_reason)
+                self._show_measurement_status_toast(coaxial_reason)
+                return None
         angle_measurement = self._try_commit_angle_measurement(ref1, ref2)
         if angle_measurement is not None:
             return angle_measurement

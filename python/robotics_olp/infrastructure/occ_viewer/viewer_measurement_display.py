@@ -233,7 +233,7 @@ class OccViewerMeasurementDisplayMixin(
             if (dx * dx + dy * dy + dz * dz) < 1e-12:
                 # Degenerate projection — rebuild collapsed-dim arrows along the
                 # projection axis so they stay tip-to-tip at the midpoint.
-                axis_dir = _axis_direction(entry.method)
+                axis_dir = _axis_direction(entry.method, entry.axis_world_dir)
                 pe1 = gp_Pnt(float(e1[0]), float(e1[1]), float(e1[2]))
                 pe2 = gp_Pnt(float(e2[0]), float(e2[1]), float(e2[2]))
                 if axis_dir is not None and entry.arrow_ais is not None:
@@ -280,6 +280,7 @@ class OccViewerMeasurementDisplayMixin(
         method: MeasurementMethod,
         label_text: str,
         anchors_world: tuple[Point3, Point3] | None = None,
+        axis_world_dir: Point3 | None = None,
     ) -> None:
         """Switch an existing committed dim to a new projection method.
 
@@ -288,6 +289,11 @@ class OccViewerMeasurementDisplayMixin(
         crosses follow the recomputed edge-slide positions (otherwise
         the dim line moves but the crosses stay parked on the original
         MIN-3D points).
+
+        *axis_world_dir* is the explicit world-space direction for the
+        projection axis (e.g. a part's local X in world coords for a
+        measurement displayed in the Local coordinate system). Pass
+        ``None`` to keep the world-axis behaviour derived from *method*.
         """
         displays = self._ensure_measurement_displays()
         entry = displays.get(measurement_id)
@@ -295,6 +301,10 @@ class OccViewerMeasurementDisplayMixin(
             return
         entry.method = method
         entry.text = label_text
+        # Always re-stamp the axis override (``None`` clears it); the
+        # axis direction is a display choice tied to the *current* CS,
+        # not an intrinsic property of the anchors.
+        entry.axis_world_dir = axis_world_dir
         if anchors_world is not None:
             entry.p1, entry.p2 = anchors_world
             if len(entry.anchors) >= 2:
@@ -474,7 +484,7 @@ class OccViewerMeasurementDisplayMixin(
             # Zero-length dim — use the projection axis direction (if any)
             # so the label lands beside the collapsed arrows instead of
             # dead-centre between them.
-            axis_dir = _axis_direction(entry.method)
+            axis_dir = _axis_direction(entry.method, entry.axis_world_dir)
             if axis_dir is None:
                 return mid_w, height_px, Graphic3d_HTA_CENTER, Graphic3d_VTA_CENTER
             d = gp_Vec(axis_dir.X(), axis_dir.Y(), axis_dir.Z())

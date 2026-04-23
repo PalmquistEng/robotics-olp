@@ -95,7 +95,7 @@ class ViewerOriginAxesConfig(StrictBaseModel):
     datum_display_mode: Literal["shaded", "wireframe"] = "shaded"
     arrow_tip_length_scale: float = 3.0  # Shaded ``ShadingConeLengthPercent`` ≈ 0.085 × this (axis fraction; clamped)
     arrow_tip_radius_scale: float = 1.5  # Shaded ``ShadingConeRadiusPercent`` = 0.04 × this (cone base vs axis; clamped)
-    thickness: float = 1.5  # Screen-space pixel width (AIS_Trihedron datum axes)
+    thickness: float = 1.0  # Screen-space pixel width (AIS_Trihedron datum axes)
     x_color: ColorRGBA = (0.85, 0.15, 0.15, 1.0)
     y_color: ColorRGBA = (0.15, 0.70, 0.15, 1.0)
     z_color: ColorRGBA = (0.15, 0.30, 0.85, 1.0)

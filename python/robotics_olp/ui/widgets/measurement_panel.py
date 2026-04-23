@@ -39,7 +39,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from robotics_olp.domain.model.measurement import MeasurementMethod, MeasurementType
+from robotics_olp.domain.model.measurement import (
+    MeasurementCoordinateSystem,
+    MeasurementMethod,
+    MeasurementType,
+)
 from robotics_olp.ui.widgets.measurement_panel_state import (
     ANGLE_METHOD_ORDER,
     DISTANCE_EXTREME_LABELS,
@@ -51,7 +55,93 @@ from robotics_olp.ui.widgets.measurement_panel_state import (
     SelectionBlock,
     SelectionInfo,
 )
+
+COORD_SYSTEM_ORDER: tuple[MeasurementCoordinateSystem, ...] = (
+    MeasurementCoordinateSystem.WORLD,
+    MeasurementCoordinateSystem.LOCAL,
+)
+COORD_SYSTEM_LABELS: dict[MeasurementCoordinateSystem, str] = {
+    MeasurementCoordinateSystem.WORLD: "World",
+    MeasurementCoordinateSystem.LOCAL: "Local",
+}
 from robotics_olp.ui.widgets.property_section import PropertySection
+
+# ---------------------------------------------------------------------------
+# Layout constants — tweak these to resize / re-space the Measurement panel.
+#
+# All values are in device-independent pixels (px) unless noted. The panel
+# applies them in ``__init__`` / the ``_build_*`` helpers, so a reload of
+# the panel (switch out of and back into Measure mode, or restart the app)
+# is enough to see the effect.
+# ---------------------------------------------------------------------------
+
+# Outer padding around the whole panel content (left, top, right, bottom).
+# This is the gap between the scroll viewport and the first/last section.
+PANEL_CONTENT_MARGIN_PX: int = 6
+
+# Vertical gap between top-level blocks: the header group (toolbar +
+# Precision + Coordinate System), the Dimension card, and each Selection
+# card. Does NOT affect spacing *inside* the header group — see
+# ``HEADER_GROUP_SPACING_PX`` for that.
+PANEL_SECTION_SPACING_PX: int = 10
+
+# Vertical spacing inside the grouped header (Undo/Clear/Pin row,
+# Precision row, Coordinate System row). Kept tight so the three rows
+# read as one cluster above the first section card.
+HEADER_GROUP_SPACING_PX: int = 0
+
+# Horizontal spacing between the Undo / Clear / Pin buttons.
+TOOLBAR_BUTTON_SPACING_PX: int = 6
+
+# Extra horizontal padding added to the widest toolbar button label
+# ("Pinned") to size every toolbar button uniformly. Covers native button
+# chrome so the text isn't tight against the border.
+TOOLBAR_BUTTON_PADDING_PX: int = 28
+
+# Horizontal spacing between the row label ("Precision" /
+# "Coordinate System") and its combo box.
+HEADER_ROW_LABEL_COMBO_SPACING_PX: int = 6
+
+# Extra padding added to the widest header-row label when computing the
+# shared label-column width. Gives breathing room between the label text
+# and the combo box that follows it.
+HEADER_ROW_LABEL_PADDING_PX: int = 8
+
+# Extra horizontal padding added to the combo sample text
+# ("0.123456789") to cover the dropdown-arrow chrome across Fusion /
+# macOS / Windows styles. ~40 px is a safe cross-platform value.
+HEADER_COMBO_CHROME_PADDING_PX: int = 40
+
+# Sample string used to size the Precision / Coordinate System combos.
+# Picking a string one digit longer than the widest real option
+# ("0.12345678") leaves a small margin so the combo doesn't resize as
+# the user cycles entries.
+HEADER_COMBO_SAMPLE_TEXT: str = "0.123456789"
+
+# Top margin inside each PropertySection's content area — i.e. the gap
+# between the ``▼ Title`` header button and the first row. Applied via
+# ``PropertySection.set_content_top_margin`` to the Dimension card and
+# every Selection card. The shared PropertySection default is 10 px; a
+# smaller value tightens the panel, a larger value makes it breathier.
+SECTION_CONTENT_TOP_MARGIN_PX: int = 10
+
+# Vertical padding (top == bottom) applied to each section's
+# ``▼ Title`` / ``▶ Title`` header button. Kept symmetric so the header
+# text is vertically centered inside the bordered card, whether the
+# section is expanded or collapsed. Lower = shorter / tighter header,
+# higher = roomier. The shared PropertySection default is 6 px; 4 px
+# gives a noticeably more compact measurement panel.
+SECTION_HEADER_VPAD_PX: int = 4
+
+# Horizontal spacing between the "Mode:" / "Extent:" label and its
+# radio buttons inside the Dimension card.
+DIMENSION_RADIO_ROW_SPACING_PX: int = 6
+
+# Minimum point-size and size-bump for the bold headline value
+# ("Distance 200.000 mm" etc.) inside the Dimension card. Final size is
+# ``max(MIN_POINT_SIZE, default_font_pt + BUMP)``.
+DIMENSION_VALUE_FONT_MIN_PT: int = 11
+DIMENSION_VALUE_FONT_BUMP_PT: int = 1
 
 __all__ = [
     "MeasurementPanel",
@@ -74,6 +164,7 @@ class MeasurementPanel(QWidget):
     method_changed = Signal(object)          # MeasurementMethod (projection or angle min/max)
     extreme_changed = Signal(object)         # MeasurementMethod (MIN / MAX) for distance
     precision_changed = Signal(int)          # decimals (0-8)
+    coord_system_changed = Signal(object)    # MeasurementCoordinateSystem (World / Local)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -111,11 +202,28 @@ class MeasurementPanel(QWidget):
         outer.addWidget(self._scroll)
 
         root = QVBoxLayout(content)
-        root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(10)
+        root.setContentsMargins(
+            PANEL_CONTENT_MARGIN_PX, PANEL_CONTENT_MARGIN_PX,
+            PANEL_CONTENT_MARGIN_PX, PANEL_CONTENT_MARGIN_PX,
+        )
+        root.setSpacing(PANEL_SECTION_SPACING_PX)
 
-        self._build_toolbar(root)
-        self._build_precision_row(root)
+        # Toolbar + Precision + Coordinate System share a tight inner
+        # stack so the label/combo rows sit visually next to the
+        # Undo/Clear/Pin buttons; the root's PANEL_SECTION_SPACING_PX
+        # is preserved between this grouped header and the Dimension
+        # section below.
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(HEADER_GROUP_SPACING_PX)
+        self._build_toolbar(header)
+        # Shared label column width keeps the two combos horizontally
+        # aligned regardless of which label happens to be longer.
+        label_w = self._header_label_column_width()
+        self._build_precision_row(header, label_w)
+        self._build_coord_system_row(header, label_w)
+        root.addLayout(header)
+
         self._build_dimension_section(root)
         self._build_selection_blocks(root)
 
@@ -134,7 +242,7 @@ class MeasurementPanel(QWidget):
     def _build_toolbar(self, root: QVBoxLayout) -> None:
         """Undo / Clear / Pin buttons — symmetrical width based on widest label."""
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(TOOLBAR_BUTTON_SPACING_PX)
 
         self._btn_undo = QPushButton("Undo")
         self._btn_undo.setToolTip(
@@ -162,18 +270,34 @@ class MeasurementPanel(QWidget):
         btn_fm = self._btn_clear.fontMetrics()
         btn_min_w = max(
             btn_fm.horizontalAdvance(s) for s in ("Undo", "Clear", "Pinned")
-        ) + 28
+        ) + TOOLBAR_BUTTON_PADDING_PX
         for btn in (self._btn_undo, self._btn_clear, self._btn_pin):
             btn.setMinimumWidth(btn_min_w)
             row.addWidget(btn)
         row.addStretch(1)
         root.addLayout(row)
 
-    def _build_precision_row(self, root: QVBoxLayout) -> None:
+    def _header_label_column_width(self) -> int:
+        """Shared label-column width so Precision + Coord System combos align.
+
+        Uses the widest of the two row labels so either row defines the
+        column width; extra padding gives breathing room between label
+        and combo.
+        """
+        fm = self.fontMetrics()
+        widest = max(
+            fm.horizontalAdvance("Precision"),
+            fm.horizontalAdvance("Coordinate System"),
+        )
+        return widest + HEADER_ROW_LABEL_PADDING_PX
+
+    def _build_precision_row(self, root: QVBoxLayout, label_w: int) -> None:
         """Precision dropdown on its own line so the full label ("0.12345678") fits."""
         row = QHBoxLayout()
-        row.setSpacing(6)
-        row.addWidget(QLabel("Precision"))
+        row.setSpacing(HEADER_ROW_LABEL_COMBO_SPACING_PX)
+        lbl = QLabel("Precision")
+        lbl.setFixedWidth(label_w)
+        row.addWidget(lbl)
 
         self._precision_combo = QComboBox()
         for label, decimals in PRECISION_OPTIONS:
@@ -183,15 +307,17 @@ class MeasurementPanel(QWidget):
         self._precision_combo.setToolTip(
             "Decimal places shown in the measurement label",
         )
-        # Fixed width — a touch larger than the widest real option
-        # ("0.12345678", 9 decimals' worth of glyphs) so the combo
-        # doesn't resize as the user cycles entries and always leaves a
-        # small margin between text and dropdown arrow. Using a sample
-        # with one extra digit gives the "slightly larger" feel without
-        # looking bulky. Padding covers the dropdown arrow + combo
-        # chrome (~40 px is safe across Fusion / macOS / Windows).
+        # Fixed width — sized from HEADER_COMBO_SAMPLE_TEXT (one digit
+        # wider than the widest real precision option, "0.12345678") so
+        # the combo doesn't resize as the user cycles entries and
+        # always leaves a small margin between text and dropdown arrow.
+        # HEADER_COMBO_CHROME_PADDING_PX covers the dropdown arrow +
+        # combo chrome across Fusion / macOS / Windows.
         fm = self._precision_combo.fontMetrics()
-        combo_w = fm.horizontalAdvance("0.123456789") + 40
+        combo_w = (
+            fm.horizontalAdvance(HEADER_COMBO_SAMPLE_TEXT)
+            + HEADER_COMBO_CHROME_PADDING_PX
+        )
         self._precision_combo.setFixedWidth(combo_w)
         self._precision_combo.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed,
@@ -200,13 +326,48 @@ class MeasurementPanel(QWidget):
         row.addStretch(1)
         root.addLayout(row)
 
+    def _build_coord_system_row(self, root: QVBoxLayout, label_w: int) -> None:
+        """Coordinate System dropdown (World / Local) below the Precision row."""
+        row = QHBoxLayout()
+        row.setSpacing(HEADER_ROW_LABEL_COMBO_SPACING_PX)
+        lbl = QLabel("Coordinate System")
+        lbl.setFixedWidth(label_w)
+        row.addWidget(lbl)
+        combo = QComboBox()
+        for cs in COORD_SYSTEM_ORDER:
+            combo.addItem(COORD_SYSTEM_LABELS[cs], cs)
+        combo.setCurrentIndex(0)
+        combo.currentIndexChanged.connect(self._on_coord_system_changed)
+        combo.setToolTip(
+            "Frame for displayed coordinates, projected distances and the "
+            "3D dimension-line direction. Anchors stay in world coordinates.",
+        )
+        combo.setFixedWidth(
+            combo.fontMetrics().horizontalAdvance(HEADER_COMBO_SAMPLE_TEXT)
+            + HEADER_COMBO_CHROME_PADDING_PX,
+        )
+        combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._coord_system_combo = combo
+        row.addWidget(combo, 0)
+        row.addStretch(1)
+        root.addLayout(row)
+
     def _build_dimension_section(self, root: QVBoxLayout) -> None:
         """Dimension card: headline distance / angle value + Mode radios."""
         self._dimension_section = PropertySection("Dimension")
+        self._dimension_section.set_content_top_margin(
+            SECTION_CONTENT_TOP_MARGIN_PX,
+            header_vpad_px=SECTION_HEADER_VPAD_PX,
+        )
         self._dimension_distance = QLabel("—")
         dist_font = self._dimension_distance.font()
         dist_font.setBold(True)
-        dist_font.setPointSize(max(11, dist_font.pointSize() + 1))
+        dist_font.setPointSize(
+            max(
+                DIMENSION_VALUE_FONT_MIN_PT,
+                dist_font.pointSize() + DIMENSION_VALUE_FONT_BUMP_PT,
+            ),
+        )
         self._dimension_distance.setFont(dist_font)
         self._dimension_distance.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -225,7 +386,7 @@ class MeasurementPanel(QWidget):
         mode_row = QWidget()
         mode_row_layout = QHBoxLayout(mode_row)
         mode_row_layout.setContentsMargins(0, 0, 0, 0)
-        mode_row_layout.setSpacing(6)
+        mode_row_layout.setSpacing(DIMENSION_RADIO_ROW_SPACING_PX)
         mode_row_label = QLabel("Mode:")
         mode_row_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -250,7 +411,7 @@ class MeasurementPanel(QWidget):
         extreme_row = QWidget()
         extreme_row_layout = QHBoxLayout(extreme_row)
         extreme_row_layout.setContentsMargins(0, 0, 0, 0)
-        extreme_row_layout.setSpacing(6)
+        extreme_row_layout.setSpacing(DIMENSION_RADIO_ROW_SPACING_PX)
         extreme_label = QLabel("Extent:")
         extreme_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -278,9 +439,16 @@ class MeasurementPanel(QWidget):
         # dims; always hidden for distance / single-edge previews so the
         # panel doesn't show an empty card for the common case.
         self._selection3_block = SelectionBlock("Selection 3")
-        root.addWidget(self._selection1_block)
-        root.addWidget(self._selection2_block)
-        root.addWidget(self._selection3_block)
+        for block in (
+            self._selection1_block,
+            self._selection2_block,
+            self._selection3_block,
+        ):
+            block.set_content_top_margin(
+                SECTION_CONTENT_TOP_MARGIN_PX,
+                header_vpad_px=SECTION_HEADER_VPAD_PX,
+            )
+            root.addWidget(block)
 
     # ------------------------------------------------------------------
     # Public API
@@ -292,6 +460,7 @@ class MeasurementPanel(QWidget):
         self._updating = True
         try:
             self._apply_precision(state)
+            self._apply_coord_system(state)
             self._apply_pin(state)
             self._apply_clear(state)
             self._apply_dimension(state)
@@ -308,6 +477,11 @@ class MeasurementPanel(QWidget):
         idx = self._precision_combo.findData(int(state.precision_decimals))
         if idx >= 0 and idx != self._precision_combo.currentIndex():
             self._precision_combo.setCurrentIndex(idx)
+
+    def _apply_coord_system(self, state: MeasurementPanelState) -> None:
+        idx = self._coord_system_combo.findData(state.coord_system)
+        if idx >= 0 and idx != self._coord_system_combo.currentIndex():
+            self._coord_system_combo.setCurrentIndex(idx)
 
     def _apply_pin(self, state: MeasurementPanelState) -> None:
         self._btn_pin.setEnabled(state.has_active_measurement)
@@ -488,6 +662,25 @@ class MeasurementPanel(QWidget):
             return
         decimals = int(self._precision_combo.itemData(index))
         self.precision_changed.emit(decimals)
+
+    def _on_coord_system_changed(self, index: int) -> None:
+        if self._updating:
+            return
+        raw = self._coord_system_combo.itemData(index)
+        if raw is None:
+            return
+        # ``MeasurementCoordinateSystem`` is a ``str`` enum, which
+        # PySide6 unwraps to a plain ``str`` when round-tripped through
+        # ``QVariant``. Re-coerce so downstream ``isinstance`` checks
+        # and per-measurement stamping see the enum member again.
+        try:
+            cs = (
+                raw if isinstance(raw, MeasurementCoordinateSystem)
+                else MeasurementCoordinateSystem(raw)
+            )
+        except ValueError:
+            return
+        self.coord_system_changed.emit(cs)
 
     def _on_pin_clicked(self, _checked: bool) -> None:
         if self._updating:

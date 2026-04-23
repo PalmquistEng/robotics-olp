@@ -319,7 +319,12 @@ class MeasurementTreeMixin:
         return f"{float(chosen.value):.{d}f}\u00b0"
 
     def _distance_tree_value_str(self, m: Measurement, d: int) -> str:
-        """Distance row text, tracking the viewer's projection + extreme."""
+        """Distance row text, tracking the viewer's projection + extreme + CS.
+
+        World anchors are always the source of truth; for measurements
+        displayed in a part-local coordinate system we re-project onto
+        the CS's axis in world space rather than onto the world X/Y/Z.
+        """
         viewer = getattr(self, "_viewer", None)
         method_fn = getattr(viewer, "measurement_method", None) if viewer else None
         endpoints_fn = (
@@ -330,9 +335,17 @@ class MeasurementTreeMixin:
             method = MeasurementMethod.FREE
         endpoints = endpoints_fn(m.id) if endpoints_fn is not None else None
         project = getattr(self, "_projected_distance_mm", None)
-        if endpoints is not None and project is not None:
+        axis_fn = getattr(self, "_axis_world_dir_for_measurement", None)
+        axis_world_dir = axis_fn(m, method) if axis_fn is not None else None
+        proj_axis = getattr(self, "_projected_distance_along_axis", None)
+        if endpoints is not None:
             p1, p2 = endpoints
-            value = float(project(p1, p2, method))
+            if axis_world_dir is not None and proj_axis is not None:
+                value = float(proj_axis(p1, p2, axis_world_dir))
+            elif project is not None:
+                value = float(project(p1, p2, method))
+            else:
+                value = float(m.values[0].value)
         else:
             value = float(m.values[0].value)
         axis = _TREE_AXIS_PREFIX.get(method)

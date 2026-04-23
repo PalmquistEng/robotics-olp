@@ -104,10 +104,16 @@ class _DimensionDisplay:
     # from the viewer's perspective we just persist the choice so the
     # panel can read it back on the next state rebuild.
     distance_extreme: MeasurementMethod = MeasurementMethod.MIN
+    # Optional explicit world-space direction for the projection axis.
+    # When set (e.g. a local coordinate system's X in world coords) the
+    # dim line / arrows / arrow direction use this vector directly and
+    # ignore the world-axis fallback derived from ``method``. ``None``
+    # preserves the legacy world-axis behaviour for PROJECTED_X/Y/Z.
+    axis_world_dir: Point3 | None = None
 
     def effective_endpoints(self) -> tuple[Point3, Point3]:
         """Return the two world points the dim line / arrows render between."""
-        return _dim_endpoints(self.p1, self.p2, self.method)
+        return _dim_endpoints(self.p1, self.p2, self.method, self.axis_world_dir)
 
 
 _AXIS_BY_METHOD: dict[MeasurementMethod, int] = {
@@ -186,15 +192,37 @@ def _build_line_compound(p1: gp_Pnt, p2: gp_Pnt) -> TopoDS_Compound:
 
 
 def _dim_endpoints(
-    p1: Point3, p2: Point3, method: MeasurementMethod,
+    p1: Point3,
+    p2: Point3,
+    method: MeasurementMethod,
+    axis_world_dir: Point3 | None = None,
 ) -> tuple[Point3, Point3]:
-    """Two world points the dimension line renders between for *method*.
+    """Two world points the dimension line renders between.
 
     * ``FREE`` → the original picks (``p1``, ``p2``).
-    * ``PROJECTED_X/Y/Z`` → axis-aligned segment through the midpoint of
-      the picks on the two *other* coordinates; length equals
-      ``|p2.axis - p1.axis|``.
+    * ``PROJECTED_X/Y/Z`` with no *axis_world_dir* → axis-aligned segment
+      through the midpoint on the two *other* world coords.
+    * *axis_world_dir* provided → segment along that direction through
+      the midpoint (used for non-world CS axes like a part's local X).
     """
+    if axis_world_dir is not None:
+        nx = float(axis_world_dir[0])
+        ny = float(axis_world_dir[1])
+        nz = float(axis_world_dir[2])
+        length = (nx * nx + ny * ny + nz * nz) ** 0.5
+        if length > 1e-12:
+            nx, ny, nz = nx / length, ny / length, nz / length
+            mx = 0.5 * (float(p1[0]) + float(p2[0]))
+            my = 0.5 * (float(p1[1]) + float(p2[1]))
+            mz = 0.5 * (float(p1[2]) + float(p2[2]))
+            d1 = (float(p1[0]) - mx) * nx + (float(p1[1]) - my) * ny \
+                + (float(p1[2]) - mz) * nz
+            d2 = (float(p2[0]) - mx) * nx + (float(p2[1]) - my) * ny \
+                + (float(p2[2]) - mz) * nz
+            return (
+                (mx + d1 * nx, my + d1 * ny, mz + d1 * nz),
+                (mx + d2 * nx, my + d2 * ny, mz + d2 * nz),
+            )
     axis = _AXIS_BY_METHOD.get(method)
     if axis is None:
         return p1, p2
@@ -208,12 +236,23 @@ def _dim_endpoints(
     return e1, e2  # type: ignore[return-value]
 
 
-def _axis_direction(method: MeasurementMethod) -> gp_Vec | None:
+def _axis_direction(
+    method: MeasurementMethod,
+    axis_world_dir: Point3 | None = None,
+) -> gp_Vec | None:
     """Unit world-space direction for the projection axis (``None`` for FREE).
 
     Used to orient arrows + label when a projected dimension collapses
-    to zero length.
+    to zero length. When *axis_world_dir* is provided it overrides the
+    method-derived world axis (for non-world CS like a part's local X).
     """
+    if axis_world_dir is not None:
+        vx = float(axis_world_dir[0])
+        vy = float(axis_world_dir[1])
+        vz = float(axis_world_dir[2])
+        length = (vx * vx + vy * vy + vz * vz) ** 0.5
+        if length > 1e-12:
+            return gp_Vec(vx / length, vy / length, vz / length)
     axis = _AXIS_BY_METHOD.get(method)
     if axis is None:
         return None

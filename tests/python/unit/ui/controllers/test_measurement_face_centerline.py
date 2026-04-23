@@ -18,6 +18,7 @@ from robotics_olp.domain.model.brep_model import (
     SurfaceType,
 )
 from robotics_olp.ui.controllers.measurement_face_centerline import (
+    centerlines_for_axis_to_axis,
     face_axis_centerline,
 )
 
@@ -213,6 +214,79 @@ def test_face_axis_centerline_must_include_inside_does_not_shrink() -> None:
     )
     assert p_lo[2] == 0.0
     assert p_hi[2] == 10.0
+
+
+def test_centerlines_for_axis_to_axis_share_overshoot() -> None:
+    """Two bores with very different lengths must overshoot by the same mm.
+
+    Drafting convention: the part of each center line that sticks out
+    past its face extent should be visually consistent so neither side
+    looks "stubby" next to the other. The shared overshoot is derived
+    from the *longer* of the two raw spans.
+    """
+    from uuid import uuid4
+
+    from robotics_olp.domain.model.selection import PickMode, PickResult
+    from robotics_olp.ui.widgets.measurement_panel_state import FaceSurfaceInfo
+
+    short_brep = _cylinder_brep(face_idx=0, bottom_z=0.0, top_z=5.0)
+    long_brep = _cylinder_brep(face_idx=0, bottom_z=0.0, top_z=50.0)
+
+    short_id, long_id = uuid4(), uuid4()
+
+    class _Part:
+        def __init__(self, brep: BRepModel) -> None:
+            self.brep = brep
+
+    class _Stub:
+        def __init__(self, brep: BRepModel) -> None:
+            self.part = _Part(brep)
+
+    instances = {
+        short_id: _Stub(short_brep),
+        long_id: _Stub(long_brep),
+    }
+
+    def find_instance(uid):
+        return instances.get(uid)
+
+    def resolve(_part, face_idx):
+        return face_idx
+
+    def mat_for(_inst):
+        return _IDENTITY
+
+    ref1 = PickResult(
+        mode=PickMode.FACE, instance_id=short_id, face_index=0,
+    )
+    ref2 = PickResult(
+        mode=PickMode.FACE, instance_id=long_id, face_index=0,
+    )
+    face1 = FaceSurfaceInfo(
+        surface_type=SurfaceType.CYLINDER,
+        axis_point=(0.0, 0.0, 0.0), axis_dir=(0.0, 0.0, 1.0),
+    )
+    face2 = FaceSurfaceInfo(
+        surface_type=SurfaceType.CYLINDER,
+        axis_point=(100.0, 0.0, 0.0), axis_dir=(0.0, 0.0, 1.0),
+    )
+    segs = centerlines_for_axis_to_axis(
+        ref1, ref2, face1, face2, find_instance, resolve, mat_for,
+    )
+    assert len(segs) == 2
+    # Short bore raw span = 5, long bore raw span = 50. Shared pad =
+    # 10 % × max(5, 50) = 5 on each end. Both segments should be
+    # exactly 10 mm longer than their raw face extent.
+    (a1, b1), (a2, b2) = segs
+    short_len = b1[2] - a1[2]
+    long_len = b2[2] - a2[2]
+    assert short_len == 5.0 + 2 * 5.0     # 5 + 2·shared_pad
+    assert long_len == 50.0 + 2 * 5.0
+    # Crucial invariant — equal overshoot on each end:
+    assert a1[2] == 0.0 - 5.0
+    assert a2[2] == 0.0 - 5.0
+    assert b1[2] == 5.0 + 5.0
+    assert b2[2] == 50.0 + 5.0
 
 
 def test_face_axis_centerline_min_span_fallback() -> None:
