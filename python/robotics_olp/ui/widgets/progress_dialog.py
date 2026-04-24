@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QTimer, Slot
 from PySide6.QtGui import QPainter, QPen, QColor
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -72,4 +72,20 @@ class LoadingProgressDialog(QDialog):
 
     @Slot(str)
     def set_message(self, text: str) -> None:
+        """Update the status line and force an immediate repaint.
+
+        The post-load phase (``_build_tree`` → ``viewer.load_assembly``
+        → ``fit_all``) runs synchronously on the main thread, so a
+        plain ``setText`` would not actually show up until the whole
+        phase finished — leaving the user staring at the previous
+        message ("Finalizing import…") for the entire duration. We
+        pump events briefly (excluding user input to avoid re-entrancy
+        through menus / shortcuts) so the label updates and the
+        spinner's QTimer gets a tick in, keeping the dialog visibly
+        alive while long work runs.
+        """
         self._label.setText(text)
+        QCoreApplication.processEvents(
+            QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents,
+            10,
+        )

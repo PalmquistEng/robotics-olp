@@ -324,6 +324,16 @@ OVERLAY_FLAT_PBR_MATERIAL = overlay_flat_pbr_material()
 OVERLAY_SATIN_PBR_MATERIAL = DEFAULT_MATERIAL
 
 
+# Iso-suppression aspects don't carry per-AIS state — the U / V suppression
+# pair is the same recipe for every drawer. Allocating two fresh
+# ``Prs3d_IsoAspect`` objects per instance was an easy-to-miss per-part cost
+# (~15 ms for every 5 000 instances in isolation; more in context because it
+# keeps the allocator busy during the hot walk). OCC stores these via
+# smart-pointer handles, so a single shared pair is fine across every AIS.
+_SHARED_NO_ISO_U = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
+_SHARED_NO_ISO_V = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
+
+
 def setup_root_face_boundary_and_iso(drawer: Any) -> tuple[Any, Any]:
     """Black BRep boundaries, G1 suppression, zero isolines on a ``Prs3d_Drawer`` (root or custom)."""
     drawer.SetFaceBoundaryDraw(True)
@@ -331,13 +341,11 @@ def setup_root_face_boundary_and_iso(drawer: Any) -> tuple[Any, Any]:
     drawer.FaceBoundaryAspect().SetColor(BLACK)
     drawer.FaceBoundaryAspect().SetWidth(2.0)
     drawer.SetFaceBoundaryUpperContinuity(GeomAbs_Shape.GeomAbs_G1)
-    no_iso = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
-    no_iso_v = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
-    drawer.SetUIsoAspect(no_iso)
-    drawer.SetVIsoAspect(no_iso_v)
+    drawer.SetUIsoAspect(_SHARED_NO_ISO_U)
+    drawer.SetVIsoAspect(_SHARED_NO_ISO_V)
     drawer.SetIsoOnPlane(False)
     drawer.SetIsoOnTriangulation(False)
-    return no_iso, no_iso_v
+    return _SHARED_NO_ISO_U, _SHARED_NO_ISO_V
 
 
 def configure_single_face_overlay_black_boundaries(ais: AIS_ColoredShape, face_shape: Any) -> None:
@@ -362,8 +370,24 @@ def configure_uniform_ais_shape(ais: AIS_Shape) -> None:
     setup_root_face_boundary_and_iso(ais.Attributes())
 
 
-def configure_colored_shape_faces(ais: AIS_ColoredShape, shape: Any, instance: ComponentInstance) -> None:
-    """Per-face colors + iso/boundary on each face (required for ``AIS_ColoredShape`` seam behaviour)."""
+def configure_colored_shape_faces(
+    ais: AIS_ColoredShape,
+    shape: Any,
+    instance: ComponentInstance,
+) -> None:
+    """Per-face colors + iso/boundary on each face (required for ``AIS_ColoredShape`` seam behaviour).
+
+    Note: we deliberately materialise ``CustomAspects`` up-front for **every**
+    face even though OCC would auto-link them to the root drawer. The downstream
+    :meth:`_apply_face_boundary_on_instances` pass in ``viewer_view.set_view_mode``
+    iterates every face and calls ``ais.CustomAspects(face)``; if those drawers
+    don't exist yet, each call creates one AND forces the context to mark the
+    whole AIS for ``Redisplay`` (presentation regrouping). On a 1 600-instance
+    STEP with a few hundred XCAF-coloured faces per part that regroup-and-recompute
+    pass effectively hangs the UI after "Finalizing 3D view". Pre-creating them
+    here means ``_apply_face_boundary_on_instances`` only flips an existing bool
+    on each drawer — no structural change, no Redisplay thrash.
+    """
     drawer = ais.Attributes()
     no_iso, no_iso_v = setup_root_face_boundary_and_iso(drawer)
 

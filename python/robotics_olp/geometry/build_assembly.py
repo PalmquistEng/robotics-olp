@@ -52,25 +52,6 @@ def _get_label_name(label: TDF_Label) -> str | None:
 # XCAF-based assembly builder (color-aware)
 # ---------------------------------------------------------------------------
 
-def _count_simple_shapes(
-    label: TDF_Label,
-    shape_tool: "XCAFDoc_ShapeTool",
-) -> int:
-    """Quickly count leaf (simple-shape) labels under *label*."""
-    if shape_tool.IsAssembly(label):
-        comps = TDF_LabelSequence()
-        shape_tool.GetComponents(label, comps)
-        return sum(
-            _count_simple_shapes(comps.Value(i), shape_tool)
-            for i in range(1, comps.Length() + 1)
-        )
-    if shape_tool.IsReference(label):
-        ref = TDF_Label()
-        shape_tool.GetReferredShape(label, ref)
-        return _count_simple_shapes(ref, shape_tool)
-    return 1
-
-
 def build_assembly_from_xcaf(
     shape_tool: "XCAFDoc_ShapeTool",
     color_tool: "XCAFDoc_ColorTool",
@@ -85,16 +66,18 @@ def build_assembly_from_xcaf(
     labels = TDF_LabelSequence()
     shape_tool.GetFreeShapes(labels)
 
-    total = sum(
-        _count_simple_shapes(labels.Value(i), shape_tool)
-        for i in range(1, labels.Length() + 1)
-    )
+    # We used to pre-walk the full label tree (``_count_simple_shapes``)
+    # just to compute N for a "Processing part X of N" string. On large
+    # assemblies that's a full recursion of OCC calls — hundreds of ms
+    # to seconds of frozen dialog before the first part appears. Users
+    # care about motion more than the denominator, so we just count up
+    # as parts tick by and skip the pre-walk entirely.
     counter = [0]
 
     def _part_progress() -> None:
         counter[0] += 1
         if progress is not None:
-            progress(f"Processing part {counter[0]} of {total}\u2026")
+            progress(f"Processing part {counter[0]}\u2026")
 
     nodes: list[ComponentInstance | Assembly] = []
     for i in range(1, labels.Length() + 1):

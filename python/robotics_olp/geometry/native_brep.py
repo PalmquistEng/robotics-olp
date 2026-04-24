@@ -44,6 +44,7 @@ from OCC.Core.TopoDS import TopoDS_Shape
 from robotics_olp.domain.model.assembly import Assembly, ComponentInstance
 from robotics_olp.geometry.build_part import build_part_from_shape
 from robotics_olp.geometry.mesh_smoothing import smooth_faces_in_shape
+from robotics_olp.geometry.tessellation import mesh_shape
 
 _log = logging.getLogger(__name__)
 
@@ -80,9 +81,18 @@ def load_brep_as_assembly(
     if not ok or shape.IsNull():
         raise ValueError(f"Failed to read BREP file: {path}")
 
+    # .brep files written with BRepTools.Write do not persist
+    # triangulation by default — they store only topology + parametric
+    # surfaces. Tessellate here so build_part_from_shape's per-face
+    # mesh reader finds data; without this the resulting part has
+    # zero triangles and renders as anchors/edges only.
+    if progress is not None:
+        progress("Meshing shape\u2026")
+    mesh_shape(shape)
+
     # Only smooths surfaceless mesh-wrapped faces; faces with real
-    # parametric surfaces don't carry a persisted triangulation in a
-    # .brep file so this call is a no-op for typical exports.
+    # parametric surfaces don't need it (OCC's per-face normals from
+    # the surface UV parametrisation already shade smoothly).
     if progress is not None:
         progress("Computing smooth normals\u2026")
     smooth_faces_in_shape(shape)

@@ -38,7 +38,10 @@ class TestLoadModelDispatch:
         assert assembly.file_metadata.step_schema == "IGES"
 
     def test_unsupported_extension_raises(self, tmp_path):
-        path = tmp_path / "model.obj"
+        # Use a clearly nonsense extension — .obj, .brep, etc. are all
+        # real loaders now so "unsupported" has to be something none of
+        # them would claim.
+        path = tmp_path / "model.xyz"
         path.write_text("dummy")
         with pytest.raises(ValueError, match="Unsupported file format"):
             load_model(path, config=CadConfig())

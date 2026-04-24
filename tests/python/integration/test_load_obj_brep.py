@@ -127,20 +127,24 @@ class TestLoadBrep:
     def test_brep_preserves_surface_geometry(self, tmp_path):
         """Unlike STL, a .brep file carries the underlying parametric
         surfaces for each face — that's the whole point of the format.
-        Check that the loaded part exposes one ``FaceSurfaceInfo`` entry
-        per B-rep face rather than a single mesh-wrapped blob.
+
+        The loader also runs ``mesh_shape`` because ``BRepTools.Write``
+        does not persist triangulation, so without it the viewer would
+        get an empty mesh. We check here that (a) all 6 B-rep faces
+        survive and (b) the loader actually tessellated them — a 6-face
+        box should produce at least two triangles per face once meshed.
         """
         path = tmp_path / "box.brep"
         _write_brep_box(path)
         asm = load_brep_as_assembly(path)
         part = asm.nodes[0].part
-        # Six real B-rep faces (not one mesh-wrapping face like STL).
         assert len(part.brep.faces) == 6
-        # Each face has a face_triangle_ranges slot (per-face range into
-        # the shared mesh arrays) — evidence that tessellation-per-face
-        # bookkeeping ran even if breptools.Write didn't ship the
-        # triangulation. Actual tessellation happens at display time.
         assert len(part.mesh.face_triangle_ranges) == 6
+        # Each planar face is at least 2 triangles after meshing;
+        # checking strict positivity keeps the assertion robust against
+        # future tessellation-quality tweaks.
+        assert len(part.mesh.triangles) >= 12
+        assert len(part.mesh.vertices) >= 8
 
 
 class TestLoadBrepDispatch:

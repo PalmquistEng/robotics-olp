@@ -1,8 +1,22 @@
 """
 Relative tessellation parameters for OCC BRep meshing.
 
-Computes linear and angular deflection from shape bounding box diagonal
-so triangle count scales correctly for tiny parts and large assemblies.
+Computes linear and angular deflection from a shape's bounding-box
+diagonal so triangle count scales correctly for tiny parts and large
+assemblies.
+
+Empirically, **relative linear deflection above 0.1 % of the bounding-
+box diagonal hangs OCC's ``StdPrs_ShadedShape`` face-boundary polyline
+builder** on dense BRep topology (observed on Reiku corrugated hoses
+with 1 000+ corrugation faces and on several other mesh-rich STEP
+assemblies). Anything coarser than 0.001 produces enough near-
+degenerate triangles on small fillets / corrugations that ``ctx.Display``
+stalls indefinitely. Keep both presets at / below that threshold.
+
+``STANDARD`` (0.1 %, ~17°) is the default — the coarsest setting we've
+confirmed safe across the test corpus. ``HIGH`` (0.05 %, ~11.5°)
+is for screenshots / reports where extra chord fidelity is worth the
+larger triangle budget.
 """
 
 from __future__ import annotations
@@ -19,20 +33,25 @@ _MAX_LINEAR_MM = 10.0
 
 
 class TessQuality(Enum):
-    """Preset tessellation quality levels."""
-    HIGH = "high"       # 0.1 % of diagonal, 11.5 deg
-    VIEWING = "viewing" # 0.2 % of diagonal, 23 deg (faster, good for real-time)
+    """Tessellation quality presets."""
+
+    STANDARD = "standard"  # 0.1 % of diagonal, 17°   — default
+    HIGH = "high"          # 0.05 % of diagonal, 11.5° — screenshots / reports
 
 
+# Relative linear deflection >0.001 triggers the OCC face-boundary hang
+# described in the module docstring; do NOT raise these values without
+# re-testing the dense-BRep assemblies (especially Reiku corrugated hoses).
 _QUALITY_PARAMS: dict[TessQuality, tuple[float, float]] = {
-    TessQuality.HIGH:    (0.001, 0.2),   # rel_deflection, angular_rad
-    TessQuality.VIEWING: (0.002, 0.4),
+    # (relative linear deflection, angular deflection in radians)
+    TessQuality.STANDARD: (0.001, 0.3),
+    TessQuality.HIGH: (0.0005, 0.2),
 }
 
 
 def mesh_shape(
     shape: TopoDS_Shape,
-    quality: TessQuality = TessQuality.HIGH,
+    quality: TessQuality = TessQuality.STANDARD,
 ) -> None:
     """Mesh *shape* in-place with deflection computed from its bounding box."""
     linear, angular = compute_tessellation_params(shape, quality)
@@ -41,15 +60,19 @@ def mesh_shape(
 
 def compute_tessellation_params(
     shape: TopoDS_Shape,
-    quality: TessQuality = TessQuality.HIGH,
+    quality: TessQuality = TessQuality.STANDARD,
 ) -> tuple[float, float]:
     """Compute (linear_deflection, angular_deflection) from shape bounding box.
 
     Parameters
     ----------
     quality : TessQuality
-        HIGH (default) uses fine tessellation for best visual quality.
-        VIEWING uses coarser tessellation for faster loading.
+        ``STANDARD`` (default) — 0.1 % linear / ~17° angular. This is
+        the coarsest setting that has been confirmed safe across the
+        test corpus; going coarser hangs OCC's face-boundary builder
+        on dense BRep topology (see module docstring).
+        ``HIGH`` tightens the linear term to 0.05 % for screenshots /
+        reports. Roughly 2× more triangles than STANDARD.
     """
     rel_deflection, angular_rad = _QUALITY_PARAMS[quality]
 

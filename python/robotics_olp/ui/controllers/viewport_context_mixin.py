@@ -80,6 +80,7 @@ class ViewportContextMenuMixin:
             )
             if can_isolate:
                 menu.addAction("Isolate", lambda: self._viewport_isolate(domain_obj))
+                menu.addAction("Hide", lambda: self._viewport_hide(domain_obj))
             if show_all_visible:
                 menu.addAction("Show All", lambda: self._dispatch_selection_event(
                     SelectionEvent(type=EventType.TREE_SHOW_ALL),
@@ -103,6 +104,22 @@ class ViewportContextMenuMixin:
                 SelectionEvent(type=EventType.TREE_SELECT_ASSEMBLY, assembly=domain_obj),
             )
         self._dispatch_selection_event(SelectionEvent(type=EventType.TREE_ISOLATE))
+
+    def _viewport_hide(self, domain_obj: Assembly | ComponentInstance) -> None:
+        """Hide *domain_obj* by unchecking its tree row.
+
+        Setting the tree item's check-state fires ``_on_item_changed`` which
+        already handles the full hide flow: flipping ``ComponentInstance.visible``,
+        calling ``viewer.update_visibility`` for parts, and recursing into child
+        rows for assemblies. That keeps the tree's eye icon and the 3D view in
+        sync without duplicating the logic here.
+        """
+        item = self._instance_items.get(domain_obj.id) or self._assembly_items.get(
+            domain_obj.id,
+        )
+        if item is None:
+            return
+        item.setCheckState(Qt.CheckState.Unchecked)
 
     def _show_global_context_menu(self, px: int, py: int) -> None:
         """No selection: Show All, Zoom All."""

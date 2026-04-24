@@ -602,8 +602,14 @@ def load_iges_healed_bodies(
         len(all_bodies),
     )
 
-    # Phase 4: Mesh all bodies in one pass (deflection from bbox)
-    mesh_shape(result_compound)
+    # Phase 4: Mesh each body individually. Meshing the full compound
+    # in one call (which we used to do) derives the linear deflection
+    # from the *assembly* bounding box, so a 1 mm feature inside a
+    # 1 m assembly inherits the 1 m-scale chord error and tessellates
+    # far coarser than it should. Per-body meshing keeps deflection
+    # proportional to each body's own size, matching what STEP does.
+    for body in all_bodies:
+        mesh_shape(body)
 
     # Phase 5: Map colors per body and compute per-body topology
     body_face_colors = [

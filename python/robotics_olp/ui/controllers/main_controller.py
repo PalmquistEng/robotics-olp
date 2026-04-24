@@ -343,7 +343,10 @@ class MainController(
         t_tree = time.perf_counter()
 
         self._progress_dialog.set_message("Preparing 3D view\u2026")
-        self._viewer.load_assembly(self._assembly)
+        self._viewer.load_assembly(
+            self._assembly,
+            progress=self._progress_dialog.set_message,
+        )
         t_load = time.perf_counter()
         self._viewer.set_view_mode(self._view_mode, from_load=True)
         t_mode = time.perf_counter()
@@ -366,6 +369,7 @@ class MainController(
                 swap(False)
         self._update_measurement_panel()
         self._snap_resolver_instance.clear_lock()
+        self._progress_dialog.set_message("Fitting view\u2026")
         self._viewer.fit_all()
         t_fit = time.perf_counter()
 
