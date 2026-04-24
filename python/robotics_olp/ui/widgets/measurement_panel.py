@@ -25,16 +25,22 @@ for backwards compatibility.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
     QButtonGroup,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
     QSizePolicy,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -233,6 +239,7 @@ class MeasurementPanel(QWidget):
         root.addStretch(1)
 
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self._build_shortcuts()
         self.set_state(MeasurementPanelState())
 
     # ------------------------------------------------------------------
@@ -248,20 +255,22 @@ class MeasurementPanel(QWidget):
         self._btn_undo.setToolTip(
             "Step back one pick — cancel the last selection, re-open the "
             "previous measurement, or demote a 3-point angle to its 2-point "
-            "distance",
+            "distance  (Backspace)",
         )
         self._btn_undo.clicked.connect(self.undo_requested.emit)
 
         self._btn_clear = QPushButton("Clear")
         self._btn_clear.setToolTip(
-            "Remove the currently selected measurement (or cancel an in-flight pick)",
+            "Remove the currently selected measurement or cancel an "
+            "in-flight pick  (Esc)",
         )
         self._btn_clear.clicked.connect(self.clear_requested.emit)
 
         self._btn_pin = QPushButton("Pin")
         self._btn_pin.setCheckable(True)
         self._btn_pin.setToolTip(
-            "Pin this measurement so the next two-click commit doesn't replace it",
+            "Pin this measurement so the next two-click commit doesn't "
+            "replace it  (Enter)",
         )
         self._btn_pin.clicked.connect(self._on_pin_clicked)
 
@@ -392,11 +401,26 @@ class MeasurementPanel(QWidget):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
         )
         mode_row_layout.addWidget(mode_row_label)
+        # Hotkey letter per method, shown in the radio tooltip so the user
+        # can discover shortcuts by hovering the button. Mirrors the
+        # keys registered in :meth:`_build_shortcuts`; update both places
+        # together if the mapping ever changes.
+        method_hotkeys: dict[MeasurementMethod, str] = {
+            MeasurementMethod.PROJECTED_X: "X",
+            MeasurementMethod.PROJECTED_Y: "Y",
+            MeasurementMethod.PROJECTED_Z: "Z",
+            MeasurementMethod.FREE: "D",
+            MeasurementMethod.MIN: "M",
+            MeasurementMethod.MAX: "M",
+        }
         for method in (*METHOD_ORDER, *ANGLE_METHOD_ORDER):
             rb = QRadioButton(METHOD_LABELS[method])
             rb.toggled.connect(self._make_method_handler(method))
             self._mode_group.addButton(rb)
             self._mode_buttons[method] = rb
+            hotkey = method_hotkeys.get(method)
+            if hotkey is not None:
+                rb.setToolTip(f"Shortcut: {hotkey}")
             mode_row_layout.addWidget(rb)
         mode_row_layout.addStretch(1)
         self._mode_widget = mode_row
@@ -420,6 +444,7 @@ class MeasurementPanel(QWidget):
         for extreme in DISTANCE_EXTREME_ORDER:
             rb = QRadioButton(DISTANCE_EXTREME_LABELS[extreme])
             rb.toggled.connect(self._make_extreme_handler(extreme))
+            rb.setToolTip("Shortcut: M (toggle Minimum / Maximum)")
             self._extreme_group.addButton(rb)
             self._extreme_buttons[extreme] = rb
             extreme_row_layout.addWidget(rb)
@@ -449,6 +474,148 @@ class MeasurementPanel(QWidget):
                 header_vpad_px=SECTION_HEADER_VPAD_PX,
             )
             root.addWidget(block)
+
+    # ------------------------------------------------------------------
+    # Keyboard shortcuts
+    # ------------------------------------------------------------------
+
+    def _build_shortcuts(self) -> None:
+        """Register measurement-mode keyboard shortcuts.
+
+        All shortcuts are parented to this panel with
+        :attr:`Qt.ShortcutContext.WindowShortcut`, which means:
+
+        * They fire regardless of which widget in the main window
+          currently has keyboard focus (viewport, assembly tree,
+          measurement panel, toolbar button, etc.).
+        * They stop firing automatically when the panel is hidden,
+          which is exactly when measurement mode is toggled off —
+          so ``Esc`` / ``Enter`` / ``X`` / ``Y`` / ``Z`` / ``D`` /
+          ``M`` / ``Backspace`` behave normally outside the tool.
+
+        Each handler bails out if focus is in a text-entry widget
+        (``QLineEdit`` / ``QTextEdit`` / ``QPlainTextEdit`` /
+        ``QAbstractSpinBox`` / editable ``QComboBox``), so the
+        shortcuts never steal keystrokes from real typing even if
+        future UI adds such inputs.
+        """
+        def _bind(seq: str, slot) -> QShortcut:
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.setAutoRepeat(False)
+            sc.activated.connect(slot)
+            return sc
+
+        # Enter / Return both trigger Pin (covers the numpad Enter key).
+        _bind("Return", self._shortcut_pin)
+        _bind("Enter", self._shortcut_pin)
+        _bind("Esc", self._shortcut_clear)
+        _bind("Backspace", self._shortcut_undo)
+        _bind("X", lambda: self._shortcut_method(MeasurementMethod.PROJECTED_X))
+        _bind("Y", lambda: self._shortcut_method(MeasurementMethod.PROJECTED_Y))
+        _bind("Z", lambda: self._shortcut_method(MeasurementMethod.PROJECTED_Z))
+        _bind("D", lambda: self._shortcut_method(MeasurementMethod.FREE))
+        _bind("M", self._shortcut_toggle_min_max)
+
+    @staticmethod
+    def _shortcut_in_text_input() -> bool:
+        """True when a text-entry widget currently holds focus.
+
+        Used to suppress single-letter shortcuts (``X``, ``Y``, ``Z``,
+        ``D``, ``M``) so the user can still type literal text when a
+        future dialog or inline editor gains focus while measurement
+        mode is active. ``Enter`` / ``Esc`` / ``Backspace`` are
+        suppressed by the same check — they'd be surprising inside a
+        text field even though measurement mode is on.
+        """
+        fw = QApplication.focusWidget()
+        if fw is None:
+            return False
+        if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox)):
+            return True
+        if isinstance(fw, QComboBox) and fw.isEditable():
+            return True
+        return False
+
+    def _shortcut_pin(self) -> None:
+        if self._shortcut_in_text_input():
+            return
+        if self._btn_pin.isEnabled():
+            self.pin_requested.emit()
+
+    def _shortcut_clear(self) -> None:
+        if self._shortcut_in_text_input():
+            return
+        if self._btn_clear.isEnabled():
+            self.clear_requested.emit()
+
+    def _shortcut_undo(self) -> None:
+        if self._shortcut_in_text_input():
+            return
+        if self._btn_undo.isEnabled():
+            self.undo_requested.emit()
+
+    def _shortcut_method(self, method: MeasurementMethod) -> None:
+        """Emit ``method_changed`` for *method* if that radio is live.
+
+        Respects the Mode row's current availability: if the radio
+        isn't visible (wrong dim kind) or is disabled (method not in
+        ``available_methods``), the shortcut is silently ignored.
+        """
+        if self._shortcut_in_text_input():
+            return
+        rb = self._mode_buttons.get(method)
+        if rb is None or not rb.isVisible() or not rb.isEnabled():
+            return
+        if rb.isChecked():
+            # Pressing the shortcut for the already-active method is a
+            # no-op — avoids re-emitting and re-running the projection
+            # pipeline for no visible change.
+            return
+        self.method_changed.emit(method)
+
+    def _shortcut_toggle_min_max(self) -> None:
+        """Toggle Min ↔ Max for whichever radio row is currently live.
+
+        Two rows can host Min/Max:
+
+        * The angle dim's Mode row uses ``MIN`` / ``MAX`` methods —
+          emits ``method_changed``.
+        * An edge-involving distance dim's Extent row uses the
+          separate ``extreme_*`` radios — emits ``extreme_changed``.
+
+        Only one of those is visible at a time, so ``M`` is an
+        unambiguous toggle that follows whichever semantics apply to
+        the active dim. If neither row is visible the shortcut is a
+        no-op.
+        """
+        if self._shortcut_in_text_input():
+            return
+        if self._extreme_widget.isVisible():
+            min_rb = self._extreme_buttons.get(MeasurementMethod.MIN)
+            max_rb = self._extreme_buttons.get(MeasurementMethod.MAX)
+            if min_rb is None or max_rb is None:
+                return
+            target = (
+                MeasurementMethod.MAX if min_rb.isChecked() else MeasurementMethod.MIN
+            )
+            rb = self._extreme_buttons.get(target)
+            if rb is not None and rb.isEnabled():
+                self.extreme_changed.emit(target)
+            return
+        min_rb = self._mode_buttons.get(MeasurementMethod.MIN)
+        max_rb = self._mode_buttons.get(MeasurementMethod.MAX)
+        if (
+            min_rb is None
+            or max_rb is None
+            or not min_rb.isVisible()
+            or not max_rb.isVisible()
+        ):
+            return
+        target = MeasurementMethod.MAX if min_rb.isChecked() else MeasurementMethod.MIN
+        rb = self._mode_buttons.get(target)
+        if rb is not None and rb.isEnabled():
+            self.method_changed.emit(target)
 
     # ------------------------------------------------------------------
     # Public API

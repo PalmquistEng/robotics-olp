@@ -397,13 +397,17 @@ class OccViewerMeasurementAngleMixin:
     ) -> None:
         """Draw the V legs along each dim ray from the apex.
 
-        Each leg lies on ``apex + t·d_i`` (coplanar with the arc). The
-        leg length depends on what the angle is measuring:
+        Each leg lies on ``apex + t·d_i`` (coplanar with the arc) and
+        always reaches toward the picked feature:
 
-        * face-face / 3-point: ``end_t = max(arc_r + overshoot, t_hint − gap)``
-          so the leg reaches the feature (face surface or outer pick).
-        * line-line: ``end_t = arc_r + overshoot`` — pure screen-space,
-          constant pixel size at every zoom.
+            ``end_t = max(arc_r + overshoot, t_hint − gap)``
+
+        so the V grows at least as big as the arc (screen-constant near
+        sharp intersections) but stretches out to the picks when they
+        sit far from the apex — e.g. two near-parallel edges whose
+        virtual apex lies well outside the selected geometry. Without
+        this, the extension stubs remain tiny at the apex and visually
+        detach from what was measured.
         """
         hint1, hint2 = entry.angle_hint1, entry.angle_hint2
         if hint1 is None or hint2 is None:
@@ -418,22 +422,16 @@ class OccViewerMeasurementAngleMixin:
             h.measurement_committed_anchor_arm_px,
         )
         overshoot_px = float(h.measurement_dim_extension_overshoot_px)
-        reach_to_pick = (
-            entry.angle_is_three_point or _angle_has_face_anchor(entry)
-        )
 
         for d, hint in ((d1, hint1), (d2, hint2)):
             hint_f = (float(hint[0]), float(hint[1]), float(hint[2]))
             mm_per_px = self._world_mm_per_pixel_at(gp_Pnt(*hint_f))
             gap_mm = gap_px * mm_per_px
             overshoot_mm = overshoot_px * mm_per_px
-            if reach_to_pick:
-                t_hint = ((hint_f[0] - ax) * d[0]
-                          + (hint_f[1] - ay) * d[1]
-                          + (hint_f[2] - az) * d[2])
-                end_t = max(arc_radius_mm + overshoot_mm, t_hint - gap_mm)
-            else:
-                end_t = arc_radius_mm + overshoot_mm
+            t_hint = ((hint_f[0] - ax) * d[0]
+                      + (hint_f[1] - ay) * d[1]
+                      + (hint_f[2] - az) * d[2])
+            end_t = max(arc_radius_mm + overshoot_mm, t_hint - gap_mm)
             if end_t <= 0.0:
                 continue
             end_pt = (ax + end_t * d[0],
