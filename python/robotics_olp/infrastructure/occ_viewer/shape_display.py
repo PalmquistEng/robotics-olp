@@ -334,6 +334,28 @@ _SHARED_NO_ISO_U = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
 _SHARED_NO_ISO_V = Prs3d_IsoAspect(BLACK, Aspect_TOL_SOLID, 1.0, 0)
 
 
+def suppress_isolines_on_drawer(drawer: Any) -> None:
+    """Disable iso-parametric U/V grid lines on *drawer* without touching boundaries.
+
+    Used by overlays (e.g. instance hover outline) that render a shape in
+    ``AIS_WireFrame``: OCC would otherwise draw the face's parametric iso
+    curves in the drawer's default (grey) iso color alongside the BRep
+    edges, so the user sees stray grey lines mixed with the orange hover
+    wire. Applying the shared zero-iso aspects strips those without
+    reallocating Prs3d objects per overlay.
+    """
+    drawer.SetUIsoAspect(_SHARED_NO_ISO_U)
+    drawer.SetVIsoAspect(_SHARED_NO_ISO_V)
+    try:
+        drawer.SetIsoOnPlane(False)
+    except (AttributeError, TypeError, RuntimeError):
+        pass
+    try:
+        drawer.SetIsoOnTriangulation(False)
+    except (AttributeError, TypeError, RuntimeError):
+        pass
+
+
 def setup_root_face_boundary_and_iso(drawer: Any) -> tuple[Any, Any]:
     """Black BRep boundaries, G1 suppression, zero isolines on a ``Prs3d_Drawer`` (root or custom)."""
     drawer.SetFaceBoundaryDraw(True)

@@ -21,6 +21,7 @@ from robotics_olp.infrastructure.occ_viewer.shape_display import (
     resolve_instance_face_display_rgba,
     rgba_lift_value_soft_desaturate,
     rgba_to_quantity_color,
+    suppress_isolines_on_drawer,
 )
 from robotics_olp.infrastructure.occ_viewer.vertex_marker import (
     apply_marker_presentation,
@@ -286,7 +287,14 @@ class OccViewerHighlightMixin:
         return overlay
 
     def _set_face_hover_overlays(self, face_shape: Any, loc: Any, instance_id: UUID) -> None:
-        """Face hover: lightly lifted fill; boundary wires a bit brighter than that fill."""
+        """Face hover: lightly lifted fill (surface just gets brighter) + orange boundary wire.
+
+        The fill keeps the "lift value, don't recolour" behaviour so the user
+        still sees the material under the hover. The boundary uses
+        :attr:`hover_face_boundary_line` (orange) so every hover cue —
+        instance outline, edge halo, vertex cross, face boundary — shares
+        the same hue and reads as a single interaction layer.
+        """
         ctx = self._viewport.context
         self._hover_subshape_overlay = None
         self._hover_subshape_halo_overlay = None
@@ -314,23 +322,28 @@ class OccViewerHighlightMixin:
             pass
         ctx.Deactivate(fill)
         self._hover_face_shaded_overlay = fill
-        edge_rgb = rgba_lift_value_soft_desaturate(
-            (lifted[0], lifted[1], lifted[2], 1.0),
-            value_lift=float(h.hover_face_edge_extra_value_lift),
-            saturation_scale=1.0,
-        )
-        boundary_rgba = (float(edge_rgb[0]), float(edge_rgb[1]), float(edge_rgb[2]), 1.0)
         self._hover_face_boundary_overlay = self._display_face_hover_all_edges_wire(
-            face_shape, loc, boundary_rgba,
+            face_shape, loc,
         )
 
     def _display_instance_hover_outline(self, shape: Any, loc: Any) -> AIS_Shape:
-        """Whole-part instance hover: subtle grey outline (wire copy of the body)."""
+        """Whole-part instance hover: orange BRep-edge outline (wire copy of the body).
+
+        OCC's ``AIS_WireFrame`` would also draw U/V iso-parametric curves on
+        every face in the drawer's default (grey) iso aspect, which show up
+        as stray grey lines mixed with the orange hover wire. We zero out
+        the iso aspects on this overlay's own drawer so only the real BRep
+        edges (and face boundaries) render.
+        """
         ctx = self._viewport.context
         h = self._highlight
         overlay = AIS_Shape(shape)
         overlay.SetColor(rgba_to_quantity_color(h.instance_hover_outline_line))
         overlay.SetWidth(max(1.0, float(h.instance_hover_outline_thickness_px)))
+        try:
+            suppress_isolines_on_drawer(overlay.Attributes())
+        except (AttributeError, TypeError, RuntimeError):
+            pass
         try:
             overlay.SetDisplayMode(AIS_WireFrame)
         except (TypeError, RuntimeError):

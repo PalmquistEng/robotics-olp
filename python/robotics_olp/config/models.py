@@ -164,29 +164,38 @@ class ViewerHighlightConfig(StrictBaseModel):
     through ``AIS_Shape.SetWidth`` here).
     """
 
-    # --- Hover / preselection (cool greys; CAD-style, no orange) ---
+    # --- Hover / preselection (saturated orange; selection stays green) ---
+    # One hue across every hover cue (instance outline, edge halo, face
+    # boundary, vertex cross, generic wire accents) so the user always reads
+    # "orange = about to commit, green = committed" without second-guessing
+    # which highlight layer they're looking at. Face *fill* keeps the
+    # value-lift behaviour (surface gets lighter, not re-coloured) so
+    # material identity still reads through the hover.
     # AIS MoveTo dynamic highlight + generic wire accents (viewport_widget).
-    hover_line: ColorRGBA = (0.72, 0.74, 0.78, 0.98)
-    # Fallback face-hover boundary wire if base face color is unavailable.
+    hover_line: ColorRGBA = (1.00, 0.55, 0.10, 0.98)
+    # Face-hover boundary wire. Always used now (face fill stays lifted-base;
+    # only the wire around it signals "hover"), so this is no longer just a
+    # fallback.
     hover_face_boundary_line: ColorRGBA = Field(
-        (0.80, 0.82, 0.86, 1.0),
+        (1.00, 0.60, 0.12, 1.00),
         validation_alias=AliasChoices("hover_face_boundary_line", "hover_boundary_line"),
     )
     hover_face_overlay_alpha: float = 0.32  # Alpha of hover fill (lower = subtler on mesh)
     hover_face_value_lift: float = 0.03  # HSV V added to base for fill (keep small — easy to overshoot)
     hover_face_saturation_scale: float = 1.0  # 1.0 = leave saturation unchanged (avoids “glowing” mids)
-    # Extra HSV V on top of *fill* tint so boundary wires read brighter than the hover face.
-    hover_face_edge_extra_value_lift: float = 0.085
     # Edge topology hover: thick halo + thin dark core (two AIS passes).
-    hover_edge_halo_line: ColorRGBA = (0.86, 0.88, 0.91, 1.0)
-    hover_edge_core_line: ColorRGBA = (0.06, 0.07, 0.09, 1.0)
+    # Halo is the attention-getter (saturated orange); core is a dark
+    # desaturated orange so the edge reads as a precise line on top of the
+    # halo, especially on macOS where line widths >1 px are ignored.
+    hover_edge_halo_line: ColorRGBA = (1.00, 0.58, 0.14, 1.00)
+    hover_edge_core_line: ColorRGBA = (0.25, 0.12, 0.00, 1.00)
     hover_edge_halo_thickness_px: float = 6.5
     hover_edge_core_thickness_px: float = 2.0
     # Whole-instance hover: subtle outline of the part.
-    instance_hover_outline_line: ColorRGBA = (0.70, 0.72, 0.76, 0.92)
+    instance_hover_outline_line: ColorRGBA = (1.00, 0.55, 0.10, 0.95)
     instance_hover_outline_thickness_px: float = 2.1
-    # Vertex / POI hover: small filled dot (shaded sphere).
-    hover_vertex_dot_fill: ColorRGBA = (0.96, 0.97, 0.99, 1.0)
+    # Vertex / POI hover: small filled cross (screen-plane marker).
+    hover_vertex_dot_fill: ColorRGBA = (1.00, 0.78, 0.20, 1.00)
     # Screen-space half-arm (px) for topology vertex hover (+ marker).
     hover_vertex_dot_radius_px: float = 11.2
     # Legacy field; focused vertex cross uses ``selection_topology_wire`` (same as measurement anchors).
@@ -241,15 +250,23 @@ class ViewerHighlightConfig(StrictBaseModel):
     snap_radius_px: int = 20  # Snap target selection radius (SnapResolver)
     snap_radius_fallback_px: int = 40  # Fallback radius for distant POIs (e.g. large face surface center)
     lock_radius_px: int = 40  # Hover-lock retention radius (SnapResolver)
-    # Measurement snap / POI hover tint (non-vertex snap still draws a small cross in this color).
-    measurement_hover: ColorRGBA = (0.74, 0.76, 0.80, 0.96)
+    # Measurement snap / POI hover tint — SHIFT hover cross and any non-vertex
+    # snap cross use this color. Matches the generic hover orange palette so
+    # the user reads every "about to commit" marker (vertex cross, face
+    # boundary, edge halo, instance outline, measurement snap cross) as the
+    # same interaction layer. Warm orange (same hue as
+    # ``hover_vertex_dot_fill``) keeps the cross readable against both dark
+    # and light surfaces.
+    measurement_hover: ColorRGBA = (1.00, 0.78, 0.20, 1.00)
     measurement_hover_arm_px: float = 7.0
     measurement_selected_arm_px: float = 10.5
     measurement_alternate: ColorRGBA = (0.88, 0.96, 1.0, 1.0)
     measurement_alternate_line_px: float = 2.1
     measurement_alternate_arm_px: float = 5.6
-    # SHIFT + edge/face surface center POI: subtle white wire on the owning edge or face boundary.
-    measurement_shift_poi_owner_line: ColorRGBA = (0.98, 0.99, 1.0, 0.9)
+    # SHIFT + edge/face surface center POI: orange wire on the owning edge or
+    # face boundary, matching the hover palette so the POI hint reads as part
+    # of the same "hover" layer as the cross that accompanies it.
+    measurement_shift_poi_owner_line: ColorRGBA = (1.00, 0.60, 0.12, 1.00)
     measurement_shift_poi_owner_line_px: float = 2.25
     measurement_poi_screen_threshold_px: float = 9.0
     measurement_poi_marker_arm_px: float = 6.3
