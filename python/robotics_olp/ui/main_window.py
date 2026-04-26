@@ -22,9 +22,11 @@ from PySide6.QtWidgets import (
 from robotics_olp.infrastructure.occ_viewer.viewport_widget import OccViewport
 from robotics_olp.ui.widgets.measurement_panel import MeasurementPanel
 from robotics_olp.ui.widgets.property_panel import PropertyPanel
+from robotics_olp.ui.widgets.section_panel import SectionPanel
 
 _PROPERTIES_TAB_TITLE = "Properties"
 _MEASUREMENT_TAB_TITLE = "Measurement"
+_SECTION_TAB_TITLE = "Section"
 
 _UI_PATH = Path(__file__).parent / "main_window.ui"
 
@@ -53,6 +55,7 @@ class MainWindow:
         self.view_mode_group, self.view_mode_button = self._add_view_mode_dropdown()
         self.action_inspection_mode = self._add_inspection_toggle()
         self.action_measurement_mode = self._add_measurement_toggle()
+        self.action_section_mode = self._add_section_toggle()
 
         self.viewport = self._replace_viewport_placeholder()
 
@@ -208,6 +211,19 @@ class MainWindow:
         toolbar.addAction(action)
         return action
 
+    def _add_section_toggle(self) -> QAction:
+        """Add checkable Section Mode toolbar button right after Measure."""
+        toolbar: QToolBar = self._window.findChild(QToolBar, "mainToolBar")  # type: ignore[assignment]
+        action = QAction("Section", self._window)
+        action.setCheckable(True)
+        action.setChecked(False)
+        action.setToolTip(
+            "Section view: pick a planar face or a world axis to add a "
+            "cutting plane; drag the offset to slide the cut",
+        )
+        toolbar.addAction(action)
+        return action
+
     def _replace_viewport_placeholder(self) -> OccViewport:
         """Swap the plain QWidget placeholder from the .ui file with the
         AIS viewport, keeping its position in the splitter."""
@@ -256,25 +272,55 @@ class MainWindow:
         self.property_panel = PropertyPanel()
         self.measurement_panel = MeasurementPanel()
         self.measurement_panel.setVisible(False)
+        self.section_panel = SectionPanel()
+        self.section_panel.setVisible(False)
         layout.addWidget(self.property_panel)
         layout.addWidget(self.measurement_panel)
+        layout.addWidget(self.section_panel)
         self._properties_tab_index = self.properties_panel.indexOf(
             self.properties_panel.findChild(QWidget, "tabProperties"),
         )
+
+    def _set_active_side_panel(self, title: str) -> None:
+        """Retitle the shared tab to match whichever panel is visible."""
+        idx = getattr(self, "_properties_tab_index", -1)
+        if idx >= 0:
+            self.properties_panel.setTabText(idx, title)
 
     def set_measurement_panel_active(self, active: bool) -> None:
         """Swap the left-bottom panel to the Measurement view while Measure mode is on.
 
         Flips widget visibility and retitles the "Properties" tab so the user sees
         ``Measurement`` while picking. The tab stays in the same splitter position
-        so the layout doesn't jump on mode changes.
+        so the layout doesn't jump on mode changes. Section panel is always hidden
+        by this call — the two modes are mutually exclusive.
         """
         self.property_panel.setVisible(not active)
         self.measurement_panel.setVisible(active)
-        title = _MEASUREMENT_TAB_TITLE if active else _PROPERTIES_TAB_TITLE
-        idx = getattr(self, "_properties_tab_index", -1)
-        if idx >= 0:
-            self.properties_panel.setTabText(idx, title)
+        if active:
+            self.section_panel.setVisible(False)
+        self._set_active_side_panel(
+            _MEASUREMENT_TAB_TITLE if active else _PROPERTIES_TAB_TITLE,
+        )
+
+    def set_section_panel_active(self, active: bool) -> None:
+        """Swap the left-bottom panel to the Section view while Section mode is on.
+
+        Mirrors :meth:`set_measurement_panel_active`. When activated, hides both
+        the Properties and Measurement panels; when deactivated, returns to the
+        default Properties panel.
+        """
+        self.section_panel.setVisible(active)
+        if active:
+            self.measurement_panel.setVisible(False)
+            self.property_panel.setVisible(False)
+        else:
+            # Only restore Properties if Measurement isn't currently active.
+            if not self.measurement_panel.isVisible():
+                self.property_panel.setVisible(True)
+        self._set_active_side_panel(
+            _SECTION_TAB_TITLE if active else _PROPERTIES_TAB_TITLE,
+        )
 
     @property
     def widget(self) -> QMainWindow:

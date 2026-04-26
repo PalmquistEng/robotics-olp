@@ -52,6 +52,10 @@ class OccViewerLoadMixin:
         self._selection_vertex_ring_overlay = None
 
         self._assembly = assembly
+        try:
+            self.clear_sections()
+        except (AttributeError, TypeError, RuntimeError):
+            pass
         self._uuid_to_ais.clear()
         self._uuid_to_instance.clear()
         self._wf_edge_overlays.clear()

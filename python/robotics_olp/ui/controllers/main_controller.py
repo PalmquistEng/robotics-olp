@@ -39,6 +39,7 @@ from robotics_olp.ui.controllers.measurement_mixin import MeasurementMixin
 from robotics_olp.ui.controllers.measurement_panel_mixin import MeasurementPanelMixin
 from robotics_olp.ui.controllers.measurement_tree_mixin import MeasurementTreeMixin
 from robotics_olp.ui.controllers.properties_mixin import PropertiesMixin
+from robotics_olp.ui.controllers.section_mixin import SectionMixin
 from robotics_olp.ui.controllers.selection_mixin import SelectionMixin
 from robotics_olp.ui.controllers.tree_delegate import TreeDelegate
 from robotics_olp.ui.controllers.tree_mixin import TreeMixin
@@ -58,6 +59,7 @@ class MainController(
     MeasurementPanelMixin,
     MeasurementCoordSystemMixin,
     MeasurementMixin,
+    SectionMixin,
     SelectionMixin,
     PropertiesMixin,
     MaterialMixin,
@@ -116,8 +118,11 @@ class MainController(
         self._measurement_hover_time = 0.0
 
         self._ensure_measurement_panel_state()
+        self._ensure_section_state()
         self._connect_signals()
         self._connect_measurement_panel()
+        self._connect_section_panel()
+        self._viewer.set_section_config(self._config.viewer.section)
 
         # Sync viewer projection to match the UI default (Orthographic checked on startup)
         checked = self._window.projection_group.checkedAction()
@@ -157,6 +162,7 @@ class MainController(
         w.view_mode_group.triggered.connect(self._on_view_mode_changed)
         w.action_inspection_mode.triggered.connect(self._on_inspection_toggled)
         w.action_measurement_mode.triggered.connect(self._on_measurement_toggled)
+        w.action_section_mode.triggered.connect(self._on_section_toggled)
 
         w.assembly_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         w.assembly_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -369,6 +375,23 @@ class MainController(
                 swap(False)
         self._update_measurement_panel()
         self._snap_resolver_instance.clear_lock()
+        # load_assembly cleared any section planes on the viewer; drop
+        # stale panel rows and turn off Section mode so the user isn't
+        # staring at a "pick face" state from the previous model.
+        self._section_pick_face_armed = getattr(
+            self, "_section_pick_face_armed", False,
+        )
+        if getattr(self, "_section_mode_active", False):
+            self._section_mode_active = False
+            sact = getattr(self._window, "action_section_mode", None)
+            if sact is not None and sact.isChecked():
+                sact.blockSignals(True)
+                sact.setChecked(False)
+                sact.blockSignals(False)
+            swap = getattr(self._window, "set_section_panel_active", None)
+            if swap is not None:
+                swap(False)
+        self._refresh_section_panel()
         self._progress_dialog.set_message("Fitting view\u2026")
         self._viewer.fit_all()
         t_fit = time.perf_counter()
@@ -445,6 +468,15 @@ class MainController(
 
     def _on_measurement_toggled(self) -> None:
         self._measurement_mode_active = self._window.action_measurement_mode.isChecked()
+        # Section and Measurement modes share the left-bottom panel and
+        # compete for pick events — treat them as mutually exclusive.
+        if self._measurement_mode_active:
+            sect = getattr(self._window, "action_section_mode", None)
+            if sect is not None and sect.isChecked():
+                sect.setChecked(False)
+                handler = getattr(self, "_on_section_toggled", None)
+                if handler is not None:
+                    handler()
         if not self._measurement_mode_active:
             self._snap_resolver_instance.clear_lock()
             self._viewer.set_measurement_topology_picking(False)

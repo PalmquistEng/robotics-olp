@@ -324,6 +324,42 @@ class ViewerMeshConfig(StrictBaseModel):
     diffuse_color: ColorRGBA = (0.35, 0.55, 0.88, 1.0)  # Steel blue
 
 
+class ViewerSectionConfig(StrictBaseModel):
+    """Sectioning (cutting-plane) presentation.
+
+    Applied by :class:`OccViewerSectionMixin` when it creates and
+    updates ``Graphic3d_ClipPlane`` handles. Colors are RGBA floats in
+    [0, 1]; pixel widths are device-independent.
+    """
+
+    # Cap = the filled "cut" surface inside the solid. Rendered by OCCT
+    # from the clip plane's own material, not the part material. Warm
+    # coral — light enough to stay readable against most part colours,
+    # distinct enough to signal "this is a cross-section, not a real
+    # face". Deliberately avoids saturated red, which lights poorly
+    # under Phong shading and reads as nearly black on dark parts.
+    cap_color: ColorRGBA = (1.0, 0.62, 0.55, 1.0)      # warm coral
+    cap_hatch_on: bool = True                          # Fusion-style hatch fill
+
+    # Plane preview = translucent ghost rectangle sized to the model's
+    # footprint *on the cut plane* (bbox corners projected onto the
+    # plane's u/v axes), so an oblique cut through a thin part stays
+    # compact instead of exploding to the world-axis bbox. Very
+    # transparent (alpha ≈ 0.20) so the model underneath reads through.
+    preview_color: ColorRGBA = (0.15, 0.65, 0.90, 0.20)
+    preview_border_color: ColorRGBA = (0.10, 0.55, 0.80, 0.90)
+    preview_border_px: float = 1.8
+    # Total padding fraction applied to the plane-local bbox footprint.
+    # 0.20 → 10 % overhang on each u/v side (total edge = 1.2 × the
+    # projected footprint), i.e. the plane is ~20 % larger than the
+    # part's cross-section exactly at the cut.
+    preview_scale: float = 0.20
+
+    # Default offset when a face plane is picked — 0 means "exactly on
+    # the face". The panel spinner uses this as its reset value.
+    default_offset_mm: float = 0.0
+
+
 class ViewerBackgroundConfig(StrictBaseModel):
     """Screen-space vertical gradient background (sky to ground).
 
@@ -351,6 +387,7 @@ class ViewerConfig(StrictBaseModel):
     highlight: ViewerHighlightConfig = Field(default_factory=ViewerHighlightConfig)
     mesh: ViewerMeshConfig = Field(default_factory=ViewerMeshConfig)
     background: ViewerBackgroundConfig = Field(default_factory=ViewerBackgroundConfig)
+    section: ViewerSectionConfig = Field(default_factory=ViewerSectionConfig)
 
 
 class CadConfig(StrictBaseModel):

@@ -8,6 +8,10 @@ class OccViewerLifecycleMixin:
         self._scene_csys_remove()
         self._clear_hover_hilight()
         self._clear_selection_overlay()
+        try:
+            self.clear_sections()
+        except (AttributeError, TypeError, RuntimeError):
+            pass
         self._focused_uid = None
         self._face_map = None
         self._edge_map = None

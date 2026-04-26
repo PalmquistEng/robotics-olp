@@ -36,6 +36,7 @@ from robotics_olp.infrastructure.occ_viewer.viewer_measurement_snap import OccVi
 from robotics_olp.infrastructure.occ_viewer.viewer_picking import OccViewerPickingMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_poi import OccViewerPoiMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_screen_geometry import OccViewerScreenGeometryMixin
+from robotics_olp.infrastructure.occ_viewer.viewer_section import OccViewerSectionMixin, _SectionEntry
 from robotics_olp.infrastructure.occ_viewer.viewer_stubs import OccViewerStubsMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_visibility import OccViewerVisibilityMixin
 from robotics_olp.infrastructure.occ_viewer.viewer_view import OccViewerViewMixin
@@ -53,6 +54,7 @@ class OccViewer(
     OccViewerHighlightMixin,
     OccViewerCoordinateSystemMixin,
     OccViewerVisibilityMixin,
+    OccViewerSectionMixin,
     OccViewerStubsMixin,
     OccViewerMeasurementSnapMixin,
     OccViewerMeasurementDisplayMixin,
@@ -120,6 +122,7 @@ class OccViewer(
         self._wf_overlay_instance_ids: frozenset[UUID] = frozenset()
 
         self._measurement_displays: dict[UUID, _DimensionDisplay] = {}
+        self._section_planes: dict[UUID, _SectionEntry] = {}
 
     @property
     def _height(self) -> int:
