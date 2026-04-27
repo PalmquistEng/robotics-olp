@@ -10,9 +10,10 @@ State-driven, mirroring the Measurement panel pattern:
 
 The panel has two parts:
 
-1. **Create** group: buttons for "From face" (enters a one-shot face
-   pick in the viewport), "World X / Y / Z" (creates an axis-aligned
-   plane through the scene bbox center), and "Clear all".
+1. **Create** group: a "Pick…" arm-toggle (the next viewport
+   clicks define a plane via face / circular edge / 2 straight
+   edges / 3 points), "World X / Y / Z" axis shortcuts (create a
+   plane through the scene bbox centre), and "Clear all".
 2. **Active sections** list: one row per plane, showing a name +
    offset spinner + flip + cap + enable + remove.
 
@@ -232,7 +233,8 @@ class SectionPanel(QWidget):
 
         self._placeholder = QLabel(
             "No section planes yet.\n"
-            "Pick a flat face or choose an axis to create one.",
+            "Press “Pick…” and click a face / circle edge / 2 edges / 3 "
+            "points, or choose an axis below.",
         )
         self._placeholder.setStyleSheet("color: #808080; font-style: italic;")
         self._placeholder.setWordWrap(True)
@@ -251,11 +253,17 @@ class SectionPanel(QWidget):
     def _build_create_group(self, root: QVBoxLayout) -> None:
         pick_row = QHBoxLayout()
         pick_row.setSpacing(_BUTTON_SPACING_PX)
-        self._btn_pick = QPushButton("Pick flat face…")
+        self._btn_pick = QPushButton("Pick…")
         self._btn_pick.setCheckable(True)
         self._btn_pick.setToolTip(
-            "Arm a one-shot pick: the next click on a planar face creates a "
-            "section plane aligned to it.",
+            "Arm a one-shot pick: the next viewport clicks create a section "
+            "plane.\n"
+            "  • Click a flat face → plane = face plane\n"
+            "  • Click a circular / arc edge → plane = circle plane\n"
+            "  • Click two non-parallel straight edges → plane = (d₁ × d₂)\n"
+            "  • Click three non-collinear vertices / POIs → plane through "
+            "the points\n"
+            "Status bar guides you through multi-step selections.",
         )
         self._btn_pick.clicked.connect(self._on_pick_clicked)
         pick_row.addWidget(self._btn_pick, 1)

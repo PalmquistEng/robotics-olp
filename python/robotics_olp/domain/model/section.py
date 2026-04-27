@@ -37,6 +37,9 @@ class SectionSource(str, Enum):
     """
 
     FACE = "face"                # picked a planar face
+    CIRCULAR_EDGE = "circle"     # picked a circular / elliptical edge
+    TWO_EDGES = "two_edges"      # two non-parallel straight edges
+    THREE_POINTS = "three_points"  # three non-collinear vertices / POIs
     WORLD_AXIS_X = "world_x"     # plane normal = world +X
     WORLD_AXIS_Y = "world_y"     # plane normal = world +Y
     WORLD_AXIS_Z = "world_z"     # plane normal = world +Z

@@ -61,6 +61,12 @@ class OccViewport(QWidget):
     hover_cleared = Signal()
     selection_changed = Signal(list)
     right_click_requested = Signal(int, int)
+    # Emitted on every section-gizmo move *and* release so the
+    # controller can refresh the section panel offset spinner in
+    # real time as the user drags. Driving offset_mm from the gizmo
+    # is identical to driving it from the spinner — both the
+    # numeric and graphical readouts must stay in sync mid-drag.
+    section_gizmo_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -73,6 +79,10 @@ class OccViewport(QWidget):
         self._hover_last_px = 0
         self._hover_last_py = 0
         self._hover_last_valid = False
+        # True between gizmo-press and gizmo-release: routes mouse
+        # moves to the section gizmo instead of orbit, and suppresses
+        # the would-be selection click on release.
+        self._gizmo_dragging = False
 
         self._viewer_ref = None
         self._scene_controller = None
@@ -320,11 +330,32 @@ class OccViewport(QWidget):
     def focusOutEvent(self, event) -> None:  # noqa: N802
         if self._inited:
             self._display.Repaint()
+        # If focus is lost mid-drag (e.g. user clicks another panel),
+        # tear the drag down so the next click here doesn't keep
+        # treating moves as a continued drag.
+        self._cancel_section_gizmo_drag()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         super().keyPressEvent(event)
+        if event.key() == Qt.Key.Key_Escape and self._gizmo_dragging:
+            self._cancel_section_gizmo_drag()
+            return
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             self._repeat_last_hover_if_valid()
+
+    def _cancel_section_gizmo_drag(self) -> None:
+        """Tear down a pending gizmo drag without committing a rebuild."""
+        if not self._gizmo_dragging:
+            return
+        self._gizmo_dragging = False
+        viewer = self._viewer_ref
+        if viewer is not None:
+            cancel_fn = getattr(viewer, "section_gizmo_cancel", None)
+            if cancel_fn is not None:
+                try:
+                    cancel_fn()
+                except (AttributeError, TypeError, RuntimeError):
+                    log.debug("section_gizmo_cancel failed", exc_info=True)
 
     def keyReleaseEvent(self, event) -> None:  # noqa: N802
         super().keyReleaseEvent(event)
@@ -353,7 +384,32 @@ class OccViewport(QWidget):
         pos = event.pos()
         self._drag_start_x = pos.x()
         self._drag_start_y = pos.y()
+        # Section gizmo wins over orbit on left-button hits. We
+        # check before ``StartRotation`` so the camera stays put
+        # while the user drags a handle. Anything else (right-drag
+        # zoom, middle-drag pan, etc.) keeps its existing behaviour.
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._try_start_section_gizmo_drag(pos.x(), pos.y())
+        ):
+            return
         self._display.StartRotation(self._drag_start_x, self._drag_start_y)
+
+    def _try_start_section_gizmo_drag(self, px: int, py: int) -> bool:
+        """Hand the press to the section mixin if a gizmo handle is hit."""
+        viewer = self._viewer_ref
+        if viewer is None:
+            return False
+        press_fn = getattr(viewer, "section_gizmo_press", None)
+        if press_fn is None:
+            return False
+        try:
+            started = bool(press_fn(int(px), int(py)))
+        except (AttributeError, TypeError, RuntimeError):
+            log.debug("section_gizmo_press failed", exc_info=True)
+            return False
+        self._gizmo_dragging = started
+        return started
 
     def _is_click(self, pos) -> bool:
         """True when the release position is close enough to the press position."""
@@ -367,6 +423,19 @@ class OccViewport(QWidget):
         btn = event.button()
         px, py = pos.x(), pos.y()
 
+        if self._gizmo_dragging and btn == Qt.MouseButton.LeftButton:
+            self._gizmo_dragging = False
+            viewer = self._viewer_ref
+            if viewer is not None:
+                release_fn = getattr(viewer, "section_gizmo_release", None)
+                if release_fn is not None:
+                    try:
+                        release_fn(int(px), int(py))
+                    except (AttributeError, TypeError, RuntimeError):
+                        log.debug("section_gizmo_release failed", exc_info=True)
+            self.section_gizmo_changed.emit()
+            return
+
         if btn == Qt.MouseButton.LeftButton and self._is_click(pos):
             self._display.MoveTo(px, py)
             self._emit_selection(px, py)
@@ -378,6 +447,19 @@ class OccViewport(QWidget):
         self._ensure_init()
         pos = event.pos()
         buttons = event.buttons()
+
+        if self._gizmo_dragging and buttons == Qt.MouseButton.LeftButton:
+            viewer = self._viewer_ref
+            if viewer is not None:
+                drag_fn = getattr(viewer, "section_gizmo_drag", None)
+                if drag_fn is not None:
+                    try:
+                        drag_fn(int(pos.x()), int(pos.y()))
+                    except (AttributeError, TypeError, RuntimeError):
+                        log.debug("section_gizmo_drag failed", exc_info=True)
+            self.section_gizmo_changed.emit()
+            self._notify_view_changed()
+            return
 
         if buttons == Qt.MouseButton.LeftButton:
             self._display.Rotation(pos.x(), pos.y())

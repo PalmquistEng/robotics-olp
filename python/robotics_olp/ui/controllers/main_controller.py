@@ -377,10 +377,7 @@ class MainController(
         self._snap_resolver_instance.clear_lock()
         # load_assembly cleared any section planes on the viewer; drop
         # stale panel rows and turn off Section mode so the user isn't
-        # staring at a "pick face" state from the previous model.
-        self._section_pick_face_armed = getattr(
-            self, "_section_pick_face_armed", False,
-        )
+        # staring at a section state from the previous model.
         if getattr(self, "_section_mode_active", False):
             self._section_mode_active = False
             sact = getattr(self._window, "action_section_mode", None)
@@ -391,6 +388,16 @@ class MainController(
             swap = getattr(self._window, "set_section_panel_active", None)
             if swap is not None:
                 swap(False)
+        # Defensively clear any pending arm state + plane-creation
+        # accumulator so stale picks from the previous model don't
+        # carry over.
+        self._section_pick_face_armed = False
+        accum = getattr(self, "_section_pick_accum", None)
+        if accum is not None:
+            accum.reset()
+        kept = getattr(self, "_section_kept_picks", None)
+        if kept is not None:
+            kept.clear()
         self._refresh_section_panel()
         self._progress_dialog.set_message("Fitting view\u2026")
         self._viewer.fit_all()

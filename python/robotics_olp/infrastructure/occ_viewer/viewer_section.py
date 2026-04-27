@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -98,6 +98,31 @@ _CAP_HATCH_ENABLED = os.environ.get(
 
 
 @dataclass
+class _GizmoHandles:
+    """AIS shapes for one section's translation manipulator.
+
+    Single handle: ``translate_ais`` is a straight shaft along ±N
+    through the plane centre. Drag slides the plane along its
+    normal — the spinner in the side panel and this handle drive
+    exactly the same parameter (``state.offset_mm``).
+
+    Pose fields (``center_world``, ``n_axis_world`` etc.) cache the
+    world-space basis used to size and place the handle. They are
+    written by :meth:`_rebuild_section_gizmo` and read by the
+    screen-space hit-test in :meth:`section_gizmo_press`. The U/V
+    axes are kept around because the wire-tipped arrow uses them
+    for cosmetic crosshair "wings" at each tip.
+    """
+
+    translate_ais: AIS_Shape | None = None
+    center_world: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    u_axis_world: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    v_axis_world: tuple[float, float, float] = (0.0, 1.0, 0.0)
+    n_axis_world: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    arrow_len: float = 100.0
+
+
+@dataclass
 class _SectionEntry:
     """Live viewer state for one section plane."""
 
@@ -117,12 +142,36 @@ class _SectionEntry:
     # updates (offset / flip) don't walk the scene again. Set to an
     # empty tuple when no bbox is available.
     scene_bbox_corners: tuple[tuple[float, float, float], ...] = ()
+    # Interactive translation manipulator. Lazily populated by
+    # :meth:`_rebuild_section_gizmo` whenever the section is
+    # preview-visible.
+    gizmo: _GizmoHandles = field(default_factory=_GizmoHandles)
 
     def __post_init__(self) -> None:
         if self.cap_ais is None:
             self.cap_ais = []
         if self.debug_edges_ais is None:
             self.debug_edges_ais = []
+
+
+@dataclass
+class _SectionDrag:
+    """Live state of an in-progress translation gizmo drag.
+
+    Captured at ``mousePressEvent`` time so subsequent moves can
+    compute deltas against a frozen reference frame even though the
+    plane state itself is being mutated each frame. The drag axis
+    is the *reference* normal (``n_world``) so positive deltas grow
+    ``offset_mm`` exactly the same way the spinner does — no
+    reanchoring, the offset always reads "how far the plane sits
+    from the originally-picked reference surface".
+    """
+
+    sid: UUID
+    pivot_world: tuple[float, float, float]
+    n_world: tuple[float, float, float]
+    press_t: float
+    press_offset_mm: float
 
 
 @dataclass
@@ -174,6 +223,100 @@ def _normalize_vec3(v: Point3) -> tuple[float, float, float]:
     if n < 1e-12:
         return (0.0, 0.0, 1.0)
     return (x / n, y / n, z / n)
+
+
+def _v3_sub(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _v3_add(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _v3_scale(a: tuple[float, float, float], s: float) -> tuple[float, float, float]:
+    return (a[0] * s, a[1] * s, a[2] * s)
+
+
+def _v3_dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _v3_cross(
+    a: tuple[float, float, float], b: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _v3_norm(a: tuple[float, float, float]) -> float:
+    return (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) ** 0.5
+
+
+def _v3_unit(a: tuple[float, float, float]) -> tuple[float, float, float]:
+    n = _v3_norm(a)
+    if n < 1e-12:
+        return (1.0, 0.0, 0.0)
+    return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def _closest_param_on_axis_to_ray(
+    axis_origin: tuple[float, float, float],
+    axis_dir: tuple[float, float, float],
+    ray_origin: tuple[float, float, float],
+    ray_dir: tuple[float, float, float],
+) -> float | None:
+    """Closest-point parameter ``t`` along ``axis_origin + t * axis_dir``.
+
+    Returns the ``t`` value of the point on the axis nearest to the
+    parametric ray ``ray_origin + s * ray_dir`` (closest two-line
+    skew-segments formula). Returns ``None`` when the axis and ray
+    are nearly parallel — the cursor doesn't constrain ``t`` in
+    that case and the caller should keep the previous value.
+    """
+    a = _v3_dot(axis_dir, axis_dir)
+    b = _v3_dot(axis_dir, ray_dir)
+    c = _v3_dot(ray_dir, ray_dir)
+    w = _v3_sub(axis_origin, ray_origin)
+    d = _v3_dot(axis_dir, w)
+    e = _v3_dot(ray_dir, w)
+    denom = a * c - b * b
+    # Squared sine between axis and ray, normalised: 1 - cos²θ.
+    # Below this threshold the two are within ~3° of parallel and
+    # the closest-point becomes ill-conditioned.
+    if a < 1e-18 or c < 1e-18 or denom < 1e-9 * a * c:
+        return None
+    return (b * e - c * d) / denom
+
+
+def _segment_distance_px(
+    px: float, py: float,
+    sx: float, sy: float,
+    ex: float, ey: float,
+) -> float:
+    """Distance in screen pixels from ``(px, py)`` to segment ``(sx,sy)-(ex,ey)``."""
+    dx = ex - sx
+    dy = ey - sy
+    seg_len_sq = dx * dx + dy * dy
+    if seg_len_sq < 1e-12:
+        return ((px - sx) ** 2 + (py - sy) ** 2) ** 0.5
+    t = ((px - sx) * dx + (py - sy) * dy) / seg_len_sq
+    t = max(0.0, min(1.0, t))
+    cx = sx + t * dx
+    cy = sy + t * dy
+    return ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
+
+
+# Gizmo cosmetics — wireframe arrow along the plane normal. Blue
+# matches the OCCT trihedron / Blender convention for "Z" so users
+# associate the colour with "axis of the plane".
+_GIZMO_TRANSLATE_RGBA = (0.10, 0.40, 0.95, 1.0)
+# Pixel tolerance for the screen-space hit-test against the handle
+# segment. Generous enough to grab the thin wireframe at typical
+# zoom levels without snagging unrelated geometry.
+_GIZMO_HIT_TOLERANCE_PX = 8.0
 
 
 def _count_explorer(explorer: Any) -> int:
@@ -573,6 +716,12 @@ class OccViewerSectionMixin:
                 )
             except (AttributeError, TypeError, RuntimeError):
                 pass
+        # Manipulator handles ride along with the preview's visibility
+        # so disabling clip or hiding the gizmo via the panel hides
+        # them in one place.
+        self._set_section_gizmo_visible(
+            entry, bool(state.enabled and state.preview_visible),
+        )
         # View-level clipping reads the plane equation directly each
         # frame, so a plain Redraw is enough — no per-AIS Redisplay
         # walk needed.
@@ -1117,6 +1266,11 @@ class OccViewerSectionMixin:
         except (AttributeError, TypeError, RuntimeError):
             pass
         entry.preview_ais = ais
+        # Build (or rebuild) the manipulator on top of the ghost
+        # plane so the user can grab a handle without first picking
+        # a face / spinner. Hidden when ``preview_visible`` is off
+        # via the panel's "OK" toggle.
+        self._rebuild_section_gizmo(entry)
 
     def _refresh_preview_pose(self, entry: _SectionEntry) -> None:
         """Update the preview's shape in place when only offset/flip changed."""
@@ -1138,8 +1292,18 @@ class OccViewerSectionMixin:
             self._viewport.context.Redisplay(entry.preview_ais, False)
         except (RuntimeError, TypeError, AttributeError):
             log.debug("preview pose refresh failed", exc_info=True)
+        # Keep the manipulator handles aligned with the ghost plane
+        # whenever the spinner / Flip button moves the cut, so the
+        # user can keep dragging from the panel and the gizmo
+        # interchangeably.
+        if entry.gizmo.translate_ais is not None:
+            self._rebuild_section_gizmo(entry)
 
     def _remove_preview_ais(self, entry: _SectionEntry) -> None:
+        # Manipulator handles share the same lifetime as the ghost
+        # plane — drop them whenever the preview is being torn down
+        # so we don't leak AIS objects on each rebuild.
+        self._remove_section_gizmo(entry)
         if entry.preview_ais is None:
             return
         try:
@@ -1147,6 +1311,434 @@ class OccViewerSectionMixin:
         except (TypeError, RuntimeError, AttributeError):
             pass
         entry.preview_ais = None
+
+    # ------------------------------------------------------------------
+    # Interactive translation gizmo
+    # ------------------------------------------------------------------
+    #
+    # A single wireframe arrow along ±N through the plane centre.
+    # Dragging slides the plane along its own normal, mutating
+    # ``state.offset_mm`` exactly like the side-panel spinner does
+    # — both readouts always agree mid-drag.
+    #
+    # We don't use OCCT's built-in ``AIS_Manipulator`` because it
+    # translates an attached AIS via ``ctx.SetLocation`` (fine for
+    # moving a part), whereas we need to mutate the *clip-plane
+    # equation* every frame and keep the cut live without rebuilding
+    # cap geometry. Cap fill is recomputed only on mouse release.
+    #
+    # Hit-testing is done in screen space (project the arrow segment
+    # to pixels and compare cursor distance) so the gizmo's picking
+    # is independent of the AIS selector pipeline used by the
+    # measurement / selection mixins — a section drag must not
+    # collide with whichever AIS mode is currently armed.
+
+    def _plane_basis_world(
+        self, state: SectionPlaneState,
+    ) -> tuple[
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+    ]:
+        """Return the world-space gizmo frame ``(C, U, V, N)``.
+
+        ``C`` is the effective plane origin (already includes
+        ``offset_mm``); ``N`` is the post-flip unit normal; ``U`` and
+        ``V`` are unit in-plane axes chosen deterministically so the
+        gizmo doesn't spin under tiny pose changes. ``U`` is taken as
+        ``N × ref`` where ``ref`` is whichever world axis is most
+        perpendicular to ``N``, which keeps the frame stable across
+        the singular zone (``N`` near ``±Z``).
+        """
+        c = self._effective_origin(state)
+        n = self._effective_normal(state)
+        # Pick the world reference axis least aligned with N — keeps
+        # U well-defined when N is close to one of the world axes.
+        ax, ay, az = abs(n[0]), abs(n[1]), abs(n[2])
+        if az <= ax and az <= ay:
+            ref = (0.0, 0.0, 1.0)
+        elif ay <= ax:
+            ref = (0.0, 1.0, 0.0)
+        else:
+            ref = (1.0, 0.0, 0.0)
+        u = _v3_unit(_v3_cross(n, ref))
+        v = _v3_unit(_v3_cross(n, u))
+        return (
+            (float(c[0]), float(c[1]), float(c[2])),
+            u,
+            v,
+            (float(n[0]), float(n[1]), float(n[2])),
+        )
+
+    def _gizmo_size(self, entry: _SectionEntry) -> float:
+        """Return arrow length sized to the scene bbox.
+
+        Scales with the cached scene-bbox diagonal so the gizmo
+        stays visible across two orders of magnitude of part sizes
+        (small bracket → big assembly). Floor keeps the handle
+        clickable on degenerate / empty scenes.
+        """
+        corners = entry.scene_bbox_corners
+        if not corners:
+            corners = self._scene_bbox_corners()
+            entry.scene_bbox_corners = corners
+        if corners:
+            xs = [c[0] for c in corners]
+            ys = [c[1] for c in corners]
+            zs = [c[2] for c in corners]
+            diag = (
+                (max(xs) - min(xs)) ** 2
+                + (max(ys) - min(ys)) ** 2
+                + (max(zs) - min(zs)) ** 2
+            ) ** 0.5
+        else:
+            diag = 200.0
+        # The arrow pokes ~6 % of the diagonal out each side of the
+        # plane — enough to fall outside most cap profiles so it
+        # remains pickable without obscuring the section.
+        return max(20.0, diag * 0.12)
+
+    def _build_translate_handle_shape(
+        self,
+        center: tuple[float, float, float],
+        n_axis: tuple[float, float, float],
+        u_axis: tuple[float, float, float],
+        v_axis: tuple[float, float, float],
+        length: float,
+    ) -> Any | None:
+        """Build a wire compound: shaft along ±N with simple V-shaped tips.
+
+        We render the manipulator as wireframe edges only — solid
+        cones / cylinders would require surface tessellation and
+        also force shaded display, which fights with the wireframe
+        ghost-plane look. The V-tips give enough visual cue to
+        indicate "this drags".
+        """
+        try:
+            from OCC.Core.BRep import BRep_Builder
+            from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+            from OCC.Core.TopoDS import TopoDS_Compound
+        except ImportError:
+            return None
+        half = 0.5 * length
+        tip_back = 0.30 * half
+        tip_side = 0.10 * half
+        p_pos = _v3_add(center, _v3_scale(n_axis, half))
+        p_neg = _v3_sub(center, _v3_scale(n_axis, half))
+        # Tip "wings" sit a bit inboard of the tip and offset along U.
+        p_pos_back_u_p = _v3_sub(_v3_add(p_pos, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
+        p_pos_back_u_m = _v3_sub(_v3_sub(p_pos, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
+        p_neg_back_u_p = _v3_add(_v3_add(p_neg, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
+        p_neg_back_u_m = _v3_add(_v3_sub(p_neg, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
+        # Use the V axis on the tips as well so the head reads from
+        # any viewpoint. Tiny offset so the cross is visible.
+        tip_side_v = 0.07 * half
+        p_pos_back_v_p = _v3_sub(_v3_add(p_pos, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
+        p_pos_back_v_m = _v3_sub(_v3_sub(p_pos, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
+        p_neg_back_v_p = _v3_add(_v3_add(p_neg, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
+        p_neg_back_v_m = _v3_add(_v3_sub(p_neg, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
+
+        comp = TopoDS_Compound()
+        builder = BRep_Builder()
+        builder.MakeCompound(comp)
+
+        def _add_segment(a: tuple[float, float, float], b: tuple[float, float, float]) -> None:
+            try:
+                edge = BRepBuilderAPI_MakeEdge(
+                    gp_Pnt(*a), gp_Pnt(*b),
+                ).Edge()
+                builder.Add(comp, edge)
+            except (RuntimeError, TypeError):
+                log.debug("translate handle edge build failed", exc_info=True)
+
+        _add_segment(p_neg, p_pos)
+        _add_segment(p_pos, p_pos_back_u_p)
+        _add_segment(p_pos, p_pos_back_u_m)
+        _add_segment(p_pos, p_pos_back_v_p)
+        _add_segment(p_pos, p_pos_back_v_m)
+        _add_segment(p_neg, p_neg_back_u_p)
+        _add_segment(p_neg, p_neg_back_u_m)
+        _add_segment(p_neg, p_neg_back_v_p)
+        _add_segment(p_neg, p_neg_back_v_m)
+        return comp
+
+    def _display_handle_ais(
+        self,
+        shape: Any,
+        rgba: tuple[float, float, float, float],
+        line_px: float = 3.0,
+    ) -> AIS_Shape | None:
+        """Wrap *shape* in an AIS_Shape and display it as thick wireframe.
+
+        Handles are wireframe-only and explicitly deactivated for
+        AIS picking — the gizmo runs its own screen-space hit-test
+        so the shapes must not steal hover / selection.
+        """
+        if shape is None:
+            return None
+        ctx = self._viewport.context
+        ais = AIS_Shape(shape)
+        try:
+            ais.SetDisplayMode(AIS_WireFrame)
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        try:
+            ais.SetColor(_rgba_to_quantity(rgba))
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        try:
+            ais.SetWidth(float(line_px))
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        try:
+            ctx.Display(ais, AIS_WireFrame, 0, False)
+        except (TypeError, RuntimeError, AttributeError):
+            log.debug("gizmo handle Display failed", exc_info=True)
+            return None
+        try:
+            ctx.Deactivate(ais)
+        except (TypeError, RuntimeError, AttributeError):
+            pass
+        # ``ZLayerId_Topmost`` renders on top *and* skips view-level
+        # clip planes — without that, half of each handle (the part
+        # on the discarded side of the cut) would itself be clipped
+        # away by the very section it controls. Falls back to the
+        # plain "top" layer on OCCT builds that don't expose Topmost.
+        try:
+            from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Topmost
+            ctx.SetZLayer(ais, Graphic3d_ZLayerId_Topmost)
+        except (ImportError, TypeError, RuntimeError, AttributeError):
+            try:
+                from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Top
+                ctx.SetZLayer(ais, Graphic3d_ZLayerId_Top)
+            except (ImportError, TypeError, RuntimeError, AttributeError):
+                pass
+        return ais
+
+    def _rebuild_section_gizmo(self, entry: _SectionEntry) -> None:
+        """Rebuild the translation handle for *entry*.
+
+        Called from :meth:`_rebuild_preview_ais` so the gizmo only
+        exists when the user has the ghost-plane visible. Hidden
+        sections (``preview_visible=False``, the panel's "OK"
+        button) keep clipping + cap but no manipulator.
+        """
+        self._remove_section_gizmo(entry)
+        state = entry.state
+        if not (state.enabled and state.preview_visible):
+            return
+        if _SKIP_PREVIEW:
+            return
+        center, u, v, n = self._plane_basis_world(state)
+        arrow_len = self._gizmo_size(entry)
+        gz = entry.gizmo
+        gz.center_world = center
+        gz.u_axis_world = u
+        gz.v_axis_world = v
+        gz.n_axis_world = n
+        gz.arrow_len = arrow_len
+
+        translate_shape = self._build_translate_handle_shape(
+            center, n, u, v, arrow_len,
+        )
+        gz.translate_ais = self._display_handle_ais(
+            translate_shape, _GIZMO_TRANSLATE_RGBA, line_px=3.0,
+        )
+
+    def _remove_section_gizmo(self, entry: _SectionEntry) -> None:
+        ctx = self._viewport.context
+        gz = entry.gizmo
+        ais = gz.translate_ais
+        if ais is not None:
+            try:
+                ctx.Remove(ais, False)
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+            gz.translate_ais = None
+
+    def _set_section_gizmo_visible(
+        self, entry: _SectionEntry, visible: bool,
+    ) -> None:
+        ais = entry.gizmo.translate_ais
+        if ais is None:
+            return
+        try:
+            ais.SetVisible(bool(visible))
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+
+    # ------------------------------------------------------------------
+    # Hit-test + drag (called from OccViewport mouse handlers)
+    # ------------------------------------------------------------------
+
+    def section_gizmo_hit_test(
+        self, px: int, py: int,
+    ) -> UUID | None:
+        """Return the section id of the translation handle under the cursor.
+
+        Returns ``None`` when no handle is within
+        :data:`_GIZMO_HIT_TOLERANCE_PX` of the cursor; the viewport
+        can then fall back to its normal orbit / pick behaviour.
+
+        Only sections that are *both* enabled and preview-visible
+        participate — a hidden gizmo must not steal mouse events.
+        """
+        planes = self._ensure_section_planes()
+        if not planes:
+            return None
+        view = self._viewport.view
+        best: tuple[float, UUID] | None = None
+        fpx, fpy = float(px), float(py)
+        for sid, entry in planes.items():
+            state = entry.state
+            if not (state.enabled and state.preview_visible):
+                continue
+            gz = entry.gizmo
+            if gz.translate_ais is None:
+                continue
+
+            center = gz.center_world
+            n = gz.n_axis_world
+            half = 0.5 * gz.arrow_len
+            try:
+                p_pos = _v3_add(center, _v3_scale(n, half))
+                p_neg = _v3_sub(center, _v3_scale(n, half))
+                sx, sy = view.Convert(float(p_pos[0]), float(p_pos[1]), float(p_pos[2]))
+                ex, ey = view.Convert(float(p_neg[0]), float(p_neg[1]), float(p_neg[2]))
+                d_translate = _segment_distance_px(
+                    fpx, fpy, float(sx), float(sy), float(ex), float(ey),
+                )
+            except (AttributeError, TypeError, RuntimeError, ValueError):
+                continue
+            if d_translate < _GIZMO_HIT_TOLERANCE_PX:
+                if best is None or d_translate < best[0]:
+                    best = (d_translate, sid)
+        if best is None:
+            return None
+        return best[1]
+
+    def section_gizmo_active(self) -> bool:
+        """True while a gizmo drag is in progress.
+
+        ``OccViewport`` queries this to know whether a
+        ``mouseMoveEvent`` should be routed to the gizmo or fall
+        through to camera orbit.
+        """
+        return getattr(self, "_section_drag", None) is not None
+
+    def section_gizmo_press(self, px: int, py: int) -> bool:
+        """Begin a translation drag if the cursor is on the handle.
+
+        We do *not* re-anchor: the drag mutates ``state.offset_mm``
+        only, leaving ``state.origin`` and ``state.normal`` fixed at
+        whatever reference surface produced the section. That way
+        the offset spinner in the side panel always reads "signed
+        perpendicular distance from the reference plane" — both
+        when typed and when dragged with the gizmo.
+        """
+        sid = self.section_gizmo_hit_test(px, py)
+        if sid is None:
+            return False
+        entry = self._ensure_section_planes().get(sid)
+        if entry is None:
+            return False
+        ray = self.screen_ray_world(int(px), int(py))
+        if ray is None:
+            return False
+        ray_o, ray_d = ray
+        # Drag axis = reference normal (unflipped). offset_mm
+        # already slides along the reference normal in
+        # :meth:`_effective_origin`, so deltas in ``t`` map directly
+        # to deltas in ``offset_mm``.
+        n_ref = _normalize_vec3(entry.state.normal)
+        pivot = self._effective_origin(entry.state)
+        t = _closest_param_on_axis_to_ray(pivot, n_ref, ray_o, ray_d)
+        if t is None:
+            return False
+        self._section_drag = _SectionDrag(
+            sid=sid,
+            pivot_world=pivot,
+            n_world=n_ref,
+            press_t=float(t),
+            press_offset_mm=float(entry.state.offset_mm),
+        )
+        return True
+
+    def section_gizmo_drag(self, px: int, py: int) -> None:
+        """Update ``state.offset_mm`` from the cursor position.
+
+        Only the fast pose pipeline runs here: clip-plane equation,
+        ghost-plane refresh, and gizmo handle reposition. The
+        expensive cap-fill rebuild is deferred to
+        :meth:`section_gizmo_release` so dragging stays smooth even
+        on big assemblies.
+        """
+        drag = getattr(self, "_section_drag", None)
+        if drag is None:
+            return
+        entry = self._ensure_section_planes().get(drag.sid)
+        if entry is None:
+            self._section_drag = None
+            return
+        ray = self.screen_ray_world(int(px), int(py))
+        if ray is None:
+            return
+        ray_o, ray_d = ray
+        t = _closest_param_on_axis_to_ray(
+            drag.pivot_world, drag.n_world, ray_o, ray_d,
+        )
+        if t is None:
+            return
+        new_offset = drag.press_offset_mm + (float(t) - drag.press_t)
+        entry.state = entry.state.model_copy(
+            update={"offset_mm": float(new_offset)},
+        )
+        self._apply_state_to_clip(entry)
+        self._refresh_preview_pose(entry)
+        # Reposition the handle so the gizmo follows the cut in
+        # real time. Re-derive U/V from the (unchanged) normal so
+        # the visual stays canonical on Flip toggles.
+        self._rebuild_section_gizmo(entry)
+        self._redraw_view()
+
+    def section_gizmo_release(self, px: int, py: int) -> None:
+        """End drag: recompute cap fill against the final plane.
+
+        We trigger an *immediate* rebuild (skipping the offset-
+        spinner debounce) because the user just let go: there's no
+        further input expected and they'd notice a 150 ms cap-fill
+        lag more than they noticed the smooth-drag savings while
+        moving the mouse.
+        """
+        drag = getattr(self, "_section_drag", None)
+        if drag is None:
+            return
+        self._section_drag = None
+        # Run a final pose update so the release click position is
+        # reflected even if the move events stopped a frame early.
+        entry = self._ensure_section_planes().get(drag.sid)
+        if entry is None:
+            return
+        if entry.state.cap_on and entry.state.enabled:
+            # Cancel any pending debounced rebuild for this section
+            # so we don't end up rebuilding twice.
+            pending = getattr(self, "_cap_rebuild_pending", None)
+            if pending is not None:
+                pending.discard(drag.sid)
+            self._rebuild_cap_ais_for_section(entry)
+        self._redraw_view()
+
+    def section_gizmo_cancel(self) -> None:
+        """Abort an in-flight drag without rebuilding the cap.
+
+        Called by ``OccViewport`` if the widget loses focus or the
+        Escape key is pressed mid-drag — the partial state mutations
+        already happened so there's nothing to undo, but we don't
+        want to charge the user a full cap rebuild for a discarded
+        edit. They can move the gizmo again to commit.
+        """
+        self._section_drag = None
 
     # ------------------------------------------------------------------
     # Cross-section cap AIS (user-drawn fill for the cut surface)

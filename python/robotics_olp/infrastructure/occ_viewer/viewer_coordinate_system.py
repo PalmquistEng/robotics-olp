@@ -309,7 +309,10 @@ class OccViewerCoordinateSystemMixin:
         try:
             from OCC.Core.AIS import AIS_Trihedron
             from OCC.Core.Geom import Geom_Axis2Placement
-            from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Top
+            from OCC.Core.Graphic3d import (
+                Graphic3d_ZLayerId_Top,
+                Graphic3d_ZLayerId_Topmost,
+            )
         except ImportError:
             log.warning("AIS_Trihedron unavailable; scene coordinate axes disabled")
             return
@@ -322,10 +325,18 @@ class OccViewerCoordinateSystemMixin:
             tri.Attributes().SetOwnDatumAspects()
         except (TypeError, RuntimeError, AttributeError):
             pass
+        # ``ZLayerId_Topmost`` renders on top *and* skips view-level
+        # clip planes — so an active section plane never amputates the
+        # world / instance trihedron the way it would with ``Top``.
+        # Fall back to ``Top`` if ``Topmost`` isn't available in the
+        # current OCCT build (older bindings).
         try:
-            ctx.SetZLayer(tri, Graphic3d_ZLayerId_Top, False)
+            ctx.SetZLayer(tri, Graphic3d_ZLayerId_Topmost, False)
         except (TypeError, AttributeError, RuntimeError):
-            pass
+            try:
+                ctx.SetZLayer(tri, Graphic3d_ZLayerId_Top, False)
+            except (TypeError, AttributeError, RuntimeError):
+                pass
         try:
             loc0 = self._scene_csys_target_location()
             tri.SetSize(self._scene_csys_arrow_length_mm(loc0))
