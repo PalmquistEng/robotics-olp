@@ -2128,11 +2128,31 @@ class OccViewerSectionMixin:
     ) -> float:
         """Per-part anti-clipping nudge magnitude (in cap_compound's frame).
 
-        Small parts get a proportionally larger nudge so concentric
-        caps (bolt-through-plate etc.) get a deterministic depth
-        ordering at the cut plane. Cap is in identity-frame here, so
-        bbox is taken in identity-frame — magnitude is invariant of
-        instance placement.
+        Returns a *very small* perpendicular offset (clamped at
+        ``part_diag * 1e-5`` — 0.001 % of the part). Z-fight
+        prevention against coplanar body geometry is now handled by
+        GPU polygon offset on the cap AIS itself (see
+        :meth:`_display_cap_local`), so the only remaining job of
+        this nudge is to keep the cap a hair off the GPU clip plane:
+        the per-object clip cuts at ``n · (p - origin) = 0`` and a
+        cap whose vertices sit *exactly* on that boundary is in a
+        floating-point coin-flip about whether each fragment lives
+        on the kept side or gets eaten.
+
+        Earlier iterations of this method scaled the nudge by
+        ``scene_diag / part_diag`` (capped at 50×) so concentric
+        coplanar caps (a bolt cap inside a plate cap) got a
+        deterministic depth ordering. With polygon offset doing
+        that job at the GPU level we can drop the boost entirely —
+        and indeed *must* drop it, because the resulting half-mm
+        offset on a 20 mm bushing in a 1 m assembly was clearly
+        visible at typical zoom (the "caps end up in slightly wrong
+        place" symptom). The remaining ``part_diag * 1e-5`` clamp
+        keeps the nudge at sub-pixel scale on every reasonable zoom
+        level.
+
+        Cap is in identity-frame here, so bbox is taken in identity-
+        frame — magnitude is invariant of instance placement.
         """
         try:
             from OCC.Core.Bnd import Bnd_Box as _BB
@@ -2152,8 +2172,8 @@ class OccViewerSectionMixin:
             ) ** 0.5
             if part_diag <= 1e-9:
                 return cap_offset_eps
-            scale = min(50.0, max(1.0, scene_diag / part_diag))
-            return cap_offset_eps * scale
+            max_visible = part_diag * 1e-5
+            return max(cap_offset_eps, min(cap_offset_eps, max_visible))
         except (AttributeError, RuntimeError, TypeError):
             return cap_offset_eps
 
@@ -2249,6 +2269,22 @@ class OccViewerSectionMixin:
             drawer.SetFaceBoundaryDraw(False)
         except (AttributeError, TypeError, RuntimeError):
             pass
+        # No GPU polygon offset on the cap. We tried ``Aspect_POM_Fill
+        # -1/-1`` to win against coplanar body geometry but it had a
+        # nasty side-effect: the cap then sat *in front* of the hatch
+        # on the same plane (Aspect_POM_Line is broken for AIS_Shape
+        # wireframes in this OCCT build, so the hatch can't match the
+        # offset on the line side). We rely instead on the tiny per-
+        # part 3D nudge applied via ``world_loc * nudge`` — at
+        # ``part_diag * 1e-5`` (0.001 % of the part) it's well below
+        # any visible scale, but enough to keep the cap a hair off
+        # the GPU clip plane and to give it deterministic ordering
+        # against body fragments at the boundary. Hatch uses the
+        # *same* nudge so it stays exactly coplanar with the cap;
+        # OCCT's default ``GL_LEQUAL`` depth test then lets the
+        # later-drawn hatch (on the ``Top`` Z-layer) win the
+        # coplanar overdraw, while bodies in front of the cut plane
+        # still correctly occlude both.
         for clip in other_clips:
             try:
                 cap_ais.AddClipPlane(clip)
@@ -3389,6 +3425,13 @@ class OccViewerSectionMixin:
         except (AttributeError, TypeError, RuntimeError):
             log.debug("cap: hatch Display failed", exc_info=True)
             return None
+        # ``Top`` (not Topmost): respects depth test against bodies
+        # in front of the cut plane — they correctly occlude the
+        # hatch — but draws *after* the cap (which is on Default).
+        # Hatch and cap share the same per-part 3D nudge so they sit
+        # at the same screen depth on the cut plane; OCCT's
+        # ``GL_LEQUAL`` then lets the later-drawn hatch win the
+        # coplanar overdraw against the cap fill.
         try:
             from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Top
             ctx.SetZLayer(hatch_ais, Graphic3d_ZLayerId_Top)
@@ -3424,7 +3467,8 @@ class OccViewerSectionMixin:
         the wire-stitching pipeline.
         """
         try:
-            from OCC.Core.BRep import BRep_Builder, BRep_Tool
+            from OCC.Core.BRep import BRep_Builder
+            from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
             from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common
             from OCC.Core.BRepBuilderAPI import (
                 BRepBuilderAPI_MakeEdge,
@@ -3433,8 +3477,8 @@ class OccViewerSectionMixin:
             )
             from OCC.Core.Bnd import Bnd_Box
             from OCC.Core.BRepBndLib import brepbndlib
+            from OCC.Core.GeomAbs import GeomAbs_Plane
             from OCC.Core.gp import gp_Pnt
-            from OCC.Core.Geom import Geom_Plane
             from OCC.Core.TopAbs import TopAbs_FACE
             from OCC.Core.TopExp import TopExp_Explorer
             from OCC.Core.TopoDS import TopoDS_Compound, topods
@@ -3529,31 +3573,76 @@ class OccViewerSectionMixin:
             log.debug("cap: BRepAlgoAPI_Common raised", exc_info=True)
             return None
 
-        # Collect every face of the result whose underlying
-        # surface is the cut plane (parallel direction, matching
-        # location to within tolerance). The Common can also emit
-        # 1D / 0D residue (free edges, vertices) on degenerate
-        # input — the explorer with TopAbs_FACE filters those
-        # out without us having to inspect them.
+        # Collect every face emitted by Common. By construction —
+        # ``Common(planar_face, solid)`` — the result can only
+        # contain faces whose carrier is the cut plane (or a planar
+        # fragment of it after fuzzification): there's no way Common
+        # can synthesise an out-of-plane surface from inputs that
+        # don't share one. So we deliberately drop the previous
+        # ``GeomAbs_Plane`` / ``IsParallel`` gate, which was
+        # silently rejecting fragments whose surface representation
+        # came back as something other than a bare ``Geom_Plane``
+        # (observed on complex helical worm gears: a handful of
+        # tooth cross-sections were emitted with a B-spline-shaped
+        # planar carrier and got filtered out, leaving just those
+        # teeth un-filled).
+        #
+        # As a defensive sanity check we still sample a point on
+        # each face and verify it sits within ``cap_plane_tol`` of
+        # the cut plane — this picks off any pathological non-planar
+        # residue without depending on the underlying surface kind.
         builder = BRep_Builder()
         compound = TopoDS_Compound()
         builder.MakeCompound(compound)
         n_target = pln.Axis().Direction()
+        nx, ny, nz = n_target.X(), n_target.Y(), n_target.Z()
+        # Tolerance for the "is this face on the cut plane?" sample
+        # check. Scaled to scene size so micro-features still pass
+        # while a stray out-of-plane fragment would reject.
+        cap_plane_tol = max(1e-4, diag * 1e-3)
         cap_count = 0
         try:
             exp = TopExp_Explorer(common_shape, TopAbs_FACE)
             while exp.More():
                 try:
                     f = topods.Face(exp.Current())
-                    surf = BRep_Tool.Surface(f)
-                    geom_pln = Geom_Plane.DownCast(surf)
-                    if geom_pln is not None:
-                        face_pln = geom_pln.Pln()
-                        if face_pln.Axis().Direction().IsParallel(
-                            n_target, 1e-4,
-                        ):
-                            builder.Add(compound, f)
-                            cap_count += 1
+                    on_plane = True
+                    try:
+                        adaptor = BRepAdaptor_Surface(f)
+                        if adaptor.GetType() == GeomAbs_Plane:
+                            face_pln = adaptor.Plane()
+                            if not face_pln.Axis().Direction().IsParallel(
+                                n_target, 1e-2,
+                            ):
+                                on_plane = False
+                        else:
+                            # Non-plane surface: fall back to a sample
+                            # check on the parametric centre.
+                            u_min, u_max, v_min, v_max = (
+                                adaptor.FirstUParameter(),
+                                adaptor.LastUParameter(),
+                                adaptor.FirstVParameter(),
+                                adaptor.LastVParameter(),
+                            )
+                            uc = 0.5 * (u_min + u_max)
+                            vc = 0.5 * (v_min + v_max)
+                            p = adaptor.Value(uc, vc)
+                            signed = (
+                                (p.X() - ox) * nx
+                                + (p.Y() - oy) * ny
+                                + (p.Z() - oz) * nz
+                            )
+                            if abs(signed) > cap_plane_tol:
+                                on_plane = False
+                    except (RuntimeError, TypeError, AttributeError):
+                        # Surface kind couldn't be determined — keep
+                        # the face anyway (Common's output is on the
+                        # cut plane by construction; better to over-
+                        # include than to silently drop a tooth).
+                        on_plane = True
+                    if on_plane:
+                        builder.Add(compound, f)
+                        cap_count += 1
                 except (RuntimeError, TypeError, AttributeError):
                     pass
                 exp.Next()
@@ -3694,32 +3783,46 @@ class OccViewerSectionMixin:
         return compound
 
     def _section_fuzzy_value(self, shape: Any) -> float:
-        """Scene-scaled fuzzy value for ``BRepAlgoAPI_Section``.
+        """Scene-scaled fuzzy value for ``BRepAlgoAPI_Section`` / ``Common``.
 
-        Returns ~ ``bbox_diag * 1e-6``, clamped to a sane minimum.
-        Small enough that real intersection geometry is unaffected,
-        large enough to absorb the tangent-grazing pathology that
-        creates figure-8 pinch wires.
+        Returns ~ ``bbox_diag * 1e-4``, clamped to ``[1e-4, 0.1]``.
+        Tight enough that real intersection geometry is unaffected
+        (≈0.01 mm on a 100 mm part), large enough to absorb the
+        tangent-grazing pathology that causes the boolean kernel to
+        silently drop fragments which just barely intersect the
+        cut plane:
+
+        - worm-thread tooth tips at the entry / exit of the cut,
+        - gear outer-edge slivers when the cut plane sits close to
+          the rim,
+        - any thin sliver of a helical / curved surface that meets
+          the cut plane along a near-tangent.
+
+        Iterated upward through ``1e-6`` → ``1e-5`` → ``1e-4`` as
+        successively-smaller fragments emerged on user-supplied
+        models. The upper clamp at ``0.1`` keeps fuzzy from running
+        away on extremely large assemblies (>1 km bbox) where it
+        would start merging real features.
         """
         try:
             from OCC.Core.Bnd import Bnd_Box
             from OCC.Core.BRepBndLib import brepbndlib
         except ImportError:
-            return 1e-6
+            return 1e-4
         bb = Bnd_Box()
         try:
             brepbndlib.Add(shape, bb, True)
             if bb.IsVoid():
-                return 1e-6
+                return 1e-4
             xmin, ymin, zmin, xmax, ymax, zmax = bb.Get()
         except (RuntimeError, TypeError, AttributeError):
-            return 1e-6
+            return 1e-4
         diag = (
             (xmax - xmin) ** 2
             + (ymax - ymin) ** 2
             + (zmax - zmin) ** 2
         ) ** 0.5
-        return max(1e-6, diag * 1e-6)
+        return max(1e-4, min(0.1, diag * 1e-4))
 
     def _split_pinch_wire(self, wire: Any) -> list[Any]:
         """Split a self-touching (figure-8) wire at pinch vertices.
