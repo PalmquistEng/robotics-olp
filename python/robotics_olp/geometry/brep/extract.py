@@ -313,6 +313,19 @@ def _extract_face_props(occ_face) -> FaceExtractResult:
             ax = pln.Axis()
             d = ax.Direction()
             v = gp_Vec(d.X(), d.Y(), d.Z())
+            # Orient outward: BRepAdaptor returns the *geometric* axis
+            # of the underlying ``Geom_Plane`` regardless of how the
+            # ``TopoDS_Face`` is oriented in the body. A ``REVERSED``
+            # face has its outward normal *opposite* to that axis, so
+            # without this flip the cached ``plane_normal`` direction
+            # is unpredictable per-face — picking the same face on
+            # different bodies (or different sides of one body) can
+            # produce normals pointing into the material on some and
+            # out of it on others. Consumers (sectioning gizmo,
+            # face-vs-face measurements, etc.) expect a stable
+            # outward-facing normal.
+            if occ_face.Orientation() == TopAbs_REVERSED:
+                v.Reverse()
             v.Transform(trsf)
             plane_normal = _vec_from_gp(v)
         elif stype == GeomAbs_Cylinder:

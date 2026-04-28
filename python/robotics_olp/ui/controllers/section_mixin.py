@@ -625,9 +625,19 @@ class SectionMixin:
             return
 
         part_name = self._instance_short_name(inst)
+        # Use the face's *inward* direction as ``state.normal`` so OCCT
+        # (which keeps the ``+N`` half-space) preserves the body
+        # underneath the picked face by default. The gizmo arrow is
+        # drawn along ``-N`` (see ``_build_translate_handle_shape``),
+        # which then comes out as the outward face normal — i.e. the
+        # arrow points to the material being removed and matches the
+        # surface normal users read off the picked face. Flip toggles
+        # both together.
+        outward_n = face_info.plane_normal
+        inward_n: Point3 = (-outward_n[0], -outward_n[1], -outward_n[2])
         self._commit_new_section(
             origin=origin,
-            normal=face_info.plane_normal,
+            normal=inward_n,
             name=f"{part_name} #{self._section_name_counter + 1}",
             source=SectionSource.FACE,
             ref_pick=pick,

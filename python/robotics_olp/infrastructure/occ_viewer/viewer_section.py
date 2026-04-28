@@ -1563,11 +1563,16 @@ class OccViewerSectionMixin:
     ) -> Any | None:
         """Build a wire compound: single arrow along **-N** with V-shaped tip.
 
-        ``+N`` points into the kept half-space, so the **removed**
-        material lies along ``-N`` — the direction the arrow points.
-        Drag is still bidirectional (cursor can pull the plane either
-        way along the reference normal), but the gizmo only shows the
-        single arrow so users instantly read which side gets cut.
+        ``+N`` is the kept-half-space direction (per OCCT's clip
+        convention), so material is removed along ``-N`` — the
+        direction the arrow points. For a face-derived section we set
+        ``state.normal`` to the picked face's *inward* direction at
+        commit time, which makes ``-N`` come out as the face's outward
+        normal (the "surface normal direction" the user reads off the
+        picked surface) *and* matches the clipping side that gets
+        removed. Flip toggles both together so the invariant
+        "arrow == removed-material direction == outward face normal
+        when not flipped" holds for any pose.
 
         Wireframe-only edges keep the manipulator visually consistent
         with the ghost-plane preview; solid cones would force shaded
@@ -1585,8 +1590,9 @@ class OccViewerSectionMixin:
         tip_back = 0.30 * length
         tip_side_u = 0.10 * length
         tip_side_v = 0.07 * length
-        # Tip wings sit a bit *back from* the tip (toward ``+N``) and
-        # are offset along U / V so the head reads from any viewpoint.
+        # Tip wings sit a bit *back from* the tip (toward ``+N``, i.e.
+        # back toward the plane) and are offset along U / V so the
+        # head reads from any viewpoint.
         p_back_u_p = _v3_add(
             _v3_add(p_tip, _v3_scale(u_axis, tip_side_u)),
             _v3_scale(n_axis, tip_back),
@@ -2631,6 +2637,11 @@ class OccViewerSectionMixin:
                 exc_info=True,
             )
             return cap_local
+        try:
+            from OCC.Core.gp import gp_Pln as _GpPln, gp_Pnt as _GpPnt
+        except ImportError:
+            _GpPln = None
+            _GpPnt = None
         current = cap_local
         for pln in others_local:
             try:
@@ -2639,9 +2650,6 @@ class OccViewerSectionMixin:
                 origin = axis.Location()
                 nx, ny, nz = kept_dir.X(), kept_dir.Y(), kept_dir.Z()
                 ox, oy, oz = origin.X(), origin.Y(), origin.Z()
-                # Size the tool face to the cap's bbox so the splitter
-                # cleanly cuts across regardless of where the plane
-                # sits in T-frame.
                 bb = Bnd_Box()
                 try:
                     brepbndlib.Add(current, bb, True)
@@ -2655,9 +2663,34 @@ class OccViewerSectionMixin:
                     + (ymax - ymin) ** 2
                     + (zmax - zmin) ** 2
                 ) ** 0.5
+                # The plane's origin (in T-frame) can sit far from the
+                # cap — for an instance placed metres away from the
+                # assembly origin, ``world_loc.Inverted()`` puts the
+                # plane origin metres from the cap's local frame. A
+                # tool face sized only by ``bb_diag`` would never reach
+                # the cap and the Splitter would silently no-op. We
+                # build the tool *centred on the cap's bbox centre,
+                # projected onto the plane*, so ``±bb_diag * 1.5`` in
+                # UV is always enough to span the whole cap.
+                cx0 = (xmin + xmax) * 0.5
+                cy0 = (ymin + ymax) * 0.5
+                cz0 = (zmin + zmax) * 0.5
+                signed_center = (
+                    (cx0 - ox) * nx + (cy0 - oy) * ny + (cz0 - oz) * nz
+                )
+                px = cx0 - signed_center * nx
+                py = cy0 - signed_center * ny
+                pz = cz0 - signed_center * nz
+                if _GpPln is not None and _GpPnt is not None:
+                    try:
+                        tool_pln = _GpPln(_GpPnt(px, py, pz), kept_dir)
+                    except (RuntimeError, TypeError, AttributeError):
+                        tool_pln = pln
+                else:
+                    tool_pln = pln
                 half = max(1.0, bb_diag * 1.5)
                 tool_face = BRepBuilderAPI_MakeFace(
-                    pln, -half, +half, -half, +half,
+                    tool_pln, -half, +half, -half, +half,
                 ).Face()
                 sp = BRepAlgoAPI_Splitter()
                 args = TopTools_ListOfShape()
@@ -2673,10 +2706,14 @@ class OccViewerSectionMixin:
                 split_shape = sp.Shape()
                 if split_shape is None:
                     continue
-                # Walk all faces; keep those whose centroid is on the
-                # kept side. Tolerance 1e-6 in scene units protects
-                # against fragments straddling the cut line (we err on
-                # the kept side).
+                # Centroid-classify each face fragment. Tolerance
+                # scales with cap size: at large extents float precision
+                # drift is on the order of ``bb_diag * 1e-7`` and tiny
+                # graze fragments can land on the wrong side by tens of
+                # microns; ``bb_diag * 1e-5`` (≈ 1 µm on a 100 mm cap,
+                # 10 µm on a 1 m cap) is comfortably below any visible
+                # error yet wide enough to keep grazing fragments.
+                cls_tol = max(1e-6, bb_diag * 1e-5)
                 builder = BRep_Builder()
                 kept_compound = TopoDS_Compound()
                 builder.MakeCompound(kept_compound)
@@ -2693,7 +2730,7 @@ class OccViewerSectionMixin:
                             + (c.Y() - oy) * ny
                             + (c.Z() - oz) * nz
                         )
-                        if signed >= -1e-6:
+                        if signed >= -cls_tol:
                             builder.Add(kept_compound, f)
                             kept_count += 1
                     except (RuntimeError, TypeError, AttributeError):
@@ -2703,7 +2740,21 @@ class OccViewerSectionMixin:
                         )
                     exp.Next()
                 if kept_count == 0:
-                    return None
+                    # Either the cap is genuinely entirely on the cut
+                    # side of this plane, or classification failed for
+                    # every fragment. We can't tell the two apart from
+                    # here, so we keep the un-trimmed cap and let the
+                    # AIS-level GPU clip plane (attached in
+                    # :meth:`_display_cap_local`) take care of the
+                    # visual trim. Worst case: a cap that should be
+                    # entirely invisible stays measurable but is
+                    # visually clipped — strictly better than a
+                    # missing cap face on the kept side.
+                    log.debug(
+                        "cap: split rejected all fragments — falling "
+                        "back to GPU-clipped cap",
+                    )
+                    continue
                 current = kept_compound
             except (TypeError, RuntimeError, AttributeError) as exc:
                 log.debug("cap: split-by-other-plane failed", exc_info=exc)
