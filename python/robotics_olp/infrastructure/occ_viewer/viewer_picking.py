@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from OCC.Core.AIS import AIS_Shape
+
+    from robotics_olp.domain.model.assembly import ComponentInstance
 
 from OCC.Core.StdSelect import StdSelect_BRepOwner
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
@@ -29,6 +35,31 @@ from robotics_olp.infrastructure.occ_viewer.viewer_constants import (
 
 class OccViewerPickingMixin:
     """Pick helpers, focus mode, and topology index maps."""
+
+    def _iter_pickable_uid_ais(self) -> Iterator[tuple[UUID, "AIS_Shape"]]:
+        """Yield ``(uid, ais)`` for every AIS the picker may resolve to.
+
+        Iterates the assembly-instance registry first, then the
+        section-cap registry — this ordering matters because AIS
+        ``IsSameSelectable`` checks return on first match, and we
+        want a stray cap UUID never to shadow a real instance.
+        """
+        for uid, ais in self._uuid_to_ais.items():
+            yield uid, ais
+        cap_ais_map = getattr(self, "_section_cap_uuid_to_ais", None)
+        if cap_ais_map:
+            for uid, ais in cap_ais_map.items():
+                yield uid, ais
+
+    def _find_pickable_instance(self, uid: UUID) -> "ComponentInstance | None":
+        """Look up *uid* in either the instance registry or the cap registry."""
+        ci = self._uuid_to_instance.get(uid)
+        if ci is not None:
+            return ci
+        cap_inst_map = getattr(self, "_section_cap_uuid_to_instance", None)
+        if cap_inst_map:
+            return cap_inst_map.get(uid)
+        return None
 
     def _unfocused_subshape_hover_picking(self) -> bool:
         """True when AIS exposes BRep (measurement mode or browse-mode topology hover)."""
@@ -79,7 +110,7 @@ class OccViewerPickingMixin:
         while ctx.MoreDetected():
             owner = ctx.DetectedCurrentOwner()
             if owner is not None and owner.HasSelectable():
-                for uid, ais in self._uuid_to_ais.items():
+                for uid, ais in self._iter_pickable_uid_ais():
                     if owner.IsSameSelectable(ais):
                         return uid
             ctx.NextDetected()
@@ -180,6 +211,16 @@ class OccViewerPickingMixin:
             self._global_topology_picking = False
             self._measurement_shape_index_maps.clear()
             self._apply_default_ais_selection_modes_to_all()
+        # Section caps live in a parallel registry but share the
+        # measurement-mode selection lifecycle: enable when topology
+        # picking is on, disable otherwise so they stay invisible to
+        # browse-mode picks.
+        refresh = getattr(self, "_refresh_cap_topology_activation", None)
+        if refresh is not None:
+            try:
+                refresh(topology=active)
+            except (TypeError, RuntimeError, AttributeError):
+                pass
         try:
             ctx.UpdateCurrentViewer()
         except (TypeError, RuntimeError):
@@ -234,7 +275,7 @@ class OccViewerPickingMixin:
                     edge_curve_type: str | None = None
                     edge_length_mm: float | None = None
                     if pick_mode == PickMode.EDGE:
-                        ci = self._uuid_to_instance.get(self._focused_uid)
+                        ci = self._find_pickable_instance(self._focused_uid)
                         if ci is not None:
                             edge_curve_type, edge_length_mm = edge_geometry_for_pick(
                                 ci.part, index,
@@ -247,7 +288,7 @@ class OccViewerPickingMixin:
                         **kw,
                     )
         if owner.HasSelectable():
-            for uid, ais in self._uuid_to_ais.items():
+            for uid, ais in self._iter_pickable_uid_ais():
                 if owner.IsSameSelectable(ais):
                     return PickResult(mode=PickMode.INSTANCE, instance_id=uid)
         return None
@@ -256,7 +297,7 @@ class OccViewerPickingMixin:
         cached = self._measurement_shape_index_maps.get(uid)
         if cached is not None:
             return cached
-        ci = self._uuid_to_instance.get(uid)
+        ci = self._find_pickable_instance(uid)
         if ci is None or ci.part.occ_shape is None:
             return None
         sh = ci.part.occ_shape
@@ -300,7 +341,7 @@ class OccViewerPickingMixin:
                 return None
             uid: UUID | None = None
             if owner.HasSelectable():
-                for u, ais in self._uuid_to_ais.items():
+                for u, ais in self._iter_pickable_uid_ais():
                     if owner.IsSameSelectable(ais):
                         uid = u
                         break
@@ -323,7 +364,7 @@ class OccViewerPickingMixin:
             edge_curve_type: str | None = None
             edge_length_mm: float | None = None
             if pick_mode == PickMode.EDGE:
-                ci = self._uuid_to_instance.get(uid)
+                ci = self._find_pickable_instance(uid)
                 if ci is not None:
                     edge_curve_type, edge_length_mm = edge_geometry_for_pick(ci.part, index)
             return PickResult(

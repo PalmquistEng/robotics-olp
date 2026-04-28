@@ -46,6 +46,46 @@ class OccViewerCoordinateSystemMixin:
 
     def _scene_csys_redisplay_trihedron(self, tri: Any) -> None:
         self._viewport.context.Redisplay(tri, self._scene_axes_config.datum_display_mode == "shaded")
+        # ``AIS_InteractiveContext.Redisplay`` rebuilds the AIS
+        # presentation from scratch, which loses the Z-layer assignment
+        # we set in :meth:`_scene_csys_ensure`. Re-pin to ``Topmost`` so
+        # the trihedron keeps bypassing the section view-level clip
+        # planes after every redisplay (size / location updates, datum
+        # mode toggles, etc.).
+        self._scene_csys_apply_topmost_layer(tri)
+
+    def _scene_csys_apply_topmost_layer(self, tri: Any) -> None:
+        """Pin *tri* to ``ZLayerId_Topmost`` (fall back to ``Top``).
+
+        ``Topmost`` both renders on top *and* skips view-level clip
+        planes — without it, an active section plane amputates the
+        scene trihedron just like any other geometry.
+        """
+        try:
+            from OCC.Core.Graphic3d import (
+                Graphic3d_ZLayerId_Top,
+                Graphic3d_ZLayerId_Topmost,
+            )
+        except ImportError:
+            return
+        ctx = self._viewport.context
+        try:
+            ctx.SetZLayer(tri, Graphic3d_ZLayerId_Topmost, False)
+            return
+        except (TypeError, AttributeError, RuntimeError):
+            pass
+        try:
+            ctx.SetZLayer(tri, Graphic3d_ZLayerId_Topmost)
+            return
+        except (TypeError, AttributeError, RuntimeError):
+            pass
+        try:
+            ctx.SetZLayer(tri, Graphic3d_ZLayerId_Top, False)
+        except (TypeError, AttributeError, RuntimeError):
+            try:
+                ctx.SetZLayer(tri, Graphic3d_ZLayerId_Top)
+            except (TypeError, AttributeError, RuntimeError):
+                pass
 
     def _scene_csys_remove(self) -> None:
         ais = getattr(self, "_scene_csys_trihedron", None)
@@ -309,10 +349,6 @@ class OccViewerCoordinateSystemMixin:
         try:
             from OCC.Core.AIS import AIS_Trihedron
             from OCC.Core.Geom import Geom_Axis2Placement
-            from OCC.Core.Graphic3d import (
-                Graphic3d_ZLayerId_Top,
-                Graphic3d_ZLayerId_Topmost,
-            )
         except ImportError:
             log.warning("AIS_Trihedron unavailable; scene coordinate axes disabled")
             return
@@ -325,18 +361,6 @@ class OccViewerCoordinateSystemMixin:
             tri.Attributes().SetOwnDatumAspects()
         except (TypeError, RuntimeError, AttributeError):
             pass
-        # ``ZLayerId_Topmost`` renders on top *and* skips view-level
-        # clip planes — so an active section plane never amputates the
-        # world / instance trihedron the way it would with ``Top``.
-        # Fall back to ``Top`` if ``Topmost`` isn't available in the
-        # current OCCT build (older bindings).
-        try:
-            ctx.SetZLayer(tri, Graphic3d_ZLayerId_Topmost, False)
-        except (TypeError, AttributeError, RuntimeError):
-            try:
-                ctx.SetZLayer(tri, Graphic3d_ZLayerId_Top, False)
-            except (TypeError, AttributeError, RuntimeError):
-                pass
         try:
             loc0 = self._scene_csys_target_location()
             tri.SetSize(self._scene_csys_arrow_length_mm(loc0))
@@ -347,6 +371,9 @@ class OccViewerCoordinateSystemMixin:
         self._scene_csys_apply_line_width(tri)
         self._scene_csys_apply_label_style(tri)
         ctx.Display(tri, False)
+        # SetZLayer must come *after* Display — OCCT only honours layer
+        # assignments on objects already known to the context.
+        self._scene_csys_apply_topmost_layer(tri)
         self._scene_csys_sync_datum_shading(tri)
         self._scene_csys_redisplay_trihedron(tri)
         try:

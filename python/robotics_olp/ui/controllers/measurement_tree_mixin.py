@@ -29,7 +29,7 @@ from uuid import UUID
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QIcon, QStandardItem
-from PySide6.QtWidgets import QMenu, QMessageBox
+from PySide6.QtWidgets import QMenu
 
 from robotics_olp.domain.model.measurement import (
     Measurement,
@@ -420,9 +420,11 @@ class MeasurementTreeMixin:
 
         Called from :meth:`MaterialMixin._on_tree_context_menu` when the
         clicked row carries a :class:`MeasurementTreeRef` payload. Offers
-        a single "Delete" action that asks for confirmation and then
-        delegates to :meth:`_remove_committed_measurement` so the panel
-        and viewer stay in sync with the tree.
+        a single "Delete" action that immediately delegates to
+        :meth:`_remove_committed_measurement` so the panel and viewer
+        stay in sync with the tree. The menu itself is the
+        confirmation step — picking "Delete" deletes; clicking
+        anywhere else dismisses without changes.
 
         Returns ``True`` when the click was handled here (so the caller
         can short-circuit its default geometry-row menu).
@@ -441,19 +443,6 @@ class MeasurementTreeMixin:
         delete_action = menu.addAction("Delete")
         chosen = menu.exec(tree.viewport().mapToGlobal(viewport_pos))
         if chosen is not delete_action:
-            return True
-
-        measurement = committed[ref.measurement_id]
-        label = self._measurement_tree_label(measurement) or "this measurement"
-        prompt = f"Delete measurement?\n\n{label}"
-        reply = QMessageBox.question(
-            self._window.widget,
-            "Delete measurement",
-            prompt,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
             return True
 
         remover = getattr(self, "_remove_committed_measurement", None)

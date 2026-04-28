@@ -107,6 +107,10 @@ class OccViewerScreenGeometryMixin:
         """World row-major 4×4 for *instance_id* as displayed (matches ``ctx.SetLocation`` on AIS)."""
         ais = self._uuid_to_ais.get(instance_id)
         if ais is None:
+            cap_ais_map = getattr(self, "_section_cap_uuid_to_ais", None)
+            if cap_ais_map is not None:
+                ais = cap_ais_map.get(instance_id)
+        if ais is None:
             return np.eye(4, dtype=np.float64)
         ctx = self._viewport.context
         try:
@@ -176,6 +180,10 @@ class OccViewerScreenGeometryMixin:
         # world coords or (b) transform the ray into local coords —
         # (b) is cheaper and avoids copying the shape.
         ais_obj = self._uuid_to_ais.get(pick.instance_id)
+        if ais_obj is None:
+            cap_ais_map = getattr(self, "_section_cap_uuid_to_ais", None)
+            if cap_ais_map is not None:
+                ais_obj = cap_ais_map.get(pick.instance_id)
         if ais_obj is not None:
             try:
                 loc = self._viewport.context.Location(ais_obj)

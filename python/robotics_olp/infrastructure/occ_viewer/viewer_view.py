@@ -461,6 +461,13 @@ class OccViewerViewMixin:
                 ctx.Deactivate(wais)
             except Exception:
                 pass
+            # Section clipping is attached per-object (so it doesn't
+            # also amputate overlays / trihedron / dimensions). Hook
+            # any active section's clip plane onto this lazily-built
+            # wireframe so it stays cut in sync with the body.
+            attach = getattr(self, "attach_active_section_clips_to_ais", None)
+            if callable(attach):
+                attach(wais)
             self._wf_edge_overlays[uid] = wais
 
     def _activate_custom_wireframe(self, ctx: Any) -> None:

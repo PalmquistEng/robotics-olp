@@ -185,7 +185,21 @@ class TreeMixin:
         return self._assembly_parent_chain_cache.get(assembly.id, [])
 
     def _find_instance(self, instance_id: object) -> ComponentInstance | None:
-        return self._instance_lookup.get(instance_id)
+        ci = self._instance_lookup.get(instance_id)
+        if ci is not None:
+            return ci
+        # Section caps live in a parallel registry on the viewer
+        # (synthetic ``ComponentInstance`` per cap). They never appear
+        # in the assembly tree, so the lookup above misses them — fall
+        # back to the viewer registry so Measure-mode picks resolve to
+        # measurable cap instances.
+        viewer = getattr(self, "_viewer", None)
+        if viewer is None:
+            return None
+        cap_inst_map = getattr(viewer, "_section_cap_uuid_to_instance", None)
+        if cap_inst_map is None:
+            return None
+        return cap_inst_map.get(instance_id)
 
     def _instances_in_subtree(self, assembly_id: object) -> set[object]:
         """Instance IDs whose parent chain contains the given assembly."""

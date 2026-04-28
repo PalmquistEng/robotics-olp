@@ -73,6 +73,160 @@ class AnchorOverlayStyle:
 class OccViewerHighlightMixin:
     """Hover overlays: brightened face fill + grey edges; edge halo+core; vertex dots; instance outline."""
 
+    # ------------------------------------------------------------------
+    # Section-aware AIS lookup + clip-plane forwarding
+    # ------------------------------------------------------------------
+
+    def _pickable_ais_for_uid(self, uid: UUID | None) -> Any | None:
+        """Look up an AIS by uid across the regular and section-cap registries.
+
+        Synthetic cap instances live in ``_section_cap_uuid_to_ais``,
+        not ``_uuid_to_ais``; without this fall-through the hover and
+        selection paths can't find the AIS for a picked cap and the
+        overlay never gets created.
+        """
+        if uid is None:
+            return None
+        ais = self._uuid_to_ais.get(uid)
+        if ais is not None:
+            return ais
+        cap_map = getattr(self, "_section_cap_uuid_to_ais", None)
+        if cap_map is None:
+            return None
+        return cap_map.get(uid)
+
+    def _is_section_cap_uid(self, uid: UUID | None) -> bool:
+        """Return True iff *uid* points at a synthetic section-cap instance."""
+        if uid is None:
+            return False
+        cap_map = getattr(self, "_section_cap_uuid_to_ais", None)
+        if cap_map is None:
+            return False
+        return uid in cap_map
+
+    def _forward_section_clipping_to_active_hover_overlays(
+        self, instance_id: UUID | None,
+    ) -> None:
+        """Apply :meth:`_apply_section_clip_to_overlay` to every live hover overlay.
+
+        Single-call helper run at the end of each hover dispatch
+        branch — keeps the dispatcher itself unaware of which exact
+        overlay slots got populated. For cap-owned overlays this
+        also promotes them onto a depth-tested Z-layer so any
+        un-clipped geometry sitting in front of the cap (e.g. a
+        cylinder rising through the cut plane) properly occludes
+        the highlight, rather than the highlight bleeding through.
+        """
+        for name in (
+            "_hover_subshape_overlay",
+            "_hover_subshape_halo_overlay",
+            "_hover_face_shaded_overlay",
+            "_hover_face_boundary_overlay",
+            "_hover_vertex_overlay",
+        ):
+            self._apply_section_clip_to_overlay(
+                getattr(self, name, None), instance_id,
+            )
+        if self._is_section_cap_uid(instance_id):
+            self._make_active_hover_overlays_depth_aware_for_cap()
+
+    def _apply_section_clip_to_overlay(
+        self, overlay: Any | None, instance_id: UUID | None,
+    ) -> None:
+        """Mirror body clipping onto a hover/selection overlay AIS.
+
+        Section clipping is per-object (``_attach_clip_plane_to_view``
+        attaches the ``Graphic3d_ClipPlane`` to each model AIS, not to
+        the view), so a freshly-displayed overlay AIS will render
+        un-cut by default. We forward every active section's plane
+        onto the overlay so a hovered body edge stops at the section
+        boundary — matching the body that owns it.
+
+        Cap overlays are deliberately **not** clipped at all: the
+        cap's BRep is already trimmed against every other section
+        (see ``_clip_cap_by_other_planes_local``) so its faces,
+        edges, and vertices live entirely inside the kept volume.
+        Forwarding clip planes onto cap overlays additionally tends
+        to discard the very intersection edges / vertices the user
+        wants to highlight — those lie exactly on another section's
+        cut plane and get culled by floating-point edge effects, so
+        hover/selection visuals appear to vanish on the cut line.
+        Skipping clip-plane attachment lets the trimmed BRep alone
+        decide what's visible.
+        """
+        if overlay is None:
+            return
+        if self._is_section_cap_uid(instance_id):
+            return
+        attach = getattr(self, "attach_active_section_clips_to_ais", None)
+        if not callable(attach):
+            return
+        attach(overlay)
+
+    def _make_overlay_depth_aware_for_cap(self, overlay: Any | None) -> None:
+        """Promote a cap-hover/selection overlay AIS to a depth-tested layer.
+
+        Ordinary topology hover/selection overlays sit on the custom
+        topology overlay Z-layer (depth-test **off**) so the highlight
+        always paints on top of the underlying body — useful for
+        regular geometry where the user wants to see exactly which
+        face they hovered, even if it's slightly behind something.
+
+        Section caps are different: a cap face lives on the cut
+        plane, and **un-clipped** geometry (e.g. a cylinder rising
+        through the cut plane from above) genuinely sits *in front
+        of* the cap. With depth-test off, the cap overlay paints
+        across the cylinder too, making it look like the highlight
+        bleeds into clipped material. We move the overlay to the
+        ``Default`` Z-layer (depth-test on) and bias its polygon
+        offset toward the camera so it still wins the depth fight
+        with the cap face it sits on, while losing cleanly to any
+        body in front.
+        """
+        if overlay is None:
+            return
+        ctx = self._viewport.context
+        try:
+            from OCC.Core.Graphic3d import Graphic3d_ZLayerId_Default
+        except ImportError:
+            return
+        moved = False
+        for args in ((overlay, Graphic3d_ZLayerId_Default),
+                     (overlay, int(Graphic3d_ZLayerId_Default))):
+            try:
+                ctx.SetZLayer(*args)
+                moved = True
+                break
+            except (TypeError, RuntimeError, AttributeError):
+                continue
+        if not moved:
+            return
+        try:
+            from OCC.Core.Aspect import Aspect_POM_All
+
+            mode = Aspect_POM_All
+        except ImportError:
+            mode = 3  # Aspect_POM_All (lines + fills)
+        try:
+            overlay.SetPolygonOffsets(mode, -1.0, -1.0)
+        except (TypeError, RuntimeError, AttributeError):
+            pass
+        try:
+            ctx.Redisplay(overlay, False)
+        except (TypeError, RuntimeError):
+            pass
+
+    def _make_active_hover_overlays_depth_aware_for_cap(self) -> None:
+        """Apply :meth:`_make_overlay_depth_aware_for_cap` to every live hover overlay slot."""
+        for name in (
+            "_hover_subshape_overlay",
+            "_hover_subshape_halo_overlay",
+            "_hover_face_shaded_overlay",
+            "_hover_face_boundary_overlay",
+            "_hover_vertex_overlay",
+        ):
+            self._make_overlay_depth_aware_for_cap(getattr(self, name, None))
+
     def _apply_topology_hover_wire_depth_bias(
         self, ctx: Any, overlay: AIS_Shape, *, offset_scale: float = 1.0,
     ) -> None:
@@ -448,6 +602,7 @@ class OccViewerHighlightMixin:
         ctx = self._viewport.context
         loc = ctx.Location(ais_main)
         overlay = self._display_instance_hover_outline(ci.part.occ_shape, loc)
+        self._apply_section_clip_to_overlay(overlay, uid)
         self._hover_instance_wire_overlays.append(overlay)
 
     def _clear_hover_instance_wire_overlays(self) -> None:
@@ -549,7 +704,7 @@ class OccViewerHighlightMixin:
 
         if self._focused_uid is None and result.mode in (PickMode.FACE, PickMode.EDGE, PickMode.VERTEX):
             sub_shape = self._subshape_from_pick_result_unfocused(result)
-            ais_obj = self._uuid_to_ais.get(result.instance_id)
+            ais_obj = self._pickable_ais_for_uid(result.instance_id)
             if sub_shape is not None and ais_obj is not None:
                 loc = ctx.Location(ais_obj)
                 if result.mode == PickMode.VERTEX:
@@ -575,6 +730,9 @@ class OccViewerHighlightMixin:
                     halo, core = self._display_topology_edge_hover_halo_core(sub_shape, loc)
                     self._hover_subshape_halo_overlay = halo
                     self._hover_subshape_overlay = core
+                self._forward_section_clipping_to_active_hover_overlays(
+                    result.instance_id,
+                )
                 self._hover_applied_key = incoming
             ctx.UpdateCurrentViewer()
             return
@@ -586,16 +744,19 @@ class OccViewerHighlightMixin:
                 return
             if result.mode == PickMode.VERTEX:
                 sub_shape = self._get_subshape_from_result(result)
-                ais_obj = self._uuid_to_ais.get(result.instance_id)
+                ais_obj = self._pickable_ais_for_uid(result.instance_id)
                 if sub_shape is not None and ais_obj is not None:
                     loc = ctx.Location(ais_obj)
                     self._display_topology_vertex_hover(ctx, sub_shape, loc)
+                    self._forward_section_clipping_to_active_hover_overlays(
+                        result.instance_id,
+                    )
                     self._hover_applied_key = incoming
                 ctx.UpdateCurrentViewer()
                 return
             if result.mode in (PickMode.FACE, PickMode.EDGE):
                 sub_shape = self._get_subshape_from_result(result)
-                ais_obj = self._uuid_to_ais.get(result.instance_id)
+                ais_obj = self._pickable_ais_for_uid(result.instance_id)
                 if sub_shape is not None and ais_obj is not None:
                     loc = ctx.Location(ais_obj)
                     if result.mode == PickMode.FACE:
@@ -604,6 +765,9 @@ class OccViewerHighlightMixin:
                         halo, core = self._display_topology_edge_hover_halo_core(sub_shape, loc)
                         self._hover_subshape_halo_overlay = halo
                         self._hover_subshape_overlay = core
+                    self._forward_section_clipping_to_active_hover_overlays(
+                        result.instance_id,
+                    )
                     self._hover_applied_key = incoming
                 ctx.UpdateCurrentViewer()
                 return
@@ -640,7 +804,7 @@ class OccViewerHighlightMixin:
             if sub_shape is None:
                 return
 
-            ais_obj = self._uuid_to_ais.get(self._focused_uid)
+            ais_obj = self._pickable_ais_for_uid(self._focused_uid)
             if ais_obj is None:
                 return
 
@@ -700,6 +864,15 @@ class OccViewerHighlightMixin:
                 self._selection_overlay = overlay
             self._selection_topology_key = topology_pick_key(result)
             self._selection_topology_pick = result
+            is_cap_owner = self._is_section_cap_uid(result.instance_id)
+            for ais in (
+                self._selection_overlay,
+                self._selection_face_boundary_overlay,
+                getattr(self, "_selection_vertex_ring_overlay", None),
+            ):
+                self._apply_section_clip_to_overlay(ais, result.instance_id)
+                if is_cap_owner:
+                    self._make_overlay_depth_aware_for_cap(ais)
         finally:
             if focused:
                 self._clear_detected_dynamic_highlight()
@@ -762,17 +935,20 @@ class OccViewerHighlightMixin:
             # green for active) across an entire face or edge.
             if pick.mode == PickMode.EDGE and pick.edge_index is not None and world is None:
                 sub = self._subshape_from_pick_result_unfocused(pick)
-                ais_obj = self._uuid_to_ais.get(pick.instance_id)
+                ais_obj = self._pickable_ais_for_uid(pick.instance_id)
                 if sub is not None and ais_obj is not None:
                     loc = ctx.Location(ais_obj)
                     ow = self._display_measurement_anchor_edge_wire(sub, loc)
                     if style is not None:
                         _restyle_ais_shape(ctx, ow, color, line_w)
+                    self._apply_section_clip_to_overlay(ow, pick.instance_id)
+                    if self._is_section_cap_uid(pick.instance_id):
+                        self._make_overlay_depth_aware_for_cap(ow)
                     overlays.append(ow)
                 continue
             if pick.mode == PickMode.FACE and pick.face_index is not None and world is None:
                 sub = self._subshape_from_pick_result_unfocused(pick)
-                ais_obj = self._uuid_to_ais.get(pick.instance_id)
+                ais_obj = self._pickable_ais_for_uid(pick.instance_id)
                 if sub is not None and ais_obj is not None:
                     loc = ctx.Location(ais_obj)
                     fill, wov = self._display_face_topology_green_overlays(ctx, sub, loc)
@@ -780,6 +956,11 @@ class OccViewerHighlightMixin:
                         _restyle_ais_shape(ctx, fill, color, line_w)
                         if wov is not None:
                             _restyle_ais_shape(ctx, wov, color, line_w)
+                    self._apply_section_clip_to_overlay(fill, pick.instance_id)
+                    self._apply_section_clip_to_overlay(wov, pick.instance_id)
+                    if self._is_section_cap_uid(pick.instance_id):
+                        self._make_overlay_depth_aware_for_cap(fill)
+                        self._make_overlay_depth_aware_for_cap(wov)
                     overlays.append(fill)
                     if wov is not None:
                         overlays.append(wov)
@@ -802,6 +983,10 @@ class OccViewerHighlightMixin:
                 ctx.Deactivate(ais)
             except (TypeError, RuntimeError):
                 pass
+            # POI cross markers stay un-clipped: they're a single
+            # screen-anchored point, and clipping the cross arms
+            # against a section plane the user picked *on* would
+            # often hide the marker exactly where they need to see it.
             overlays.append(ais)
             tunes.append((ais, p, identity_loc, arm_px))
         return overlays, tunes

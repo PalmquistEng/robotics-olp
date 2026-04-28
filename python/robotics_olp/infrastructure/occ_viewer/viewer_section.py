@@ -37,6 +37,8 @@ from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
 from OCC.Core.gp import gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from robotics_olp.core_types import Point3
+from robotics_olp.domain.model.assembly import ComponentInstance
+from robotics_olp.domain.model.part import PartDefinition, PartMetadata
 from robotics_olp.domain.model.section import SectionPlaneState, SectionSource
 
 if TYPE_CHECKING:
@@ -146,6 +148,12 @@ class _SectionEntry:
     # :meth:`_rebuild_section_gizmo` whenever the section is
     # preview-visible.
     gizmo: _GizmoHandles = field(default_factory=_GizmoHandles)
+    # Synthetic ComponentInstance UUIDs registered against the
+    # cap-instance pool — one per cap AIS that exposes pickable
+    # topology (faces / edges / vertices) to Measure mode. Not
+    # the same length as ``cap_ais`` because hatch-overlay AIS
+    # objects are also stored there but don't get registered.
+    cap_pickable_uids: list[UUID] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.cap_ais is None:
@@ -182,9 +190,18 @@ class _CapJob:
     (``shape_iden`` — the AIS's ``Shape()`` with its intrinsic
     location stripped), the cut plane in that part's identity
     frame (``pln_local`` — already transformed by the inverse of
-    ``world_loc``), and the per-instance cosmetic data the
+    ``world_loc``), the *other* active sections' planes expressed
+    in the same identity frame (``other_pln_locals`` — used to
+    trim the cap topology so it matches the visible volume kept
+    by **all** sections), and the per-instance cosmetic data the
     display phase consumes. Workers read these fields only; they
     do not mutate the job.
+
+    Each ``gp_Pln`` in ``other_pln_locals`` carries its kept-side
+    direction as the plane's axis: ``pln.Axis().Direction()`` is
+    the normal of the half-space we keep — same convention as
+    :meth:`OccViewerSectionMixin._effective_pln` so the clip-plane
+    feeding GPU and the geometry feeding the BRep both agree.
     """
 
     ais: Any
@@ -193,6 +210,7 @@ class _CapJob:
     pln_local: gp_Pln
     palette_index: int
     cap_color_q: Quantity_Color
+    other_pln_locals: tuple[gp_Pln, ...] = ()
 
 
 @dataclass
@@ -378,6 +396,27 @@ class OccViewerSectionMixin:
     # after the user pauses.
     _CAP_REBUILD_DELAY_MS = 150
 
+    def _schedule_cap_rebuild_for_other_sections(
+        self, exclude_sid: UUID | None,
+    ) -> None:
+        """Schedule cap-rebuild for every enabled cap-on section other than *exclude_sid*.
+
+        Each cap is now cut against every *other* active section's
+        kept half-space (so the cap's BRep topology matches what the
+        user can actually see), which means any add / move / flip /
+        enable-toggle / remove of one section invalidates the others'
+        cap geometry — they need to be re-cut. Reuses the same
+        debounced rebuild path as the primary section so back-to-back
+        slider changes coalesce into a single rebuild per affected
+        section.
+        """
+        for sid, entry in self._ensure_section_planes().items():
+            if sid == exclude_sid:
+                continue
+            if not (entry.state.enabled and entry.state.cap_on):
+                continue
+            self._schedule_cap_rebuild(entry)
+
     def _schedule_cap_rebuild(self, entry: _SectionEntry) -> None:
         pending = getattr(self, "_cap_rebuild_pending", None)
         if pending is None:
@@ -449,6 +488,10 @@ class OccViewerSectionMixin:
             self._enter_section_render_mode()
         self._log_scene_solid_counts()
         self._rebuild_cap_ais_for_section(entry)
+        # Pre-existing caps were cut against the previous (smaller) set
+        # of sections; the new plane now also clips them, so their BRep
+        # topologies need rebuilding to reflect the multi-section cut.
+        self._schedule_cap_rebuild_for_other_sections(state.id)
         self._rebuild_preview_ais(entry)
         self._redraw_view()
         return state.id
@@ -508,6 +551,11 @@ class OccViewerSectionMixin:
         # otherwise they'd still be clipped by a section that no longer
         # exists.
         self._detach_clip_from_existing_caps(entry.clip)
+        # Remaining caps were cut against this (now-deleted) section's
+        # half-space; without rebuilding their BRep topology would stay
+        # over-trimmed — visible artefact: a stray inner edge along the
+        # removed section's old position.
+        self._schedule_cap_rebuild_for_other_sections(None)
         if not planes:
             self._exit_section_render_mode()
         self._redraw_view()
@@ -583,6 +631,13 @@ class OccViewerSectionMixin:
         elif not new.cap_on and entry.cap_ais:
             self._remove_cap_ais(entry)
             self._remove_debug_edges_ais(entry)
+        # Multi-section topology dependency: any change to this
+        # section's plane (pose) or whether it actually clips
+        # geometry (enabled toggle) invalidates the cap topology of
+        # every *other* enabled section, since each of them was cut
+        # against this section's previous half-space.
+        if pose_changed or (old.enabled != new.enabled):
+            self._schedule_cap_rebuild_for_other_sections(new.id)
         self._set_cap_ais_visible(entry, bool(new.enabled and new.cap_on))
         if (old.origin != new.origin) or (old.normal != new.normal):
             self._rebuild_preview_ais(entry)
@@ -727,46 +782,145 @@ class OccViewerSectionMixin:
         # walk needed.
 
     def _attach_clip_plane_to_view(self, entry: _SectionEntry) -> None:
-        """Attach the clip plane to the view so all model geometry is cut.
+        """Attach the section's clip plane to every regular instance AIS.
 
-        We attach view-level so a single clip plane affects every
-        ``AIS_Shape`` in the scene — cheaper than walking the whole
-        registry to set per-object planes, and behaves correctly when
-        new parts are added later. Cap AIS / debug-edge AIS are nudged
-        onto the kept side so the same clip doesn't hide them.
+        OCCT applies ``V3d_View.AddClipPlane`` to **every** Z-layer,
+        including ``Topmost``, so a view-level clip would also amputate
+        hover highlights, dimension lines / text, the scene coordinate
+        trihedron and any other overlay sitting on top of model
+        geometry. Attaching the same ``Graphic3d_ClipPlane`` to each
+        model AIS keeps the cut applied to bodies (and their wireframe
+        overlays) while leaving overlays / gizmos / trihedron entirely
+        unclipped — they simply never hold the plane.
 
-        Flip / offset updates still work because we re-use the same
-        ``Graphic3d_ClipPlane`` object and mutate its equation via
-        :meth:`_apply_state_to_clip`; the view picks up the new
-        equation on the next redraw.
+        Cap AIS for *other* sections still need this section's plane
+        too (so a cap doesn't bleed past a newer cut); that's already
+        wired through :meth:`_attach_clip_to_existing_caps` /
+        :meth:`_detach_clip_from_existing_caps`.
+
+        Flip / offset / enable updates still work because we re-use
+        the same ``Graphic3d_ClipPlane`` object and mutate its equation
+        via :meth:`_apply_state_to_clip`; OCCT picks up the new equation
+        on the next redraw regardless of where the plane is attached.
         """
-        view = self._viewport.view
-        try:
-            view.AddClipPlane(entry.clip)
-        except (AttributeError, TypeError, RuntimeError):
-            log.warning(
-                "section: V3d_View.AddClipPlane failed", exc_info=True,
-            )
-            return
-        try:
-            count = int(view.PlaneLimit())
-        except (AttributeError, TypeError, RuntimeError):
-            count = -1
+        clip = entry.clip
+        uid_to_ais = getattr(self, "_uuid_to_ais", None) or {}
+        wf_overlays = getattr(self, "_wf_edge_overlays", None) or {}
+        attached = 0
+        for ais in uid_to_ais.values():
+            try:
+                ais.AddClipPlane(clip)
+                attached += 1
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug(
+                    "section: per-instance AddClipPlane failed",
+                    exc_info=True,
+                )
+        for wf in wf_overlays.values():
+            try:
+                wf.AddClipPlane(clip)
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug(
+                    "section: per-overlay AddClipPlane failed",
+                    exc_info=True,
+                )
         log.info(
-            "section: clip plane attached to view (real-geometry cap); "
-            "view plane-limit=%s",
-            count,
+            "section: clip plane attached to %d instance(s) (object-level)",
+            attached,
         )
 
     def _detach_clip_plane_from_view(self, entry: _SectionEntry) -> None:
-        """Remove the clip plane from wherever :meth:`_attach_clip_plane_to_view` put it."""
-        view = self._viewport.view
+        """Remove this section's clip plane from every instance / wireframe overlay."""
+        clip = entry.clip
+        uid_to_ais = getattr(self, "_uuid_to_ais", None) or {}
+        wf_overlays = getattr(self, "_wf_edge_overlays", None) or {}
+        for ais in uid_to_ais.values():
+            try:
+                ais.RemoveClipPlane(clip)
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug(
+                    "section: per-instance RemoveClipPlane failed",
+                    exc_info=True,
+                )
+        for wf in wf_overlays.values():
+            try:
+                wf.RemoveClipPlane(clip)
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug(
+                    "section: per-overlay RemoveClipPlane failed",
+                    exc_info=True,
+                )
+        # Defensive: an older code path used ``V3d_View.AddClipPlane``
+        # so detach there too in case any historical state lingers.
         try:
-            view.RemoveClipPlane(entry.clip)
+            self._viewport.view.RemoveClipPlane(clip)
         except (AttributeError, TypeError, RuntimeError):
-            log.debug(
-                "V3d_View.RemoveClipPlane failed", exc_info=True,
-            )
+            pass
+
+    def attach_active_section_clips_to_ais(self, ais: Any) -> None:
+        """Attach every active section's clip plane to *ais*.
+
+        Used by the loader when displaying new instance / wireframe AIS
+        objects after sections have already been created — without this,
+        late-arriving bodies wouldn't be cut by existing sections.
+        """
+        planes = self._ensure_section_planes()
+        if not planes:
+            return
+        for entry in planes.values():
+            try:
+                ais.AddClipPlane(entry.clip)
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug(
+                    "section: late AddClipPlane failed", exc_info=True,
+                )
+
+    def _owning_section_sid_for_cap_uid(self, cap_uid: UUID) -> UUID | None:
+        """Return the section UUID that owns *cap_uid*, or ``None`` if not a cap."""
+        planes = getattr(self, "_section_planes", None)
+        if not planes:
+            return None
+        for sid, entry in planes.items():
+            if cap_uid in entry.cap_pickable_uids:
+                return sid
+        return None
+
+    def attach_other_section_clips_to_cap_overlay(
+        self, ais: Any, cap_uid: UUID,
+    ) -> None:
+        """Attach **other** active sections' clip planes to a cap-owned overlay.
+
+        A cap face represents the cross-section of a body against its
+        *own* section plane — attaching that section's clip plane
+        would amputate the cap entirely (it sits exactly on the cut
+        plane). But when **another** section is active and intersects
+        the cap region, the cap visually only exists in the volume
+        kept by **all** sections; without this hover / selection
+        overlays would paint the *full* cap face, including the
+        slice that another section has already removed.
+
+        Mirrors the geometry-time logic in :meth:`_rebuild_cap_ais_for_section`,
+        which feeds the cap *AIS itself* with ``other_clips`` for the
+        same reason.
+        """
+        if ais is None:
+            return
+        own_sid = self._owning_section_sid_for_cap_uid(cap_uid)
+        planes = self._ensure_section_planes()
+        if not planes:
+            return
+        for sid, entry in planes.items():
+            if sid == own_sid:
+                continue
+            if not entry.state.enabled:
+                continue
+            try:
+                ais.AddClipPlane(entry.clip)
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug(
+                    "cap overlay: AddClipPlane(other section) failed",
+                    exc_info=True,
+                )
 
     def _attach_clip_to_existing_caps(
         self, clip: Graphic3d_ClipPlane,
@@ -1407,13 +1561,17 @@ class OccViewerSectionMixin:
         v_axis: tuple[float, float, float],
         length: float,
     ) -> Any | None:
-        """Build a wire compound: shaft along ±N with simple V-shaped tips.
+        """Build a wire compound: single arrow along **-N** with V-shaped tip.
 
-        We render the manipulator as wireframe edges only — solid
-        cones / cylinders would require surface tessellation and
-        also force shaded display, which fights with the wireframe
-        ghost-plane look. The V-tips give enough visual cue to
-        indicate "this drags".
+        ``+N`` points into the kept half-space, so the **removed**
+        material lies along ``-N`` — the direction the arrow points.
+        Drag is still bidirectional (cursor can pull the plane either
+        way along the reference normal), but the gizmo only shows the
+        single arrow so users instantly read which side gets cut.
+
+        Wireframe-only edges keep the manipulator visually consistent
+        with the ghost-plane preview; solid cones would force shaded
+        display.
         """
         try:
             from OCC.Core.BRep import BRep_Builder
@@ -1421,23 +1579,30 @@ class OccViewerSectionMixin:
             from OCC.Core.TopoDS import TopoDS_Compound
         except ImportError:
             return None
-        half = 0.5 * length
-        tip_back = 0.30 * half
-        tip_side = 0.10 * half
-        p_pos = _v3_add(center, _v3_scale(n_axis, half))
-        p_neg = _v3_sub(center, _v3_scale(n_axis, half))
-        # Tip "wings" sit a bit inboard of the tip and offset along U.
-        p_pos_back_u_p = _v3_sub(_v3_add(p_pos, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
-        p_pos_back_u_m = _v3_sub(_v3_sub(p_pos, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
-        p_neg_back_u_p = _v3_add(_v3_add(p_neg, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
-        p_neg_back_u_m = _v3_add(_v3_sub(p_neg, _v3_scale(u_axis, tip_side)), _v3_scale(n_axis, tip_back))
-        # Use the V axis on the tips as well so the head reads from
-        # any viewpoint. Tiny offset so the cross is visible.
-        tip_side_v = 0.07 * half
-        p_pos_back_v_p = _v3_sub(_v3_add(p_pos, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
-        p_pos_back_v_m = _v3_sub(_v3_sub(p_pos, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
-        p_neg_back_v_p = _v3_add(_v3_add(p_neg, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
-        p_neg_back_v_m = _v3_add(_v3_sub(p_neg, _v3_scale(v_axis, tip_side_v)), _v3_scale(n_axis, tip_back))
+        # Shaft from the plane (``center``) to ``p_tip`` along ``-N``.
+        p_tail = center
+        p_tip = _v3_sub(center, _v3_scale(n_axis, length))
+        tip_back = 0.30 * length
+        tip_side_u = 0.10 * length
+        tip_side_v = 0.07 * length
+        # Tip wings sit a bit *back from* the tip (toward ``+N``) and
+        # are offset along U / V so the head reads from any viewpoint.
+        p_back_u_p = _v3_add(
+            _v3_add(p_tip, _v3_scale(u_axis, tip_side_u)),
+            _v3_scale(n_axis, tip_back),
+        )
+        p_back_u_m = _v3_add(
+            _v3_sub(p_tip, _v3_scale(u_axis, tip_side_u)),
+            _v3_scale(n_axis, tip_back),
+        )
+        p_back_v_p = _v3_add(
+            _v3_add(p_tip, _v3_scale(v_axis, tip_side_v)),
+            _v3_scale(n_axis, tip_back),
+        )
+        p_back_v_m = _v3_add(
+            _v3_sub(p_tip, _v3_scale(v_axis, tip_side_v)),
+            _v3_scale(n_axis, tip_back),
+        )
 
         comp = TopoDS_Compound()
         builder = BRep_Builder()
@@ -1452,15 +1617,11 @@ class OccViewerSectionMixin:
             except (RuntimeError, TypeError):
                 log.debug("translate handle edge build failed", exc_info=True)
 
-        _add_segment(p_neg, p_pos)
-        _add_segment(p_pos, p_pos_back_u_p)
-        _add_segment(p_pos, p_pos_back_u_m)
-        _add_segment(p_pos, p_pos_back_v_p)
-        _add_segment(p_pos, p_pos_back_v_m)
-        _add_segment(p_neg, p_neg_back_u_p)
-        _add_segment(p_neg, p_neg_back_u_m)
-        _add_segment(p_neg, p_neg_back_v_p)
-        _add_segment(p_neg, p_neg_back_v_m)
+        _add_segment(p_tail, p_tip)
+        _add_segment(p_tip, p_back_u_p)
+        _add_segment(p_tip, p_back_u_m)
+        _add_segment(p_tip, p_back_v_p)
+        _add_segment(p_tip, p_back_v_m)
         return comp
 
     def _display_handle_ais(
@@ -1600,12 +1761,14 @@ class OccViewerSectionMixin:
 
             center = gz.center_world
             n = gz.n_axis_world
-            half = 0.5 * gz.arrow_len
+            length = gz.arrow_len
             try:
-                p_pos = _v3_add(center, _v3_scale(n, half))
-                p_neg = _v3_sub(center, _v3_scale(n, half))
-                sx, sy = view.Convert(float(p_pos[0]), float(p_pos[1]), float(p_pos[2]))
-                ex, ey = view.Convert(float(p_neg[0]), float(p_neg[1]), float(p_neg[2]))
+                # Single arrow shaft from ``center`` along ``-N`` —
+                # mirrors the geometry built in
+                # :meth:`_build_translate_handle_shape`.
+                p_tip = _v3_sub(center, _v3_scale(n, length))
+                sx, sy = view.Convert(float(center[0]), float(center[1]), float(center[2]))
+                ex, ey = view.Convert(float(p_tip[0]), float(p_tip[1]), float(p_tip[2]))
                 d_translate = _segment_distance_px(
                     fpx, fpy, float(sx), float(sy), float(ex), float(ey),
                 )
@@ -1663,6 +1826,19 @@ class OccViewerSectionMixin:
             press_t=float(t),
             press_offset_mm=float(entry.state.offset_mm),
         )
+        # The cap reflects the *previous* plane position; leaving it
+        # on screen during the drag makes the user think the section
+        # hasn't moved. Drop the cap (and any debug edges) right away
+        # — :meth:`section_gizmo_release` rebuilds them at the new
+        # plane on mouse-up.
+        self._remove_cap_ais(entry)
+        self._remove_debug_edges_ais(entry)
+        # Cancel any debounced rebuild that might fire mid-drag; the
+        # release handler will issue a fresh one.
+        pending = getattr(self, "_cap_rebuild_pending", None)
+        if pending is not None:
+            pending.discard(sid)
+        self._redraw_view()
         return True
 
     def section_gizmo_drag(self, px: int, py: int) -> None:
@@ -1727,6 +1903,11 @@ class OccViewerSectionMixin:
             if pending is not None:
                 pending.discard(drag.sid)
             self._rebuild_cap_ais_for_section(entry)
+        # Other sections' caps were trimmed against this section's
+        # *previous* plane while the gizmo was being dragged; without
+        # rebuilding them their BRep topology stays stale (a cap edge
+        # along the old cut position lingers on screen).
+        self._schedule_cap_rebuild_for_other_sections(drag.sid)
         self._redraw_view()
 
     def section_gizmo_cancel(self) -> None:
@@ -1801,6 +1982,16 @@ class OccViewerSectionMixin:
             self._ensure_section_planes().items()
             if sid != entry.state.id and e.state.enabled
         ]
+        # Effective ``gp_Pln`` of every *other* enabled section, used by
+        # the geometry phase to actually trim cap topology against the
+        # other half-spaces (so measurements / picks see the visible
+        # cap, not the full single-section one). Mirror of the GPU-level
+        # ``other_clips`` above; the two run in parallel — clip planes
+        # for the immediate visual, BRep clipping for the measurable
+        # topology.
+        other_planes_world = self._other_section_world_planes(
+            entry.state.id,
+        )
 
         # ----------------------------------------------------------
         # Phase A — collect per-part jobs (visibility / palette /
@@ -1836,6 +2027,9 @@ class OccViewerSectionMixin:
             shape_iden, pln_local, world_loc = self._compute_local_inputs(
                 shape, loc, pln_world,
             )
+            other_pln_locals = self._transform_planes_to_local(
+                world_loc, other_planes_world,
+            )
             cap_color_q, palette_index = self._cap_style_for_shape(
                 shape, tshape_color_cache, cap_color_default_q,
             )
@@ -1846,6 +2040,7 @@ class OccViewerSectionMixin:
                 pln_local=pln_local,
                 palette_index=palette_index,
                 cap_color_q=cap_color_q,
+                other_pln_locals=other_pln_locals,
             ))
 
         stats: dict[str, int] = {"skipped": 0, "no_edges": 0, "no_wires": 0, "no_face": 0}
@@ -1863,6 +2058,7 @@ class OccViewerSectionMixin:
         # ----------------------------------------------------------
         caps_made = 0
         edges_made = 0
+        uuid_to_instance = getattr(self, "_uuid_to_instance", {}) or {}
         for job, (cap_local, hatch_local, edges_local) in zip(jobs, results):
             if _DEBUG_SECTION_EDGES and edges_local is not None:
                 edges_ais = self._display_debug_edges_local(
@@ -1887,6 +2083,16 @@ class OccViewerSectionMixin:
                 continue
             entry.cap_ais.append(cap_ais)
             caps_made += 1
+            host_part_name = self._host_part_name_for_ais(
+                job.ais, uuid_to_instance,
+            )
+            cap_uid = self._register_section_cap_instance(
+                cap_ais=cap_ais,
+                cap_local=cap_local,
+                host_part_name=host_part_name,
+            )
+            if cap_uid is not None:
+                entry.cap_pickable_uids.append(cap_uid)
             if hatch_local is not None:
                 hatch_ais = self._display_hatch_local(
                     hatch_local=hatch_local,
@@ -2290,6 +2496,184 @@ class OccViewerSectionMixin:
             return shape, pln_world, loc
         return shape_iden, pln_local, world_loc
 
+    def _other_section_world_planes(
+        self, exclude_sid: UUID,
+    ) -> tuple[gp_Pln, ...]:
+        """Effective ``gp_Pln`` of every enabled section other than *exclude_sid*.
+
+        Each plane carries its kept-side direction as its axis (i.e.
+        flip is already baked in via :meth:`_effective_normal`), so a
+        downstream consumer just reads ``pln.Axis().Direction()`` to
+        know which half-space to keep.
+        """
+        out: list[gp_Pln] = []
+        for sid, entry in self._ensure_section_planes().items():
+            if sid == exclude_sid:
+                continue
+            if not entry.state.enabled:
+                continue
+            try:
+                out.append(self._effective_pln(entry.state))
+            except (AttributeError, TypeError, RuntimeError):
+                log.debug("section: _effective_pln failed", exc_info=True)
+        return tuple(out)
+
+    @staticmethod
+    def _transform_planes_to_local(
+        world_loc: Any | None, planes_world: tuple[gp_Pln, ...],
+    ) -> tuple[gp_Pln, ...]:
+        """Express *planes_world* in the part's identity (T) frame.
+
+        Mirror of the inverse-transform step inside
+        :meth:`_compute_local_inputs`: we just apply the same
+        ``world_loc.Inverted().Transformation()`` to every plane so
+        the multi-section clipper runs in the cap's own frame.
+        """
+        if not planes_world:
+            return ()
+        if world_loc is None:
+            return planes_world
+        try:
+            inv_trsf = world_loc.Inverted().Transformation()
+        except (AttributeError, TypeError, RuntimeError):
+            return planes_world
+        out: list[gp_Pln] = []
+        for pln in planes_world:
+            try:
+                out.append(pln.Transformed(inv_trsf))
+            except (AttributeError, TypeError, RuntimeError):
+                out.append(pln)
+        return tuple(out)
+
+    def _clip_cap_by_other_planes_local(
+        self, cap_local: Any, others_local: tuple[gp_Pln, ...],
+    ) -> Any | None:
+        """Trim *cap_local* topology against every other section's kept half-space.
+
+        Each ``gp_Pln`` in *others_local* defines a half-space we keep
+        on the *axis-direction* side (matching the convention of
+        :meth:`_effective_pln`). For each plane we
+
+        1. build a finite tool face on the plane, sized to span the
+           current cap's bounding box so the splitter actually cuts
+           across,
+        2. run ``BRepAlgoAPI_Splitter(cap, [tool_face])`` to split
+           the cap along the line where this plane intersects the
+           cap plane (real BRep edges that picks and measurements
+           can then snap to),
+        3. keep only fragments whose face centroid lies on the
+           kept side of the plane (signed distance ≥ -ε along the
+           plane's axis direction).
+
+        Splitter + centroid classify is preferred to
+        ``Common(cap, MakeHalfSpace(...).Solid())`` because the
+        face-vs-solid Boolean is dimension-mixed and silently
+        fails on some OCCT builds — the resulting cap simply
+        comes back empty even when the planes clearly cross.
+
+        Returns ``None`` if every fragment is on a removed side
+        (cap entirely outside the kept volume) and the original
+        ``cap_local`` if there's nothing to clip against.
+        """
+        if cap_local is None or not others_local:
+            return cap_local
+        try:
+            from OCC.Core.BRep import BRep_Builder
+            from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Splitter
+            from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+            from OCC.Core.BRepBndLib import brepbndlib
+            from OCC.Core.BRepGProp import brepgprop
+            from OCC.Core.Bnd import Bnd_Box
+            from OCC.Core.GProp import GProp_GProps
+            from OCC.Core.TopAbs import TopAbs_FACE
+            from OCC.Core.TopExp import TopExp_Explorer
+            from OCC.Core.TopoDS import TopoDS_Compound, topods
+            from OCC.Core.TopTools import TopTools_ListOfShape
+        except ImportError:
+            log.debug(
+                "cap: multi-section split imports unavailable",
+                exc_info=True,
+            )
+            return cap_local
+        current = cap_local
+        for pln in others_local:
+            try:
+                axis = pln.Axis()
+                kept_dir = axis.Direction()
+                origin = axis.Location()
+                nx, ny, nz = kept_dir.X(), kept_dir.Y(), kept_dir.Z()
+                ox, oy, oz = origin.X(), origin.Y(), origin.Z()
+                # Size the tool face to the cap's bbox so the splitter
+                # cleanly cuts across regardless of where the plane
+                # sits in T-frame.
+                bb = Bnd_Box()
+                try:
+                    brepbndlib.Add(current, bb, True)
+                except (RuntimeError, TypeError, AttributeError):
+                    pass
+                if bb.IsVoid():
+                    continue
+                xmin, ymin, zmin, xmax, ymax, zmax = bb.Get()
+                bb_diag = (
+                    (xmax - xmin) ** 2
+                    + (ymax - ymin) ** 2
+                    + (zmax - zmin) ** 2
+                ) ** 0.5
+                half = max(1.0, bb_diag * 1.5)
+                tool_face = BRepBuilderAPI_MakeFace(
+                    pln, -half, +half, -half, +half,
+                ).Face()
+                sp = BRepAlgoAPI_Splitter()
+                args = TopTools_ListOfShape()
+                args.Append(current)
+                sp.SetArguments(args)
+                tools = TopTools_ListOfShape()
+                tools.Append(tool_face)
+                sp.SetTools(tools)
+                sp.Build()
+                if not sp.IsDone():
+                    log.debug("cap: Splitter IsDone=False")
+                    continue
+                split_shape = sp.Shape()
+                if split_shape is None:
+                    continue
+                # Walk all faces; keep those whose centroid is on the
+                # kept side. Tolerance 1e-6 in scene units protects
+                # against fragments straddling the cut line (we err on
+                # the kept side).
+                builder = BRep_Builder()
+                kept_compound = TopoDS_Compound()
+                builder.MakeCompound(kept_compound)
+                kept_count = 0
+                exp = TopExp_Explorer(split_shape, TopAbs_FACE)
+                while exp.More():
+                    try:
+                        f = topods.Face(exp.Current())
+                        props = GProp_GProps()
+                        brepgprop.SurfaceProperties(f, props)
+                        c = props.CentreOfMass()
+                        signed = (
+                            (c.X() - ox) * nx
+                            + (c.Y() - oy) * ny
+                            + (c.Z() - oz) * nz
+                        )
+                        if signed >= -1e-6:
+                            builder.Add(kept_compound, f)
+                            kept_count += 1
+                    except (RuntimeError, TypeError, AttributeError):
+                        log.debug(
+                            "cap: split-fragment classify failed",
+                            exc_info=True,
+                        )
+                    exp.Next()
+                if kept_count == 0:
+                    return None
+                current = kept_compound
+            except (TypeError, RuntimeError, AttributeError) as exc:
+                log.debug("cap: split-by-other-plane failed", exc_info=exc)
+                continue
+        return current
+
     @staticmethod
     def _plane_local_key(
         pln_local: gp_Pln, scene_diag: float,
@@ -2412,7 +2796,19 @@ class OccViewerSectionMixin:
         ] = []
         for idx, job in enumerate(jobs):
             plane_dict = self._section_geom_cache_lookup(job.shape_iden)
-            key = self._plane_local_key(job.pln_local, scene_diag)
+            # Cache key spans the primary plane *plus* every other
+            # section's plane in the same identity frame. Without the
+            # extra component a job that previously cached a single-
+            # section cap would resurrect that stale, untrimmed
+            # geometry the moment a second section appeared.
+            others_key = tuple(sorted(
+                self._plane_local_key(p, scene_diag)
+                for p in job.other_pln_locals
+            ))
+            key = (
+                self._plane_local_key(job.pln_local, scene_diag),
+                others_key,
+            )
             slot = plane_dict.get(key)
             if slot is not None:
                 cap = slot.get("cap")
@@ -2457,6 +2853,24 @@ class OccViewerSectionMixin:
                     edges_local = self._section_edges_compound(
                         job.shape_iden, job.pln_local,
                     )
+            # Multi-section topology trim: split the single-section
+            # cap against every *other* active section's kept half-
+            # space so the BRep we hand to AIS/picks/measurements
+            # only contains the visible part. Without this the
+            # underlying TopoDS face still extends into the slice
+            # another section has removed, and a measurement on a
+            # clipped edge reports the original (un-trimmed) length
+            # — even though the GPU clip plane visually hides the
+            # remainder.
+            if cap is not None and job.other_pln_locals:
+                cap = self._clip_cap_by_other_planes_local(
+                    cap, job.other_pln_locals,
+                )
+                # Drop debug edges if the cap is now empty: the
+                # edges reflect the *primary* section only and would
+                # otherwise outlive the (now-removed) cap.
+                if cap is None and edges_local is not None:
+                    edges_local = None
             hatch_local: Any | None = None
             if cap is not None and job.palette_index >= 0:
                 hatch_local = self._build_hatch_compound(
@@ -4118,6 +4532,7 @@ class OccViewerSectionMixin:
 
     def _remove_cap_ais(self, entry: _SectionEntry) -> None:
         if not entry.cap_ais:
+            self._unregister_cap_pickable_uids(entry)
             return
         ctx = self._viewport.context
         for cap in entry.cap_ais:
@@ -4126,6 +4541,176 @@ class OccViewerSectionMixin:
             except (TypeError, RuntimeError, AttributeError):
                 pass
         entry.cap_ais.clear()
+        self._unregister_cap_pickable_uids(entry)
+
+    # ------------------------------------------------------------------
+    # Cap → measurable instance plumbing
+    # ------------------------------------------------------------------
+    #
+    # Section caps are real ``AIS_Shape`` objects with proper BRep
+    # topology (faces, edges, vertices). To let the user *measure*
+    # against them in Measure mode we register a synthetic
+    # ``ComponentInstance`` per cap into a pair of parallel pickable
+    # registries on the viewer. The picking pipeline consults these
+    # in addition to ``_uuid_to_ais`` / ``_uuid_to_instance``, so cap
+    # picks resolve through the same code path as ordinary parts —
+    # ``PickResult.instance_id`` points at the synthetic instance and
+    # ``part.brep`` carries face / edge / vertex props extracted from
+    # the cap compound. Visibility, isolation and the assembly tree
+    # don't iterate the cap registries, so caps stay scoped to
+    # picking and measurement only.
+
+    def _section_cap_registries(self) -> tuple[
+        dict[UUID, AIS_Shape], dict[UUID, ComponentInstance],
+    ]:
+        """(uuid→AIS, uuid→ComponentInstance) for cap picks; lazily created."""
+        ais_map = getattr(self, "_section_cap_uuid_to_ais", None)
+        if ais_map is None:
+            ais_map = {}
+            self._section_cap_uuid_to_ais = ais_map  # type: ignore[attr-defined]
+        inst_map = getattr(self, "_section_cap_uuid_to_instance", None)
+        if inst_map is None:
+            inst_map = {}
+            self._section_cap_uuid_to_instance = inst_map  # type: ignore[attr-defined]
+        return ais_map, inst_map
+
+    def _register_section_cap_instance(
+        self,
+        cap_ais: AIS_Shape,
+        cap_local: Any,
+        host_part_name: str | None,
+    ) -> UUID | None:
+        """Synthesize a ComponentInstance for *cap_ais* and register it for picks.
+
+        Returns the new instance UUID on success, or ``None`` if BRep
+        extraction fails. Index ordering of ``part.brep.faces`` /
+        ``edges`` / ``vertices`` matches the AIS topology pick indices
+        because both go through ``MapShapes`` (TShape identity), so
+        topology indices the picker emits resolve straight into the
+        synthetic part's BRep without any mapping table.
+        """
+        try:
+            from robotics_olp.geometry.brep.extract import extract_brep
+        except (ImportError, AttributeError):
+            log.debug("section: extract_brep import failed", exc_info=True)
+            return None
+        try:
+            brep = extract_brep(cap_local)
+        except (TypeError, RuntimeError, AttributeError, ValueError):
+            log.debug("section: extract_brep on cap failed", exc_info=True)
+            return None
+        # Empty caps would still register but their picks can't go
+        # anywhere — bail to keep the registry tidy.
+        if not (brep.faces or brep.edges or brep.vertices):
+            return None
+        label = host_part_name or "section cap"
+        try:
+            part = PartDefinition(
+                occ_shape=cap_local,
+                brep=brep,
+                metadata=PartMetadata(name=f"Section cap ({label})"),
+            )
+            inst = ComponentInstance(part=part, name=part.metadata.name)
+        except (TypeError, ValueError):
+            log.debug("section: synthetic instance build failed", exc_info=True)
+            return None
+        ais_map, inst_map = self._section_cap_registries()
+        ais_map[inst.id] = cap_ais
+        inst_map[inst.id] = inst
+        # Make the cap pickable at sub-shape granularity if Measure
+        # mode is currently active. Browse mode is left untouched
+        # (caps stay non-pickable until topology mode flips on).
+        if getattr(self, "_global_topology_picking", False):
+            self._activate_cap_topology_modes(cap_ais)
+        return inst.id
+
+    def _unregister_section_cap_instance(self, uid: UUID) -> None:
+        """Drop the synthetic cap instance for *uid* from both registries."""
+        ais_map = getattr(self, "_section_cap_uuid_to_ais", None)
+        if ais_map is not None:
+            ais_map.pop(uid, None)
+        inst_map = getattr(self, "_section_cap_uuid_to_instance", None)
+        if inst_map is not None:
+            inst_map.pop(uid, None)
+        # The picker keeps a per-instance shape-index map cache —
+        # drop the cap's entry so the next click on a fresh cap
+        # rebuilds against the new BRep, not the previous one.
+        maps = getattr(self, "_measurement_shape_index_maps", None)
+        if maps is not None:
+            maps.pop(uid, None)
+
+    def _unregister_cap_pickable_uids(self, entry: _SectionEntry) -> None:
+        """Unregister every synthetic instance attached to *entry*'s caps."""
+        if not entry.cap_pickable_uids:
+            return
+        for uid in entry.cap_pickable_uids:
+            self._unregister_section_cap_instance(uid)
+        entry.cap_pickable_uids.clear()
+
+    def _activate_cap_topology_modes(self, cap_ais: AIS_Shape) -> None:
+        """Activate face/edge/vertex AIS selection on a cap (Measure-mode parity)."""
+        try:
+            from robotics_olp.infrastructure.occ_viewer.viewer_constants import (
+                AIS_SEL_EDGE,
+                AIS_SEL_FACE,
+                AIS_SEL_VERTEX,
+            )
+        except ImportError:
+            return
+        ctx = self._viewport.context
+        try:
+            ctx.Deactivate(cap_ais)
+        except (TypeError, RuntimeError, AttributeError):
+            pass
+        for mode in (AIS_SEL_FACE, AIS_SEL_EDGE, AIS_SEL_VERTEX):
+            try:
+                ctx.Activate(cap_ais, mode)
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+
+    def _deactivate_cap_topology_modes(self, cap_ais: AIS_Shape) -> None:
+        """Deactivate sub-shape selection on a cap (Browse-mode parity)."""
+        ctx = self._viewport.context
+        try:
+            ctx.Deactivate(cap_ais)
+        except (TypeError, RuntimeError, AttributeError):
+            pass
+
+    def _refresh_cap_topology_activation(self, *, topology: bool) -> None:
+        """Sync cap pickability to *topology* (called by Measure-mode toggles)."""
+        ais_map = getattr(self, "_section_cap_uuid_to_ais", None)
+        if not ais_map:
+            return
+        for cap_ais in ais_map.values():
+            if topology:
+                self._activate_cap_topology_modes(cap_ais)
+            else:
+                self._deactivate_cap_topology_modes(cap_ais)
+
+    def _clear_all_section_cap_registries(self) -> None:
+        """Discard every cap registration (used on scene unload / clear)."""
+        ais_map = getattr(self, "_section_cap_uuid_to_ais", None)
+        inst_map = getattr(self, "_section_cap_uuid_to_instance", None)
+        if ais_map is not None:
+            ais_map.clear()
+        if inst_map is not None:
+            inst_map.clear()
+
+    def _host_part_name_for_ais(
+        self,
+        host_ais: Any,
+        uuid_to_instance: dict[UUID, ComponentInstance],
+    ) -> str | None:
+        """Best-effort short name of the part the cap was sliced out of."""
+        uid_to_ais = getattr(self, "_uuid_to_ais", None) or {}
+        for uid, ais in uid_to_ais.items():
+            if ais is host_ais:
+                inst = uuid_to_instance.get(uid)
+                if inst is None:
+                    return None
+                name = inst.name or getattr(inst.part.metadata, "name", None)
+                return str(name) if name else None
+        return None
 
     def _remove_debug_edges_ais(self, entry: _SectionEntry) -> None:
         if not entry.debug_edges_ais:
