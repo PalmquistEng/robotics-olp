@@ -30,13 +30,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
-from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
-from OCC.Core.BRepGProp import brepgprop
-from OCC.Core.GProp import GProp_GProps
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Sewing
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.IGESCAFControl import IGESCAFControl_Reader
 from OCC.Core.Quantity import Quantity_ColorRGBA, Quantity_TOC_sRGB
-from OCC.Core.BRepCheck import BRepCheck_Shell, BRepCheck_NoError
 from OCC.Core.ShapeFix import ShapeFix_Shape
 from OCC.Core.TDF import TDF_LabelSequence
 from OCC.Core.TDocStd import TDocStd_Document
@@ -51,6 +48,11 @@ from robotics_olp.core_types import ColorRGBA
 from robotics_olp.domain.model.base import StrictBaseModel
 from robotics_olp.domain.model.brep_model import BodyTopology
 from robotics_olp.geometry.aag import build_aag, connected_components
+from robotics_olp.geometry.brep.heal import (
+    HealingStats,
+    is_shell_closed as _is_shell_closed,
+    try_make_solid_from_shell as _try_make_solid,
+)
 from robotics_olp.geometry.tessellation import mesh_shape
 
 if TYPE_CHECKING:
@@ -59,26 +61,6 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 _DEFAULT_SEWING_TOLERANCE = 0.01
-
-
-class HealingStats(StrictBaseModel):
-    """Topology statistics from the IGES healing pipeline."""
-
-    n_solids: int = 0
-    n_open_shells: int = 0
-    n_loose_faces: int = 0
-
-    @property
-    def is_watertight(self) -> bool:
-        return self.n_solids > 0 and self.n_open_shells == 0 and self.n_loose_faces == 0
-
-    @property
-    def topology_label(self) -> str:
-        if self.is_watertight:
-            return "solid"
-        if self.n_solids > 0:
-            return "mixed (solid + open shell)"
-        return "open shell"
 
 
 class IGESTopologyStats(StrictBaseModel):
@@ -332,46 +314,6 @@ def _map_colors_by_midpoint(
 # ---------------------------------------------------------------------------
 # Healing: ShapeFix + solid building
 # ---------------------------------------------------------------------------
-
-def _is_shell_closed(shell: TopoDS_Shape) -> bool:
-    """Check if a shell is topologically closed (every edge shared by exactly two faces)."""
-    try:
-        checker = BRepCheck_Shell(topods.Shell(shell))
-        return checker.Closed() == BRepCheck_NoError
-    except RuntimeError:
-        return False
-
-
-def _try_make_solid(shell: TopoDS_Shape) -> TopoDS_Shape | None:
-    """Try to build a correctly oriented solid from a shell.
-
-    Only attempts solid building if the shell is topologically closed.
-    Returns the solid (with guaranteed outward normals via positive volume)
-    or None if the shell is open or degenerate.
-    """
-    try:
-        if not _is_shell_closed(shell):
-            return None
-
-        maker = BRepBuilderAPI_MakeSolid(topods.Shell(shell))
-        if not maker.IsDone():
-            return None
-        solid = maker.Solid()
-
-        gp = GProp_GProps()
-        brepgprop.VolumeProperties(solid, gp)
-        vol = gp.Mass()
-
-        if abs(vol) < 1e-10:
-            return None
-
-        if vol < 0:
-            solid.Reverse()
-
-        return solid
-    except RuntimeError:
-        return None
-
 
 def _body_topology_type(shape: TopoDS_Shape) -> BodyTopology:
     """Return BodyTopology for the given body."""

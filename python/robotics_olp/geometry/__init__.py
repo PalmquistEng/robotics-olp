@@ -15,7 +15,8 @@ from robotics_olp.geometry.build_part import build_part_from_shape, build_part_w
 from robotics_olp.geometry.color import get_face_colors, get_instance_color, get_shape_default_color
 from robotics_olp.geometry.shapes import create_box, create_pyramid, create_sphere
 from robotics_olp.geometry.gltf import load_gltf_as_assembly
-from robotics_olp.geometry.iges import HealingStats, load_iges_healed_bodies
+from robotics_olp.geometry.brep.heal import HealingStats, heal_shape_to_solid
+from robotics_olp.geometry.iges import load_iges_healed_bodies
 from robotics_olp.geometry.native_brep import load_brep_as_assembly
 from robotics_olp.geometry.obj import load_obj_as_assembly
 from robotics_olp.geometry.step import load_step_as_assembly, load_step_as_part
@@ -39,6 +40,7 @@ __all__ = [
     "load_obj_as_assembly",
     "load_brep_as_assembly",
     "HealingStats",
+    "heal_shape_to_solid",
     "build_part_from_shape",
     "build_part_with_xcaf_colors",
     "build_assembly_from_xcaf",
