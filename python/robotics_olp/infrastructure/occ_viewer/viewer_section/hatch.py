@@ -98,8 +98,13 @@ class OccViewerSectionHatchMixin:
         as *cap_local*, so it gets the same ``world_loc`` applied at
         display time and the same per-TShape cache slot.
         """
-        if not _CAP_HATCH_ENABLED or palette_index < 0:
+        if palette_index < 0 or not _CAP_HATCH_ENABLED:
             return None
+        try:
+            if not self._section_config().cap_hatch_on:
+                return None
+        except (AttributeError, TypeError, RuntimeError):
+            pass
         try:
             from OCC.Core.BRep import BRep_Builder
             from OCC.Core.BRepAdaptor import BRepAdaptor_Curve

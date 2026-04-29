@@ -7,7 +7,7 @@ import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from PySide6.QtCore import QTimer
@@ -35,6 +35,7 @@ from ._helpers import (
     _GIZMO_HIT_TOLERANCE_PX,
     _GIZMO_TRANSLATE_RGBA,
     _SKIP_PREVIEW,
+    _occ_algo_parallel_best_effort,
     _closest_param_on_axis_to_ray,
     _count_explorer,
     _normalize_vec3,
@@ -64,6 +65,93 @@ log = logging.getLogger(__name__)
 
 class OccViewerSectionCapBRepMixin:
     """``_compute_section_geometry`` / ``_plane_crosses_shape_bbox`` / ``_section_edges_compound`` / ``_section_fuzzy_value``."""
+
+    def _shape_bbox_extent(
+        self, shape: Any,
+    ) -> (
+        tuple[
+            float, float, float,
+            float, float, float,
+            float,
+        ]
+        | Literal["void"]
+        | None
+    ):
+        """Return world-space AABB + diagonal, the sentinel ``"void"``
+        string if empty, or ``None`` if the bbox could not be read.
+
+        ``None`` mirrors the conservative failure paths of legacy
+        :meth:`_plane_crosses_shape_bbox` (cannot build bbox — behave
+        as if the plane could cut).
+
+        Returned tuple format is ``(xmin..zmax as six floats, diag)``.
+        """
+        try:
+            from OCC.Core.Bnd import Bnd_Box
+            from OCC.Core.BRepBndLib import brepbndlib
+        except ImportError:
+            return None
+        bb = Bnd_Box()
+        try:
+            brepbndlib.Add(shape, bb, True)
+        except (TypeError, RuntimeError, AttributeError):
+            return None
+        try:
+            if bb.IsVoid():
+                return "void"
+            xmin, ymin, zmin, xmax, ymax, zmax = bb.Get()
+        except (RuntimeError, AttributeError):
+            return None
+        diag = (
+            (xmax - xmin) ** 2
+            + (ymax - ymin) ** 2
+            + (zmax - zmin) ** 2
+        ) ** 0.5
+        return (xmin, ymin, zmin, xmax, ymax, zmax, diag)
+
+    def _aabox_straddle_primary_section_plane(
+        self,
+        extent: (
+            tuple[
+                float, float, float,
+                float, float, float,
+                float,
+            ]
+            | Literal["void"]
+            | None
+        ),
+        pln: gp_Pln,
+    ) -> bool:
+        """True if *pln* cuts into the shape's bbox (cheap half-space gate).
+
+        ``extent`` comes from :meth:`_shape_bbox_extent`. Unknown
+        (``None``) is treated optimistically ``True``.
+        Void bbox or non-positive diagonal is ``False``.
+        """
+        if extent is None:
+            return True
+        if extent == "void":
+            return False
+        xmin, ymin, zmin, xmax, ymax, zmax, diag = extent
+        if diag <= 0.0:
+            return False
+        try:
+            n = pln.Axis().Direction()
+            o = pln.Location()
+            nx, ny, nz = n.X(), n.Y(), n.Z()
+            ox, oy, oz = o.X(), o.Y(), o.Z()
+            signed = [
+                (cx - ox) * nx + (cy - oy) * ny + (cz - oz) * nz
+                for cx in (xmin, xmax)
+                for cy in (ymin, ymax)
+                for cz in (zmin, zmax)
+            ]
+            cross_tol = max(1e-3, diag * 1e-5)
+        except (RuntimeError, TypeError, AttributeError):
+            return True
+        return (min(signed) - cross_tol) * (
+            max(signed) + cross_tol
+        ) <= 0.0
 
     def _compute_section_geometry(
         self,
@@ -123,7 +211,8 @@ class OccViewerSectionCapBRepMixin:
             except (AttributeError, TypeError, RuntimeError):
                 log.debug("cap: shape.Moved(loc) failed", exc_info=True)
 
-        if not self._plane_crosses_shape_bbox(shape, pln_world):
+        extent = self._shape_bbox_extent(shape)
+        if not self._aabox_straddle_primary_section_plane(extent, pln_world):
             if stats is not None:
                 stats["skipped"] = stats.get("skipped", 0) + 1
             return None, None
@@ -133,7 +222,12 @@ class OccViewerSectionCapBRepMixin:
         else:
             edges_compound = None
 
-        cap_compound = self._cap_via_common(shape, pln_world)
+        cap_extent = extent if isinstance(extent, tuple) else None
+        cap_compound = self._cap_via_common(
+            shape,
+            pln_world,
+            bbox_extent=cap_extent,
+        )
         if cap_compound is not None:
             return cap_compound, edges_compound
 
@@ -175,41 +269,10 @@ class OccViewerSectionCapBRepMixin:
         on one side of the plane. The bbox half-space test costs eight
         dot products and rejects 80–95% of parts on a typical cut.
         """
-        try:
-            from OCC.Core.Bnd import Bnd_Box
-            from OCC.Core.BRepBndLib import brepbndlib
-        except ImportError:
-            return True
-        bb = Bnd_Box()
-        try:
-            brepbndlib.Add(shape, bb, True)
-        except (TypeError, RuntimeError, AttributeError):
-            return True
-        try:
-            if bb.IsVoid():
-                return False
-            xmin, ymin, zmin, xmax, ymax, zmax = bb.Get()
-        except (RuntimeError, AttributeError):
-            return True
-        diag = (
-            (xmax - xmin) ** 2
-            + (ymax - ymin) ** 2
-            + (zmax - zmin) ** 2
-        ) ** 0.5
-        if diag <= 0.0:
-            return False
-        n = pln.Axis().Direction()
-        o = pln.Location()
-        nx, ny, nz = n.X(), n.Y(), n.Z()
-        ox, oy, oz = o.X(), o.Y(), o.Z()
-        signed = [
-            (cx - ox) * nx + (cy - oy) * ny + (cz - oz) * nz
-            for cx in (xmin, xmax)
-            for cy in (ymin, ymax)
-            for cz in (zmin, zmax)
-        ]
-        cross_tol = max(1e-3, diag * 1e-5)
-        return (min(signed) - cross_tol) * (max(signed) + cross_tol) <= 0.0
+        return self._aabox_straddle_primary_section_plane(
+            self._shape_bbox_extent(shape),
+            pln,
+        )
 
     def _section_edges_compound(
         self, shape: Any, pln: gp_Pln,
@@ -263,6 +326,7 @@ class OccViewerSectionCapBRepMixin:
                     sec.SetFuzzyValue(fuzzy)
             except (AttributeError, TypeError, RuntimeError):
                 pass
+            _occ_algo_parallel_best_effort(sec)
             sec.Build()
         except (RuntimeError, TypeError, AttributeError):
             log.debug("cap: BRepAlgoAPI_Section raised", exc_info=True)

@@ -31,6 +31,7 @@ from robotics_olp.domain.model.section import SectionPlaneState, SectionSource
 
 from ._helpers import (
     _CAP_HATCH_ENABLED,
+    _occ_algo_parallel_best_effort,
     _DEBUG_SECTION_EDGES,
     _GIZMO_HIT_TOLERANCE_PX,
     _GIZMO_TRANSLATE_RGBA,
@@ -77,13 +78,18 @@ class OccViewerSectionCapClipMixin:
         1. build a finite tool face on the plane, sized to span the
            current cap's bounding box so the splitter actually cuts
            across,
-        2. run ``BRepAlgoAPI_Splitter(cap, [tool_face])`` to split
-           the cap along the line where this plane intersects the
-           cap plane (real BRep edges that picks and measurements
-           can then snap to),
+        2. run         ``BRepAlgoAPI_Splitter(cap, [tool_face])`` to split
+        the cap along the line where this plane intersects the
+        cap plane (real BRep edges that picks and measurements
+        can then snap to),
         3. keep only fragments whose face centroid lies on the
            kept side of the plane (signed distance ≥ -ε along the
            plane's axis direction).
+
+        Before step 1, an axis-aligned bounding-box corner test
+        (same signed-distance convention and ε as step 3) skips
+        ``Splitter`` when the clip can only be a no-op or when it
+        would historically have kept no fragments.
 
         Splitter + centroid classify is preferred to
         ``Common(cap, MakeHalfSpace(...).Solid())`` because the
@@ -141,6 +147,25 @@ class OccViewerSectionCapClipMixin:
                     + (ymax - ymin) ** 2
                     + (zmax - zmin) ** 2
                 ) ** 0.5
+                cls_tol = max(1e-6, bb_diag * 1e-5)
+                # Affine signed distance achieves min/max on an axis-
+                # aligned bbox at its corners. Same *cls_tol* as the
+                # centroid classify below — if every corner sits in the
+                # kept closed half-space, ``BRepAlgoAPI_Splitter`` here
+                # is necessarily a no-op; if every corner is strictly
+                # beyond the clipped side, the historical path also
+                # kept ``current`` untouched (Splitter produced no kept
+                # fragments → ``continue``).
+                corners_s = [
+                    (cx - ox) * nx + (cy - oy) * ny + (cz - oz) * nz
+                    for cx in (xmin, xmax)
+                    for cy in (ymin, ymax)
+                    for cz in (zmin, zmax)
+                ]
+                mn = min(corners_s)
+                mx = max(corners_s)
+                if mn >= -cls_tol or mx < -cls_tol:
+                    continue
                 # The plane's origin (in T-frame) can sit far from the
                 # cap — for an instance placed metres away from the
                 # assembly origin, ``world_loc.Inverted()`` puts the
@@ -177,6 +202,7 @@ class OccViewerSectionCapClipMixin:
                 tools = TopTools_ListOfShape()
                 tools.Append(tool_face)
                 sp.SetTools(tools)
+                _occ_algo_parallel_best_effort(sp)
                 sp.Build()
                 if not sp.IsDone():
                     log.debug("cap: Splitter IsDone=False")
@@ -191,7 +217,6 @@ class OccViewerSectionCapClipMixin:
                 # microns; ``bb_diag * 1e-5`` (≈ 1 µm on a 100 mm cap,
                 # 10 µm on a 1 m cap) is comfortably below any visible
                 # error yet wide enough to keep grazing fragments.
-                cls_tol = max(1e-6, bb_diag * 1e-5)
                 builder = BRep_Builder()
                 kept_compound = TopoDS_Compound()
                 builder.MakeCompound(kept_compound)

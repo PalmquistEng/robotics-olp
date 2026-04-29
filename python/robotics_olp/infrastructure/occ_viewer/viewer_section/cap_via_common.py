@@ -31,6 +31,7 @@ from robotics_olp.domain.model.section import SectionPlaneState, SectionSource
 
 from ._helpers import (
     _CAP_HATCH_ENABLED,
+    _occ_algo_parallel_best_effort,
     _DEBUG_SECTION_EDGES,
     _GIZMO_HIT_TOLERANCE_PX,
     _GIZMO_TRANSLATE_RGBA,
@@ -66,7 +67,18 @@ class OccViewerSectionCapViaCommonMixin:
     """``_cap_via_common``."""
 
     def _cap_via_common(
-        self, world_shape: Any, pln: gp_Pln,
+        self,
+        world_shape: Any,
+        pln: gp_Pln,
+        *,
+        bbox_extent: (
+            tuple[
+                float, float, float,
+                float, float, float,
+                float,
+            ]
+            | None
+        ) = None,
     ) -> Any | None:
         """Cap geometry via ``BRepAlgoAPI_Common(big_face, solid)``.
 
@@ -87,6 +99,11 @@ class OccViewerSectionCapViaCommonMixin:
         Returns ``None`` if any step fails (bad bbox, degenerate
         face, boolean op refused) so the caller can fall back to
         the wire-stitching pipeline.
+
+        When *bbox_extent* is passed (``xmin..zmax`` + ``diag`` from
+        :meth:`_shape_bbox_extent`), the second ``BRepBndLib`` read of
+        *world_shape* is skipped — same geometry as computing the box
+        inside this method.
         """
         try:
             from OCC.Core.BRep import BRep_Builder
@@ -111,21 +128,26 @@ class OccViewerSectionCapViaCommonMixin:
         # Bbox of the world-transformed shape — used for sizing
         # the big planar face large enough that the cross section
         # is fully contained in it.
-        bb = Bnd_Box()
-        try:
-            brepbndlib.Add(world_shape, bb, True)
-            if bb.IsVoid():
+        if bbox_extent is not None:
+            xmin, ymin, zmin, xmax, ymax, zmax, diag = bbox_extent
+            if diag <= 0.0:
                 return None
-            xmin, ymin, zmin, xmax, ymax, zmax = bb.Get()
-        except (RuntimeError, TypeError, AttributeError):
-            return None
-        diag = (
-            (xmax - xmin) ** 2
-            + (ymax - ymin) ** 2
-            + (zmax - zmin) ** 2
-        ) ** 0.5
-        if diag <= 0.0:
-            return None
+        else:
+            bb = Bnd_Box()
+            try:
+                brepbndlib.Add(world_shape, bb, True)
+                if bb.IsVoid():
+                    return None
+                xmin, ymin, zmin, xmax, ymax, zmax = bb.Get()
+            except (RuntimeError, TypeError, AttributeError):
+                return None
+            diag = (
+                (xmax - xmin) ** 2
+                + (ymax - ymin) ** 2
+                + (zmax - zmin) ** 2
+            ) ** 0.5
+            if diag <= 0.0:
+                return None
         half_size = diag * 1.5
 
         ax3 = pln.Position()
@@ -187,6 +209,7 @@ class OccViewerSectionCapViaCommonMixin:
                     cmn.SetFuzzyValue(fuzzy)
             except (AttributeError, TypeError, RuntimeError):
                 pass
+            _occ_algo_parallel_best_effort(cmn)
             cmn.Build()
             if not cmn.IsDone():
                 return None

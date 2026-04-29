@@ -31,6 +31,7 @@ from robotics_olp.domain.model.section import SectionPlaneState, SectionSource
 
 from ._helpers import (
     _CAP_HATCH_ENABLED,
+    cap_geom_max_workers_requested,
     _DEBUG_SECTION_EDGES,
     _GIZMO_HIT_TOLERANCE_PX,
     _GIZMO_TRANSLATE_RGBA,
@@ -159,7 +160,10 @@ class OccViewerSectionCacheMixin:
         The boolean / classifier work releases the GIL inside
         OCCT's C++ kernel, so a thread-pool actually scales —
         single-threaded the same loop pegs one core while the
-        rest sit idle. We dedupe via the per-TShape cache before
+        rest sit idle. Worker count defaults to ``os.cpu_count()``
+        (capped by pending ``misses``); set
+        ``ROBOTICS_OLP_CAP_GEOM_MAX_WORKERS`` to clamp on very
+        large machines. We dedupe via the per-TShape cache before
         ever touching the pool: identical jobs get a cache-hit
         result and never enter the worker queue.
 
@@ -274,7 +278,9 @@ class OccViewerSectionCacheMixin:
             }, local_stats
 
         cpu = os.cpu_count() or 4
-        max_workers = max(1, min(8, cpu, len(misses)))
+        wm_req = cap_geom_max_workers_requested()
+        base = wm_req if wm_req is not None else cpu
+        max_workers = max(1, min(base, len(misses)))
         if ThreadPoolExecutor is None or max_workers == 1:
             outputs = [_work(m) for m in misses]
         else:

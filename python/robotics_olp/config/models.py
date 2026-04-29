@@ -340,6 +340,8 @@ class ViewerSectionConfig(StrictBaseModel):
     # under Phong shading and reads as nearly black on dark parts.
     cap_color: ColorRGBA = (1.0, 0.62, 0.55, 1.0)      # warm coral
     cap_hatch_on: bool = True                          # Fusion-style hatch fill
+    # Per-edge boolean work dominates large assemblies — turn hatch off via
+    # ``cap_hatch_on`` before tuning thread counts (much cheaper savings).
 
     # Plane preview = translucent ghost rectangle sized to the model's
     # footprint *on the cut plane* (bbox corners projected onto the

@@ -57,11 +57,48 @@ _DEBUG_SECTION_EDGES = os.environ.get(
 # because it leaves the inter-line gaps transparent (so you
 # can see straight through the cap), and on macOS Core-profile
 # GL the stipple rendering is unreliable anyway. Set
-# ``ROBOTICS_OLP_CAP_HATCH=0`` to skip the overlay entirely.
+# ``ROBOTICS_OLP_CAP_HATCH=0`` to skip the overlay entirely at
+# the process-env level — per-project default is ``ViewerSectionConfig.cap_hatch_on``.
 _CAP_HATCH_ENABLED = os.environ.get(
     "ROBOTICS_OLP_CAP_HATCH", "1",
 ).lower() in {"1", "true", "yes"}
 
+
+def _occ_algo_parallel_best_effort(algo: Any) -> None:
+    """Turn on OCCT internal threading for a boolean/split algo when exposed.
+
+    OCCT builders (e.g. ``BRepAlgoAPI_Common``, ``BRepAlgoAPI_Splitter``)
+    may implement ``SetParallel`` / ``SetParallelMode`` / ``SetRunParallel``.
+    Best-effort only — missing or failing calls are ignored.
+    """
+    if algo is None:
+        return
+    for name in ("SetParallel", "SetParallelMode", "SetRunParallel"):
+        fn = getattr(algo, name, None)
+        if callable(fn):
+            try:
+                fn(True)
+                return
+            except (RuntimeError, TypeError, AttributeError):
+                continue
+
+
+def cap_geom_max_workers_requested() -> int | None:
+    """Optional cap from ``ROBOTICS_OLP_CAP_GEOM_MAX_WORKERS`` (integer ≥ 1).
+
+    When unset, the pool uses ``os.cpu_count()`` (bounded by work size),
+    not a hardcoded small limit.
+    """
+    raw = os.environ.get(
+        "ROBOTICS_OLP_CAP_GEOM_MAX_WORKERS",
+        "",
+    ).strip()
+    if not raw:
+        return None
+    try:
+        return max(1, int(raw, 10))
+    except ValueError:
+        return None
 
 
 def _rgba_to_quantity(rgba: tuple[float, float, float, float]) -> Quantity_Color:
